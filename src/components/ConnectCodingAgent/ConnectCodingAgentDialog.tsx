@@ -1,4 +1,5 @@
-import React, { useState } from "react"
+import React, { useEffect, useRef, useState } from "react"
+import { Description } from "@radix-ui/react-alert-dialog"
 import styled from "styled-components"
 import { ChatsCircleIcon } from "@phosphor-icons/react"
 import { AlertDialog } from "../AlertDialog"
@@ -27,6 +28,7 @@ import {
   chatAgentOf,
   type ChatAgent,
 } from "../../utils/localAgent/chatAgents"
+import { useLocalAgent } from "../../utils/localAgent/LocalAgentContext"
 import { useMCPBridge } from "../../providers/MCPBridgeProvider"
 import { trackEvent } from "../../modules/ConsoleEventTracker"
 import { ConsoleEvent } from "../../modules/ConsoleEventTracker/events"
@@ -38,10 +40,13 @@ const Field = styled.div`
   flex-direction: column;
   gap: 0.4rem;
   min-width: 0;
-  font-size: 1.1rem;
+  font-size: 1.3rem;
+  line-height: 1.5;
+  color: ${({ theme }) => theme.color.contentSecondary};
 `
 
 const FieldLabel = styled.span`
+  font-size: 1.1rem;
   color: ${({ theme }) => theme.color.contentSecondary};
   text-transform: uppercase;
   font-weight: 600;
@@ -82,20 +87,44 @@ export const ConnectCodingAgentDialog = ({
 }: Props) => {
   const [channel, setChannel] = useState<CommandChannel>("npx")
   const [showTroubles, setShowTroubles] = useState(false)
+  const [connectAnother, setConnectAnother] = useState(false)
   // A paired chat agent that went offline is started again with its agent
   // and workspace, as the footer and the settings do, whichever button
-  // opened this dialog.
+  // opened this dialog — unless the user chooses to connect a different one.
   const { pairedAgent, status } = useMCPBridge()
-  const offlineAgent = status === "disconnected" ? pairedAgent : null
-  const agentName = offlineAgent
-    ? chatAgentNames(offlineAgent.label).inline
-    : (chatAgent?.label ?? "your agent")
+  const localAgent = useLocalAgent()
+  const offlineAgent = status === "disconnected" ? (pairedAgent ?? null) : null
+  const showOfflineRestart = Boolean(offlineAgent) && !connectAnother
+  const agentName =
+    showOfflineRestart && offlineAgent
+      ? chatAgentNames(offlineAgent.label).inline
+      : (chatAgent?.label ?? "your agent")
   // A known agent is named in the command; otherwise `connect` asks.
   const command = connectCommandOf(
     consoleUrlOf(window.location),
     channel,
     chatAgent?.id ?? null,
   )
+
+  useEffect(() => {
+    if (!open || !offlineAgent) setConnectAnother(false)
+  }, [open, offlineAgent])
+
+  // Close once a chat agent connects (or the bridge transitions to connected),
+  // without closing when opened from an already-connected terminal-only agent.
+  const prevStatusRef = useRef(status)
+  useEffect(() => {
+    const prevStatus = prevStatusRef.current
+    prevStatusRef.current = status
+    if (!open) return
+    const chatAgentConnected =
+      status === "connected" && Boolean(pairedAgent || localAgent)
+    const transitionedToConnected =
+      prevStatus !== "connected" && status === "connected"
+    if (chatAgentConnected || transitionedToConnected) {
+      onOpenChange(false)
+    }
+  }, [open, status, pairedAgent, localAgent, onOpenChange])
 
   return (
     <AlertDialog.Root open={open} onOpenChange={onOpenChange}>
@@ -110,15 +139,26 @@ export const ConnectCodingAgentDialog = ({
             <IconBadge>
               <ChatsCircleIcon size={28} weight="duotone" />
             </IconBadge>
-            <Title>Use {agentName} in the AI Assistant</Title>
-            <Lede>{AGENT_VALUE}</Lede>
+            <Title>
+              {showOfflineRestart
+                ? `Start ${agentName} again`
+                : `Use ${agentName} in the AI Assistant`}
+            </Title>
+            <Description asChild>
+              <Lede>
+                {showOfflineRestart && offlineAgent
+                  ? `${chatAgentNames(offlineAgent.label).subject} is no longer connected. Start it again in the same workspace, or connect a different agent.`
+                  : AGENT_VALUE}
+              </Lede>
+            </Description>
           </Hero>
 
           <Body>
             <Field>
-              {offlineAgent ? (
+              {showOfflineRestart && offlineAgent ? (
                 <AgentRestartInstructions
                   agentInfo={offlineAgent}
+                  labelAs={FieldLabel}
                   onCopy={() =>
                     void trackEvent(ConsoleEvent.LOCAL_AGENT_COMMAND_COPY, {
                       source: "dialog",
@@ -141,6 +181,21 @@ export const ConnectCodingAgentDialog = ({
                 </>
               )}
             </Field>
+            {offlineAgent && (
+              <DisclosureToggle
+                type="button"
+                onClick={() => setConnectAnother((value) => !value)}
+                data-hook={
+                  showOfflineRestart
+                    ? "connect-agent-different"
+                    : "connect-agent-restart"
+                }
+              >
+                {showOfflineRestart
+                  ? "Connect a different agent"
+                  : `Start ${chatAgentNames(offlineAgent.label).inline} again`}
+              </DisclosureToggle>
+            )}
             <DisclosureToggle
               type="button"
               aria-expanded={showTroubles}
@@ -171,7 +226,7 @@ export const ConnectCodingAgentDialog = ({
                   and run it with Node.js. Claude Code, Codex and Pi still need
                   npm to install their adapters on first use.
                   {/* The restart command has its own switch. */}
-                  {!offlineAgent && (
+                  {!showOfflineRestart && (
                     <>
                       {" "}
                       <CommandChannelSwitch

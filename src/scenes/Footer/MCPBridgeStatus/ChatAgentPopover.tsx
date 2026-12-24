@@ -62,9 +62,11 @@ type Props = {
 export const AgentRestartInstructions = ({
   agentInfo,
   onCopy,
+  labelAs: Label = "span",
 }: {
   agentInfo: PendingPairAgent
   onCopy?: () => void
+  labelAs?: React.ElementType
 }) => {
   // Pairing identifies the agent and workspace, not how it was launched.
   const [channel, setChannel] = useState<CommandChannel>("npx")
@@ -86,7 +88,7 @@ export const AgentRestartInstructions = ({
   }
   return (
     <>
-      <span>Start {names.inline} again</span>
+      <Label>Start {names.inline} again</Label>
       <CopyableCommand key={channel} command={restart} onCopy={onCopy} />
       <StatusDetail>
         {channel === "npx"
@@ -116,7 +118,8 @@ export const ChatAgentPopover = forwardRef<HTMLDivElement, Props>(
     const channel = useLocalAgentChannel()
     const [draftPermissions, setDraftPermissions] = useState(permissions)
 
-    const bridgeTone = deriveTone(!!(url && token), status, versionMismatch)
+    const isPaired = !!(url && token)
+    const bridgeTone = deriveTone(isPaired, status, versionMismatch)
     const agentStatus = chatAgentStatusOf({
       agentLabel,
       agent,
@@ -246,7 +249,7 @@ export const ChatAgentPopover = forwardRef<HTMLDivElement, Props>(
         <AgentChangesNotice agentChanges={agentChanges} onClose={onClose} />
 
         <Footer>
-          {(isConnected || status === "disconnected") && (
+          {isPaired && (
             <Button
               variant="danger"
               onClick={disconnectAgent}

@@ -1,7 +1,9 @@
 // @vitest-environment jsdom
+import React from "react"
 import { screen, waitFor, within } from "@testing-library/react"
 import userEvent from "@testing-library/user-event"
 import { beforeEach, describe, expect, it, vi } from "vitest"
+import { renderComponent } from "../../test/component"
 import {
   configuredOpenAI,
   getByHook,
@@ -10,14 +12,18 @@ import {
   renderAISettings,
 } from "../SetupAIAssistant/test/setupHarness"
 import { EXPECTED_MCP_VERSION } from "../../utils/mcp/protocolVersion"
+import type { MCPBridgeClientStatus } from "../../utils/mcp/MCPBridgeClient"
 import { StoreKey } from "../../utils/localStorage/types"
 import { connectCommandOf, consoleUrlOf } from "./connectCommand"
+import { ConnectCodingAgentDialog } from "./ConnectCodingAgentDialog"
+import { AGENT_VALUE } from "./copy"
 import type { PendingPairAgent } from "../../utils/mcp/mcpBridgeStorage"
 
 // A chat agent paired in this tab whose connection is gone; null leaves the
 // bridge as it is outside its provider: nothing paired.
 const offlineBridge = vi.hoisted(() => ({
   pairedAgent: null as PendingPairAgent | null,
+  status: null as MCPBridgeClientStatus | null,
 }))
 vi.mock("../../providers/MCPBridgeProvider", async (importOriginal) => {
   const actual =
@@ -26,19 +32,24 @@ vi.mock("../../providers/MCPBridgeProvider", async (importOriginal) => {
     ...actual,
     useMCPBridge: () => {
       const outside = actual.useMCPBridge()
-      return offlineBridge.pairedAgent
-        ? {
-            ...outside,
-            status: "disconnected" as const,
-            pairedAgent: offlineBridge.pairedAgent,
-          }
-        : outside
+      if (!offlineBridge.pairedAgent && !offlineBridge.status) return outside
+      return {
+        ...outside,
+        ...(offlineBridge.status ? { status: offlineBridge.status } : {}),
+        ...(offlineBridge.pairedAgent
+          ? {
+              status: offlineBridge.status ?? ("disconnected" as const),
+              pairedAgent: offlineBridge.pairedAgent,
+            }
+          : {}),
+      }
     },
   }
 })
 
 beforeEach(() => {
   offlineBridge.pairedAgent = null
+  offlineBridge.status = null
 })
 
 const thisConsole = () => consoleUrlOf(window.location)
@@ -204,5 +215,87 @@ describe("connecting a coding agent", () => {
       "true",
     )
     expect(screen.getByRole("listbox", { name: "Models" })).toBeVisible()
+  })
+
+  it("lets an offline user switch to connecting a different agent and describes the dialog", async () => {
+    // Given an offline paired Claude Code agent
+    offlineBridge.pairedAgent = {
+      id: "claude",
+      label: "Claude Code",
+      cwd: "/tmp/agent workspace",
+    }
+    const onOpenChange = vi.fn()
+    renderComponent(
+      <ConnectCodingAgentDialog
+        open
+        onOpenChange={onOpenChange}
+        chatAgent={null}
+      />,
+    )
+
+    // Then the dialog exposes an accessible description and the restart command
+    const dialog = screen.getByRole("alertdialog")
+    expect(dialog).toHaveAccessibleDescription(
+      /Claude Code is no longer connected/,
+    )
+    expect(within(dialog).getByRole("code").textContent).toContain(
+      '--agent claude --workspace "/tmp/agent workspace"',
+    )
+
+    // When the user chooses to connect a different agent
+    await userEvent.click(getByHook("connect-agent-different"))
+
+    // Then the dialog switches to the generic connect command and description
+    expect(dialog).toHaveAccessibleDescription(AGENT_VALUE)
+    expect(within(dialog).getByRole("code").textContent).toBe(
+      connectCommandOf(thisConsole(), "npx"),
+    )
+  })
+
+  it("auto-closes when the bridge transitions to connected while open", () => {
+    // Given the dialog is open while disconnected
+    offlineBridge.status = "disconnected"
+    const onOpenChange = vi.fn()
+    const { rerender } = renderComponent(
+      <ConnectCodingAgentDialog
+        open
+        onOpenChange={onOpenChange}
+        chatAgent={null}
+      />,
+    )
+    expect(onOpenChange).not.toHaveBeenCalled()
+
+    // When the agent connects
+    offlineBridge.status = "connected"
+    rerender(
+      <ConnectCodingAgentDialog
+        open
+        onOpenChange={onOpenChange}
+        chatAgent={null}
+      />,
+    )
+
+    // Then the dialog closes automatically
+    expect(onOpenChange).toHaveBeenCalledWith(false)
+  })
+
+  it("stays open when opened while a terminal-only agent is already connected", () => {
+    // Given an already-connected terminal-only bridge with no paired chat agent
+    offlineBridge.status = "connected"
+    offlineBridge.pairedAgent = null
+    const onOpenChange = vi.fn()
+
+    // When the user opens ConnectCodingAgentDialog from the terminal invite
+    renderComponent(
+      <ConnectCodingAgentDialog
+        open
+        onOpenChange={onOpenChange}
+        chatAgent={null}
+      />,
+    )
+
+    // Then the dialog remains open for connecting a chat agent
+    expect(onOpenChange).not.toHaveBeenCalled()
+    expect(screen.getByRole("alertdialog")).toBeVisible()
   })
 })

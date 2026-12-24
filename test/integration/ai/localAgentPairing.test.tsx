@@ -179,7 +179,7 @@ it("waits for the reconnect handshake before showing a retained agent as connect
   expect(tab).toHaveAccessibleName("Mock local agent Connecting")
   expect(panel.getByText("Connecting")).toBeVisible()
   expect(getByHook("permissions-trigger")).toBeDisabled()
-  expect(getByHook("ai-settings-disconnect-agent")).toBeDisabled()
+  expect(getByHook("ai-settings-disconnect-agent")).toBeEnabled()
 
   // Then the acknowledgement alone restores the retained ready state
   act(() => retry.helloAck({ agent: AGENT, resumed: true }))

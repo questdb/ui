@@ -588,6 +588,7 @@ export const SettingsModal = ({ open, onOpenChange }: SettingsModalProps) => {
   const {
     disconnect,
     pairedAgent,
+    status: bridgeStatus,
     permissions: agentPermissions,
     setPermissions: setAgentPermissions,
   } = useMCPBridge()
@@ -596,7 +597,11 @@ export const SettingsModal = ({ open, onOpenChange }: SettingsModalProps) => {
   const [draftDisconnectAgent, setDraftDisconnectAgent] = useState(false)
   const localAgent = useLocalAgent()
   const effectiveLocalAgent = draftDisconnectAgent ? null : localAgent
-  const logoAgent = chatAgentOf(effectiveLocalAgent?.info)
+  const effectivePairedAgent = draftDisconnectAgent
+    ? null
+    : (pairedAgent ?? null)
+  const activeAgentInfo = effectiveLocalAgent?.info ?? effectivePairedAgent
+  const logoAgent = chatAgentOf(activeAgentInfo)
   const localAgentChannel = useLocalAgentChannel()
   const agentTransportReady = useLocalAgentTransportReady()
   // The snapshot survives a retry, but the new connection still needs hello.
@@ -605,7 +610,11 @@ export const SettingsModal = ({ open, onOpenChange }: SettingsModalProps) => {
     (agentTransportReady ? effectiveLocalAgent.state : "connecting")
   const agentStatus = agentState
     ? LOCAL_AGENT_STATE_LABELS[agentState]
-    : "Not connected"
+    : effectivePairedAgent
+      ? bridgeStatus === "disconnected"
+        ? "Disconnected"
+        : "Connecting"
+      : "Not connected"
   const agentError = agentState === "error" ? effectiveLocalAgent?.error : null
   const [isAgentTabActive, setIsAgentTabActive] = useState(
     () =>
@@ -1299,7 +1308,7 @@ export const SettingsModal = ({ open, onOpenChange }: SettingsModalProps) => {
                           <ChatsCircleIcon size={20} />
                         )}
                         <ProviderTabName $active={showAgentPanel}>
-                          {effectiveLocalAgent?.info.label ?? "Agent"}
+                          {activeAgentInfo?.label ?? "Agent"}
                         </ProviderTabName>
                       </ProviderTabTitle>
                       <ProviderStatusChip
@@ -1321,7 +1330,24 @@ export const SettingsModal = ({ open, onOpenChange }: SettingsModalProps) => {
                 <VerticalSeparator />
                 <ContentPanel>
                   {showAgentPanel && !effectiveLocalAgent ? (
-                    <ConnectAgentSettingsPanel />
+                    <>
+                      <ConnectAgentSettingsPanel
+                        pairedAgent={effectivePairedAgent}
+                        bridgeStatus={bridgeStatus}
+                      />
+                      {effectivePairedAgent && (
+                        <ContentSection style={{ alignItems: "flex-start" }}>
+                          <ProviderRemovalButton
+                            prefixIcon={<PlugsIcon size={16} />}
+                            type="button"
+                            data-hook="ai-settings-disconnect-agent"
+                            onClick={handleDisconnectAgent}
+                          >
+                            Disconnect agent
+                          </ProviderRemovalButton>
+                        </ContentSection>
+                      )}
+                    </>
                   ) : showAgentPanel && effectiveLocalAgent ? (
                     <>
                       <LocalAgentSettingsPanel
@@ -1346,7 +1372,6 @@ export const SettingsModal = ({ open, onOpenChange }: SettingsModalProps) => {
                           prefixIcon={<PlugsIcon size={16} />}
                           type="button"
                           data-hook="ai-settings-disconnect-agent"
-                          disabled={!agentTransportReady}
                           onClick={handleDisconnectAgent}
                         >
                           Disconnect agent

@@ -20,6 +20,7 @@ import { LOCAL_AGENT_MODEL } from "../../utils/localAgent/localAgentModel"
 import { Button } from "../Button"
 import { SettingsModal } from "./SettingsModal"
 import { EXPECTED_MCP_VERSION } from "../../utils/mcp/protocolVersion"
+import type { MCPBridgeClientStatus } from "../../utils/mcp/MCPBridgeClient"
 import type { PendingPairAgent } from "../../utils/mcp/mcpBridgeStorage"
 import type { Permissions } from "../../utils/tools/permissions"
 
@@ -28,6 +29,7 @@ import type { Permissions } from "../../utils/tools/permissions"
 const agentBridge = vi.hoisted(() => ({
   permissions: null as Permissions | null,
   pairedAgent: null as PendingPairAgent | null,
+  status: null as MCPBridgeClientStatus | null,
   setPermissions: vi.fn(),
   disconnect: vi.fn(),
 }))
@@ -41,6 +43,7 @@ vi.mock("../../providers/MCPBridgeProvider", async (importOriginal) => {
       return {
         ...outside,
         disconnect: agentBridge.disconnect,
+        ...(agentBridge.status ? { status: agentBridge.status } : {}),
         ...(agentBridge.permissions
           ? {
               permissions: agentBridge.permissions,
@@ -58,6 +61,7 @@ vi.mock("../../providers/MCPBridgeProvider", async (importOriginal) => {
 beforeEach(() => {
   agentBridge.permissions = null
   agentBridge.pairedAgent = null
+  agentBridge.status = null
   agentBridge.setPermissions.mockReset()
   agentBridge.disconnect.mockReset()
 })
@@ -422,5 +426,64 @@ describe("the coding agent tab", () => {
       expect(queryByHook("ai-settings-connect-agent")).not.toBeInTheDocument()
       expect(getByHook("ai-settings-api-key")).toBeVisible()
     }
+  })
+
+  it("shows the offline agent name, switch-agent option, and staged disconnect in Settings", async () => {
+    // Given an offline paired Codex agent alongside a configured OpenAI provider
+    modelServer().reply = () => Response.json({ data: [] })
+    agentBridge.pairedAgent = { id: "codex", label: "Codex", cwd: "/tmp/work" }
+    agentBridge.status = "disconnected"
+    renderAISettings(<ReopenableSettings />, {
+      ...configuredOpenAI,
+      selectedModel: LOCAL_AGENT_MODEL,
+    })
+
+    // Then the sidebar tab names the offline agent and the panel has a heading and restart command
+    expect(getByHook("ai-settings-provider-local-agent")).toHaveTextContent(
+      "CodexDisconnected",
+    )
+    expect(
+      screen.getByRole("heading", { name: "Codex disconnected" }),
+    ).toBeVisible()
+    expect(getByHook("ai-settings-connect-agent")).toHaveTextContent(
+      '--agent codex --workspace "/tmp/work"',
+    )
+
+    // When the user chooses to connect a different agent
+    await userEvent.click(getByHook("ai-settings-connect-different-agent"))
+
+    // Then the generic connect command is shown, with a way back to restarting Codex
+    expect(
+      screen.getByRole("heading", {
+        name: "Use your agent in the AI Assistant",
+      }),
+    ).toBeVisible()
+    expect(getByHook("ai-settings-connect-agent")).not.toHaveTextContent(
+      "--agent codex",
+    )
+    await userEvent.click(getByHook("ai-settings-restart-agent"))
+    expect(
+      screen.getByRole("heading", { name: "Codex disconnected" }),
+    ).toBeVisible()
+
+    // When the user stages disconnect and cancels, disconnect is not called
+    await userEvent.click(getByHook("ai-settings-disconnect-agent"))
+    expect(agentBridge.disconnect).not.toHaveBeenCalled()
+    expect(getByHook("ai-settings-provider-local-agent")).toHaveTextContent(
+      "AgentNot connected",
+    )
+    await userEvent.click(getByHook("ai-settings-cancel"))
+    await userEvent.click(
+      screen.getByRole("button", { name: "Reopen settings" }),
+    )
+    expect(agentBridge.disconnect).not.toHaveBeenCalled()
+    expect(getByHook("ai-settings-provider-local-agent")).toHaveTextContent(
+      "CodexDisconnected",
+    )
+
+    // When the user stages disconnect and saves, disconnect is committed
+    await userEvent.click(getByHook("ai-settings-disconnect-agent"))
+    await userEvent.click(getByHook("ai-settings-save"))
+    expect(agentBridge.disconnect).toHaveBeenCalledTimes(1)
   })
 })

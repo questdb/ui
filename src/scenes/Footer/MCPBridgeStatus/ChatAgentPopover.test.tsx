@@ -15,6 +15,7 @@ const bridge = vi.hoisted(() => ({
   versionMismatch: null as "minor" | "major" | null,
   permissions: { grantSchemaAccess: true, read: true, write: false },
   setPermissions: vi.fn(),
+  disconnect: vi.fn(),
 }))
 
 vi.mock("../../../modules/ConsoleEventTracker", () => ({ trackEvent: vi.fn() }))
@@ -24,7 +25,7 @@ vi.mock("../../../providers/MCPBridgeProvider", () => ({
     versionMismatch: bridge.versionMismatch,
     url: "ws://127.0.0.1:52253",
     token: "pairing-token",
-    disconnect: vi.fn(),
+    disconnect: bridge.disconnect,
     permissions: bridge.permissions,
     setPermissions: bridge.setPermissions,
   }),
@@ -185,6 +186,36 @@ describe("ChatAgentPopover", () => {
     )
     expect(getHook("agent-popover-disconnect")).toHaveTextContent("Disconnect")
   })
+
+  it.each(["connecting", "reconnecting"] as const)(
+    "allows disconnecting a paired agent while %s",
+    async (status) => {
+      // Given a paired chat agent that is currently connecting or reconnecting
+      bridge.status = status
+      bridge.versionMismatch = null
+      bridge.disconnect.mockClear()
+      const onClose = vi.fn()
+      renderComponent(
+        <ChatAgentPopover
+          open
+          onClose={onClose}
+          agentChanges={noAgentChanges}
+          agentInfo={{
+            label: "Claude Code",
+            id: "claude",
+            cwd: "/tmp/agent workspace",
+          }}
+        />,
+      )
+
+      // When the user clicks Disconnect
+      await userEvent.click(getHook("agent-popover-disconnect"))
+
+      // Then the connection is torn down and the popover closes
+      expect(bridge.disconnect).toHaveBeenCalledOnce()
+      expect(onClose).toHaveBeenCalledOnce()
+    },
+  )
 
   it("runs the same agent again, not the default one", () => {
     // Given
