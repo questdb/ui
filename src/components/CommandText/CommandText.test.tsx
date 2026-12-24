@@ -3,6 +3,7 @@ import React from "react"
 import { fireEvent, waitFor } from "@testing-library/react"
 import { describe, expect, it, vi } from "vitest"
 import { getHook, renderComponent } from "../../test/component"
+import { EXPECTED_MCP_VERSION } from "../../utils/mcp/protocolVersion"
 import { CopyableCommand } from "../../scenes/Footer/MCPBridgeStatus/CopyableCommand"
 import { TerminalCommand } from "../McpSetupCommand"
 import { CommandText, commandSegmentsOf } from "./index"
@@ -11,14 +12,17 @@ describe("commandSegmentsOf", () => {
   it("splits a command into what runs it, what it does, and each option", () => {
     // When
     const segments = commandSegmentsOf(
-      "npx @questdb/mcp-server-questdb@0.6.0 connect http://localhost:9000 --agent codex --no-open",
+      `npx @questdb/mcp-server-questdb@${EXPECTED_MCP_VERSION} connect http://localhost:9000 --agent codex --no-open`,
     )
 
     // Then
     expect(segments).toEqual([
       [
         { text: "npx", role: "launcher" },
-        { text: "@questdb/mcp-server-questdb@0.6.0", role: "package" },
+        {
+          text: `@questdb/mcp-server-questdb@${EXPECTED_MCP_VERSION}`,
+          role: "package",
+        },
       ],
       [
         { text: "connect", role: "subcommand" },
@@ -36,8 +40,7 @@ describe("commandSegmentsOf", () => {
 describe("CommandText", () => {
   it("copies a selection as the plain one-line command", () => {
     // Given
-    const command =
-      "npx @questdb/mcp-server-questdb@0.6.0 connect http://localhost:9000 --agent codex"
+    const command = `npx @questdb/mcp-server-questdb@${EXPECTED_MCP_VERSION} connect http://localhost:9000 --agent codex`
     const { container } = renderComponent(<CommandText command={command} />)
     const root = container.querySelector("[data-command]") as HTMLElement
     const selection = window.getSelection()
@@ -53,6 +56,14 @@ describe("CommandText", () => {
 
   it("normalizes embedded line breaks in CopyableCommand so displayed and copied text match", async () => {
     // Given a command containing CR/LF line breaks and a clipboard stub
+    const originalIsSecureContext = Object.getOwnPropertyDescriptor(
+      window,
+      "isSecureContext",
+    )
+    const originalClipboard = Object.getOwnPropertyDescriptor(
+      navigator,
+      "clipboard",
+    )
     const writeText = vi.fn(() => Promise.resolve())
     Object.defineProperty(window, "isSecureContext", {
       configurable: true,
@@ -62,22 +73,39 @@ describe("CommandText", () => {
       configurable: true,
       value: { writeText },
     })
-    const { container } = renderComponent(
-      <CopyableCommand
-        command={
-          'npx @questdb/mcp-server-questdb connect --workspace "a\nb"\r\necho hidden'
-        }
-      />,
-    )
+    try {
+      const { container } = renderComponent(
+        <CopyableCommand
+          command={
+            'npx @questdb/mcp-server-questdb connect --workspace "a\nb"\r\necho hidden'
+          }
+        />,
+      )
 
-    // When the user copies via the copy button
-    fireEvent.click(getHook("copy-value"))
+      // When the user copies via the copy button
+      fireEvent.click(getHook("copy-value"))
 
-    // Then both the rendered text and clipboard payload are identical single-line text without CR/LF
-    const expected =
-      'npx @questdb/mcp-server-questdb connect --workspace "a b" echo hidden'
-    expect(container.querySelector("code")?.textContent).toBe(expected)
-    await waitFor(() => expect(writeText).toHaveBeenCalledWith(expected))
+      // Then both the rendered text and clipboard payload are identical single-line text without CR/LF
+      const expected =
+        'npx @questdb/mcp-server-questdb connect --workspace "a b" echo hidden'
+      expect(container.querySelector("code")?.textContent).toBe(expected)
+      await waitFor(() => expect(writeText).toHaveBeenCalledWith(expected))
+    } finally {
+      if (originalIsSecureContext) {
+        Object.defineProperty(
+          window,
+          "isSecureContext",
+          originalIsSecureContext,
+        )
+      } else {
+        Reflect.deleteProperty(window, "isSecureContext")
+      }
+      if (originalClipboard) {
+        Object.defineProperty(navigator, "clipboard", originalClipboard)
+      } else {
+        Reflect.deleteProperty(navigator, "clipboard")
+      }
+    }
   })
 
   it.each([
@@ -95,7 +123,7 @@ describe("CommandText", () => {
       // Given a command with a long quoted workspace path containing consecutive spaces
       const workspace =
         '"/Users/questdb/workspaces/very-long-project-name/with  spaces"'
-      const command = `npx @questdb/mcp-server-questdb@0.7.0 connect http://localhost:9000 --agent pi --workspace ${workspace}`
+      const command = `npx @questdb/mcp-server-questdb@${EXPECTED_MCP_VERSION} connect http://localhost:9000 --agent pi --workspace ${workspace}`
 
       // When rendered inside the command container
       const { container } = renderComponent(renderBox(command))

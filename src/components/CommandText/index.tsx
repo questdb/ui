@@ -97,7 +97,7 @@ const Segment = styled.span<{ $prompt: boolean }>`
     `
     &::before {
       content: "$ ";
-      color: ${theme.color.contentDisabled};
+      color: ${theme.color.contentMuted};
     }
   `}
 `
