@@ -34,7 +34,11 @@ vi.mock("../../store/aiConversations", async (importOriginal) => ({
 }))
 vi.mock("dexie-react-hooks", () => ({ useLiveQuery: () => store.metas }))
 vi.mock("../EditorProvider", () => ({
-  useEditor: () => ({ buffers: [], activeBuffer: { id: 1 } }),
+  useEditor: () => ({
+    buffers: [],
+    activeBuffer: { id: 1 },
+    closePreviewBuffer: vi.fn(),
+  }),
 }))
 
 import {
@@ -531,6 +535,127 @@ describe("updateMessage previousSQL provenance", () => {
       currentSQLReadAccess: "granted",
       currentSQLSchemaAccess: "granted",
       messagesRevision: "rev-2",
+    })
+  })
+
+  it.each([
+    {
+      label:
+        "preserves a newer cross-tab suggestion's currentSQL and provenance when rejecting an earlier suggestion",
+      meta: {
+        id: "A",
+        conversationName: "Cross-tab",
+        updatedAt: 2,
+        hasMessages: true,
+        messagesRevision: "rev-2",
+        queryKey: createQueryKey("SELECT 10", 0),
+        queryKeyReadAccess: "granted" as const,
+        queryKeySchemaAccess: "granted" as const,
+        currentSQL: "SELECT 99;",
+        currentSQLReadAccess: "restricted" as const,
+        currentSQLSchemaAccess: "restricted" as const,
+      },
+      extraSaved: [
+        message("u2"),
+        {
+          id: "a2",
+          role: "assistant" as const,
+          content: "Newer suggestion",
+          sql: "SELECT 99;",
+          previousSQL: "SELECT 10",
+          readAccess: "restricted" as const,
+          schemaAccess: "restricted" as const,
+          timestamp: 2,
+        },
+      ],
+      expected: {
+        currentSQL: "SELECT 99;",
+        currentSQLReadAccess: "restricted",
+        currentSQLSchemaAccess: "restricted",
+      },
+    },
+    {
+      label:
+        "reverts currentSQL and provenance to queryKey when rejecting the latest suggestion",
+      meta: {
+        id: "A",
+        conversationName: "Single-tab",
+        updatedAt: 1,
+        hasMessages: true,
+        messagesRevision: "rev-1",
+        queryKey: createQueryKey("SELECT 10", 0),
+        queryKeyReadAccess: "restricted" as const,
+        queryKeySchemaAccess: "restricted" as const,
+        currentSQL: "SELECT 42",
+        currentSQLReadAccess: "granted" as const,
+        currentSQLSchemaAccess: "granted" as const,
+      },
+      extraSaved: [] as ConversationMessage[],
+      expected: {
+        currentSQL: "SELECT 10",
+        currentSQLReadAccess: "restricted",
+        currentSQLSchemaAccess: "restricted",
+      },
+    },
+  ])("$label", async ({ meta, extraSaved, expected }) => {
+    // Given an open chat with a pending suggestion a1
+    const a1: ConversationMessage = {
+      id: "a1",
+      role: "assistant",
+      content: "Older suggestion",
+      sql: "SELECT 42",
+      previousSQL: "SELECT 10",
+      readAccess: "granted",
+      schemaAccess: "granted",
+      timestamp: 1,
+    }
+    store.metas = [meta]
+    store.messages.set("A", [message("u1"), a1])
+    renderComponent(
+      <Provider store={createStore(rootReducer, undefined)}>
+        <AIConversationProvider>
+          <Probe />
+        </AIConversationProvider>
+      </Provider>,
+    )
+    await act(() => actions.openChatWindow("A"))
+    store.saveMessages.mockClear()
+
+    // When rejectSuggestion commits against the merged transcript
+    let resolved: unknown
+    store.saveMessages.mockImplementationOnce((_id, messages, options) => {
+      const merged = [...(messages as ConversationMessage[]), ...extraSaved]
+      const { suggestionSQL, onMetaCommitted } = (options ?? {}) as {
+        suggestionSQL?: {
+          resolveCurrentSQL: (
+            m: ConversationMeta,
+            next: ConversationMessage[],
+          ) => Partial<ConversationMeta>
+        }
+        onMetaCommitted?: (
+          committed: ConversationMeta,
+          previousRevision?: string,
+        ) => void
+      }
+      resolved = suggestionSQL?.resolveCurrentSQL(meta, merged)
+      onMetaCommitted?.(
+        {
+          ...meta,
+          ...(resolved as Partial<ConversationMeta>),
+          messagesRevision: "rev-3",
+        },
+        meta.messagesRevision,
+      )
+      return Promise.resolve(merged)
+    })
+
+    await act(() => actions.rejectSuggestion("A", "a1"))
+
+    // Then the resolved currentSQL matches the merged transcript and syncs into React state
+    expect(resolved).toMatchObject(expected)
+    expect(conversationMetas.get("A")).toMatchObject({
+      ...expected,
+      messagesRevision: "rev-3",
     })
   })
 })

@@ -2,7 +2,10 @@ import "../test/stubBrowserGlobals"
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest"
 import { decompressSync, strFromU8 } from "fflate"
 import { db, type PersistedMessages } from "./db"
-import { aiConversationStore } from "./aiConversations"
+import {
+  aiConversationStore,
+  resolveCurrentSQLAfterRejection,
+} from "./aiConversations"
 import { compressMessages } from "./compression"
 import type { MessagePayloads } from "./messagePayloads"
 import type {
@@ -747,11 +750,8 @@ describe("ConversationSession", () => {
       field: "isRejected",
       note: "User rejected your latest change.",
       sql: {
-        resolveCurrentSQL: () => ({
-          currentSQL: "SELECT 10",
-          currentSQLReadAccess: "restricted",
-          currentSQLSchemaAccess: "restricted",
-        }),
+        resolveCurrentSQL: (meta, next) =>
+          resolveCurrentSQLAfterRejection(meta, next, tab2Base[1]),
       },
     })
     expect(rejected).toBe("saved")
@@ -774,6 +774,434 @@ describe("ConversationSession", () => {
       currentSQLSchemaAccess: "granted",
     })
   })
+
+  it.each([
+    {
+      label: "queryKey-bound chat with restricted baseline and granted a2",
+      initialMeta: {
+        queryKey: createQueryKey("SELECT 10", 0),
+        queryKeyReadAccess: "restricted" as const,
+        queryKeySchemaAccess: "restricted" as const,
+        currentSQL: "SELECT 42",
+        currentSQLReadAccess: "restricted" as const,
+        currentSQLSchemaAccess: "restricted" as const,
+      },
+      a1: {
+        ...assistantMessage("a1"),
+        sql: "SELECT 42",
+        previousSQL: "SELECT 10",
+        readAccess: "restricted" as const,
+        schemaAccess: "restricted" as const,
+      },
+      a2: {
+        ...assistantMessage("a2"),
+        sql: "SELECT 99;",
+        previousSQL: "SELECT 10",
+        readAccess: "granted" as const,
+        schemaAccess: "granted" as const,
+      },
+      acceptA2: false,
+      expectedMeta: {
+        currentSQL: "SELECT 99;",
+        currentSQLReadAccess: "granted",
+        currentSQLSchemaAccess: "granted",
+      },
+    },
+    {
+      label:
+        "queryKey-bound chat with granted baseline and restricted a2 (provenance inversion)",
+      initialMeta: {
+        queryKey: createQueryKey("SELECT 10", 0),
+        queryKeyReadAccess: "granted" as const,
+        queryKeySchemaAccess: "granted" as const,
+        currentSQL: "SELECT 42",
+        currentSQLReadAccess: "granted" as const,
+        currentSQLSchemaAccess: "granted" as const,
+      },
+      a1: {
+        ...assistantMessage("a1"),
+        sql: "SELECT 42",
+        previousSQL: "SELECT 10",
+        readAccess: "granted" as const,
+        schemaAccess: "granted" as const,
+      },
+      a2: {
+        ...assistantMessage("a2"),
+        sql: "SELECT 99;",
+        previousSQL: "SELECT 10",
+        readAccess: "restricted" as const,
+        schemaAccess: "restricted" as const,
+      },
+      acceptA2: false,
+      expectedMeta: {
+        currentSQL: "SELECT 99;",
+        currentSQLReadAccess: "restricted",
+        currentSQLSchemaAccess: "restricted",
+      },
+    },
+    {
+      label: "blank chat without queryKey",
+      initialMeta: {
+        currentSQL: "SELECT 42",
+        currentSQLReadAccess: "restricted" as const,
+        currentSQLSchemaAccess: "restricted" as const,
+      },
+      a1: {
+        ...assistantMessage("a1"),
+        sql: "SELECT 42",
+        previousSQL: "",
+        readAccess: "restricted" as const,
+        schemaAccess: "restricted" as const,
+      },
+      a2: {
+        ...assistantMessage("a2"),
+        sql: "SELECT 99;",
+        previousSQL: "",
+        readAccess: "granted" as const,
+        schemaAccess: "granted" as const,
+      },
+      acceptA2: false,
+      expectedMeta: {
+        currentSQL: "SELECT 99;",
+        currentSQLReadAccess: "granted",
+        currentSQLSchemaAccess: "granted",
+      },
+    },
+    {
+      label: "Tab 1 accepts a2 with normalized SQL before Tab 2 rejects a1",
+      initialMeta: {
+        queryKey: createQueryKey("SELECT 10", 0),
+        queryKeyReadAccess: "restricted" as const,
+        queryKeySchemaAccess: "restricted" as const,
+        currentSQL: "SELECT 42",
+        currentSQLReadAccess: "restricted" as const,
+        currentSQLSchemaAccess: "restricted" as const,
+      },
+      a1: {
+        ...assistantMessage("a1"),
+        sql: "SELECT 42",
+        previousSQL: "SELECT 10",
+        readAccess: "restricted" as const,
+        schemaAccess: "restricted" as const,
+      },
+      a2: {
+        ...assistantMessage("a2"),
+        sql: "SELECT 99;",
+        previousSQL: "SELECT 10",
+        readAccess: "granted" as const,
+        schemaAccess: "granted" as const,
+      },
+      acceptA2: true,
+      expectedMeta: {
+        currentSQL: "SELECT 99",
+        currentSQLReadAccess: "granted",
+        currentSQLSchemaAccess: "granted",
+      },
+    },
+  ])(
+    "preserves newer suggestion currentSQL and provenance when stale Tab 2 rejects a1 after Tab 1 commits ($label)",
+    async ({ initialMeta, a1, a2, acceptA2, expectedMeta }) => {
+      // Given two tabs open at Turn 1 [u1, a1]
+      await aiConversationStore.saveConversation({
+        ...conversation("chat", [userMessage("u1"), a1]),
+        ...initialMeta,
+      })
+      const tab1Base = await aiConversationStore.openMessages("chat")
+      const tab2Base = await aiConversationStore.openMessages("chat")
+      const tab1Session = new ConversationSession("chat", tab1Base, () => {})
+      let committedMeta: Awaited<ReturnType<typeof aiConversationStore.getMeta>>
+      const tab2Session = new ConversationSession(
+        "chat",
+        tab2Base,
+        () => {},
+        undefined,
+        {
+          onMetaCommitted: (meta) => {
+            committedMeta = meta
+          },
+        },
+      )
+
+      // When Tab 1 commits newer suggestion a2 first (and optionally accepts it)
+      tab1Session.edit((prev) => [...prev, userMessage("u2"), a2])
+      tab1Session.setPendingCurrentSQL({
+        messageId: "a2",
+        currentSQL: a2.sql,
+        currentSQLReadAccess: a2.readAccess,
+        currentSQLSchemaAccess: a2.schemaAccess,
+      })
+      expect(await tab1Session.commit(true)).toBe("saved")
+      if (acceptA2) {
+        expect(
+          await tab1Session.commit(true, {
+            suggestion: a2,
+            field: "isAccepted",
+            note: "User accepted your SQL change.",
+            sql: {
+              apply: () =>
+                Promise.resolve({ queryKey: createQueryKey("SELECT 99", 0) }),
+              resolveCurrentSQL: () => ({
+                currentSQL: "SELECT 99",
+                currentSQLReadAccess: a2.readAccess,
+                currentSQLSchemaAccess: a2.schemaAccess,
+                queryKeyReadAccess: a2.readAccess,
+                queryKeySchemaAccess: a2.schemaAccess,
+              }),
+            },
+          }),
+        ).toBe("saved")
+      }
+
+      // And stale Tab 2 rejects superseded a1 second
+      expect(
+        await tab2Session.commit(true, {
+          suggestion: tab2Base[1],
+          field: "isRejected",
+          note: "User rejected your latest change.",
+          sql: {
+            resolveCurrentSQL: (meta, next) =>
+              resolveCurrentSQLAfterRejection(meta, next, tab2Base[1]),
+          },
+        }),
+      ).toBe("saved")
+
+      // Then the merged transcript keeps both a1(isRejected) and a2, and persisted metadata keeps a2's canonical SQL and provenance
+      const merged = await aiConversationStore.getMessages("chat")
+      expect(merged.find((m) => m.id === "a1")?.isRejected).toBe(true)
+      expect(merged.find((m) => m.id === "a2")?.sql).toBe("SELECT 99;")
+      const stored = await aiConversationStore.getMeta("chat")
+      expect(stored).toMatchObject(expectedMeta)
+      expect(committedMeta).toEqual(stored)
+    },
+  )
+
+  it.each([
+    {
+      label: "single-tab queryKey-bound chat",
+      initialMeta: {
+        queryKey: createQueryKey("SELECT 10", 0),
+        queryKeyReadAccess: "restricted" as const,
+        queryKeySchemaAccess: "restricted" as const,
+        currentSQL: "SELECT 42",
+        currentSQLReadAccess: "granted" as const,
+        currentSQLSchemaAccess: "granted" as const,
+      },
+      initialMessages: [
+        userMessage("u1"),
+        {
+          ...assistantMessage("a1"),
+          sql: "SELECT 42",
+          previousSQL: "SELECT 10",
+          readAccess: "granted" as const,
+          schemaAccess: "granted" as const,
+        },
+      ],
+      tab1FollowUp: undefined as ConversationMessage[] | undefined,
+      rejectId: "a1",
+      expectedMeta: {
+        currentSQL: "SELECT 10",
+        currentSQLReadAccess: "restricted",
+        currentSQLSchemaAccess: "restricted",
+      },
+    },
+    {
+      label: "single-tab blank chat with empty previousSQL",
+      initialMeta: {
+        currentSQL: "SELECT 42",
+        currentSQLReadAccess: "granted" as const,
+        currentSQLSchemaAccess: "granted" as const,
+      },
+      initialMessages: [
+        userMessage("u1"),
+        {
+          ...assistantMessage("a1"),
+          sql: "SELECT 42",
+          previousSQL: "",
+          readAccess: "granted" as const,
+          schemaAccess: "granted" as const,
+        },
+      ],
+      tab1FollowUp: undefined,
+      rejectId: "a1",
+      expectedMeta: {
+        currentSQL: "",
+        currentSQLReadAccess: "restricted",
+        currentSQLSchemaAccess: "restricted",
+      },
+    },
+    {
+      label: "single-tab blank chat with non-empty previousSQL",
+      initialMeta: {
+        currentSQL: "SELECT 42",
+        currentSQLReadAccess: "restricted" as const,
+        currentSQLSchemaAccess: "restricted" as const,
+      },
+      initialMessages: [
+        userMessage("u1"),
+        {
+          ...assistantMessage("a1"),
+          sql: "SELECT 42",
+          previousSQL: "SELECT 7",
+          previousSQLReadAccess: "granted" as const,
+          previousSQLSchemaAccess: "granted" as const,
+          readAccess: "restricted" as const,
+          schemaAccess: "restricted" as const,
+        },
+      ],
+      tab1FollowUp: undefined,
+      rejectId: "a1",
+      expectedMeta: {
+        currentSQL: "SELECT 7",
+        currentSQLReadAccess: "granted",
+        currentSQLSchemaAccess: "granted",
+      },
+    },
+    {
+      label: "single-tab rejecting newest a2 after an earlier unactioned a1",
+      initialMeta: {
+        queryKey: createQueryKey("SELECT 10", 0),
+        queryKeyReadAccess: "restricted" as const,
+        queryKeySchemaAccess: "restricted" as const,
+        currentSQL: "SELECT 99;",
+        currentSQLReadAccess: "granted" as const,
+        currentSQLSchemaAccess: "granted" as const,
+      },
+      initialMessages: [
+        userMessage("u1"),
+        {
+          ...assistantMessage("a1"),
+          sql: "SELECT 42",
+          previousSQL: "SELECT 10",
+          readAccess: "granted" as const,
+          schemaAccess: "granted" as const,
+        },
+        userMessage("u2"),
+        {
+          ...assistantMessage("a2"),
+          sql: "SELECT 99;",
+          previousSQL: "SELECT 10",
+          readAccess: "granted" as const,
+          schemaAccess: "granted" as const,
+        },
+      ],
+      tab1FollowUp: undefined,
+      rejectId: "a2",
+      expectedMeta: {
+        currentSQL: "SELECT 10",
+        currentSQLReadAccess: "restricted",
+        currentSQLSchemaAccess: "restricted",
+      },
+    },
+    {
+      label: "cross-tab follow-up without SQL after a1",
+      initialMeta: {
+        queryKey: createQueryKey("SELECT 10", 0),
+        queryKeyReadAccess: "restricted" as const,
+        queryKeySchemaAccess: "restricted" as const,
+        currentSQL: "SELECT 42",
+        currentSQLReadAccess: "granted" as const,
+        currentSQLSchemaAccess: "granted" as const,
+      },
+      initialMessages: [
+        userMessage("u1"),
+        {
+          ...assistantMessage("a1"),
+          sql: "SELECT 42",
+          previousSQL: "SELECT 10",
+          readAccess: "granted" as const,
+          schemaAccess: "granted" as const,
+        },
+      ],
+      tab1FollowUp: [userMessage("u2"), assistantMessage("a2")],
+      rejectId: "a1",
+      expectedMeta: {
+        currentSQL: "SELECT 10",
+        currentSQLReadAccess: "restricted",
+        currentSQLSchemaAccess: "restricted",
+      },
+    },
+    {
+      label: "cross-tab follow-up with unchanged SQL equal to previousSQL",
+      initialMeta: {
+        queryKey: createQueryKey("SELECT 10", 0),
+        queryKeyReadAccess: "restricted" as const,
+        queryKeySchemaAccess: "restricted" as const,
+        currentSQL: "SELECT 42",
+        currentSQLReadAccess: "granted" as const,
+        currentSQLSchemaAccess: "granted" as const,
+      },
+      initialMessages: [
+        userMessage("u1"),
+        {
+          ...assistantMessage("a1"),
+          sql: "SELECT 42",
+          previousSQL: "SELECT 10",
+          readAccess: "granted" as const,
+          schemaAccess: "granted" as const,
+        },
+      ],
+      tab1FollowUp: [
+        userMessage("u2"),
+        {
+          ...assistantMessage("a2"),
+          sql: "SELECT 10;",
+          previousSQL: "SELECT 10",
+          readAccess: "granted" as const,
+          schemaAccess: "granted" as const,
+        },
+      ],
+      rejectId: "a1",
+      expectedMeta: {
+        currentSQL: "SELECT 10",
+        currentSQLReadAccess: "restricted",
+        currentSQLSchemaAccess: "restricted",
+      },
+    },
+  ])(
+    "reverts currentSQL and provenance when rejecting the newest effective suggestion ($label)",
+    async ({
+      initialMeta,
+      initialMessages,
+      tab1FollowUp,
+      rejectId,
+      expectedMeta,
+    }) => {
+      // Given a persisted chat with pending suggestion(s)
+      await aiConversationStore.saveConversation({
+        ...conversation("chat", initialMessages),
+        ...initialMeta,
+      })
+      const base = await aiConversationStore.openMessages("chat")
+      if (tab1FollowUp) {
+        const otherBase = await aiConversationStore.openMessages("chat")
+        await aiConversationStore.saveMessages(
+          "chat",
+          [...otherBase, ...tab1FollowUp],
+          { basedOn: otherBase },
+        )
+      }
+      const session = new ConversationSession("chat", base, () => {})
+      const suggestion = base.find((m) => m.id === rejectId)!
+
+      // When rejecting the suggestion
+      expect(
+        await session.commit(true, {
+          suggestion,
+          field: "isRejected",
+          note: "User rejected your latest change.",
+          sql: {
+            resolveCurrentSQL: (meta, next) =>
+              resolveCurrentSQLAfterRejection(meta, next, suggestion),
+          },
+        }),
+      ).toBe("saved")
+
+      // Then metadata reverts cleanly to queryKey / previousSQL / empty
+      expect(await aiConversationStore.getMeta("chat")).toMatchObject(
+        expectedMeta,
+      )
+    },
+  )
 
   it.each([
     {

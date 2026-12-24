@@ -17,6 +17,7 @@ import {
   mergeLocalAgentAccess,
   messagesHaveLocalAgentAccess,
   metaHasLocalAgentAccess,
+  resolveCurrentSQLAfterRejection,
   type AppliedSuggestion,
   type PendingCurrentSQL,
 } from "../../store/aiConversations"
@@ -1428,28 +1429,8 @@ export const AIConversationProvider: React.FC<{
         field: "isRejected",
         note: "User rejected your latest change. Please use the previous version as the base for future modifications.",
         sql: {
-          resolveCurrentSQL: (committedMeta) => {
-            if (committedMeta.queryKey) {
-              return {
-                currentSQL: getQueryInfoFromKey(committedMeta.queryKey)
-                  .queryText,
-                currentSQLReadAccess: committedMeta.queryKeyReadAccess,
-                currentSQLSchemaAccess: committedMeta.queryKeySchemaAccess,
-              }
-            }
-            const currentSQL = suggestion.previousSQL ?? ""
-            return currentSQL.trim()
-              ? {
-                  currentSQL,
-                  currentSQLReadAccess: suggestion.previousSQLReadAccess,
-                  currentSQLSchemaAccess: suggestion.previousSQLSchemaAccess,
-                }
-              : {
-                  currentSQL,
-                  currentSQLReadAccess: "restricted",
-                  currentSQLSchemaAccess: "restricted",
-                }
-          },
+          resolveCurrentSQL: (committedMeta, next) =>
+            resolveCurrentSQLAfterRejection(committedMeta, next, suggestion),
         },
       })
       await closePreviewBuffer()

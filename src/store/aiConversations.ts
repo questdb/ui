@@ -10,7 +10,11 @@ import {
   startsConversationTurn,
   withoutCompaction,
 } from "../providers/AIConversationProvider/utils"
-import type { QueryKey } from "../scenes/Editor/Monaco/utils"
+import {
+  getQueryInfoFromKey,
+  normalizeQueryText,
+  type QueryKey,
+} from "../scenes/Editor/Monaco/utils"
 import type {
   AIConversation,
   ConversationMessage,
@@ -137,17 +141,24 @@ export type PendingCurrentSQL = {
   currentSQLSchemaAccess?: "granted" | "restricted"
 }
 
-const newestNonRejectedSQLMessage = (
+const hasNonEmptySQL = (
+  message: ConversationMessage,
+): message is ConversationMessage & { sql: string } =>
+  message.role === "assistant" &&
+  typeof message.sql === "string" &&
+  message.sql.trim() !== ""
+
+const isUnchangedSQLSuggestion = (message: ConversationMessage): boolean =>
+  message.previousSQL !== undefined &&
+  normalizeQueryText(message.sql ?? "") ===
+    normalizeQueryText(message.previousSQL)
+
+export const newestNonRejectedSQLMessage = (
   messages: ConversationMessage[],
 ): ConversationMessage | undefined => {
   for (let i = messages.length - 1; i >= 0; i--) {
     const message = messages[i]
-    if (
-      message.role === "assistant" &&
-      message.sql &&
-      message.sql.trim() !== "" &&
-      !message.isRejected
-    ) {
+    if (hasNonEmptySQL(message) && !message.isRejected) {
       return message
     }
   }
@@ -161,6 +172,67 @@ export const shouldApplyPendingCurrentSQL = (
   if (!pendingSQL) return false
   const newest = newestNonRejectedSQLMessage(messages)
   return newest?.id === pendingSQL.messageId && !newest.isAccepted
+}
+
+export const resolveCurrentSQLAfterRejection = (
+  committedMeta: ConversationMeta,
+  next: ConversationMessage[],
+  suggestion: Pick<
+    ConversationMessage,
+    "id" | "previousSQL" | "previousSQLReadAccess" | "previousSQLSchemaAccess"
+  >,
+): ResolvedCurrentSQL => {
+  const rejectedIndex = next.findIndex((m) => m.id === suggestion.id)
+  if (rejectedIndex >= 0) {
+    for (let i = next.length - 1; i > rejectedIndex; i--) {
+      const message = next[i]
+      if (
+        !hasNonEmptySQL(message) ||
+        (!message.isAccepted &&
+          !message.isRejected &&
+          isUnchangedSQLSuggestion(message))
+      ) {
+        continue
+      }
+      // A newer SQL suggestion or decision in another tab already superseded
+      // this suggestion; preserve its committed canonical SQL and provenance.
+      if (committedMeta.currentSQL !== undefined) {
+        return {
+          currentSQL: committedMeta.currentSQL,
+          currentSQLReadAccess: committedMeta.currentSQLReadAccess,
+          currentSQLSchemaAccess: committedMeta.currentSQLSchemaAccess,
+        }
+      }
+      if (!message.isRejected && !message.isAccepted) {
+        return {
+          currentSQL: message.sql,
+          currentSQLReadAccess: message.readAccess,
+          currentSQLSchemaAccess: message.schemaAccess,
+        }
+      }
+      break
+    }
+  }
+
+  if (committedMeta.queryKey) {
+    return {
+      currentSQL: getQueryInfoFromKey(committedMeta.queryKey).queryText,
+      currentSQLReadAccess: committedMeta.queryKeyReadAccess,
+      currentSQLSchemaAccess: committedMeta.queryKeySchemaAccess,
+    }
+  }
+  const currentSQL = suggestion.previousSQL ?? ""
+  return currentSQL.trim()
+    ? {
+        currentSQL,
+        currentSQLReadAccess: suggestion.previousSQLReadAccess,
+        currentSQLSchemaAccess: suggestion.previousSQLSchemaAccess,
+      }
+    : {
+        currentSQL,
+        currentSQLReadAccess: "restricted",
+        currentSQLSchemaAccess: "restricted",
+      }
 }
 
 // Mirror Dexie table.update() semantics: undefined deletes the property.
@@ -179,8 +251,12 @@ export const applyConversationMetaPatch = (
 }
 
 export type SuggestionSQL = {
-  // Resolve against the committed metadata, not the drawer's snapshot before the save.
-  resolveCurrentSQL: (meta: ConversationMeta) => ResolvedCurrentSQL
+  // Resolve against the committed metadata and merged transcript, not the
+  // drawer's snapshot before the save.
+  resolveCurrentSQL: (
+    meta: ConversationMeta,
+    next: ConversationMessage[],
+  ) => ResolvedCurrentSQL
   tableId?: undefined
   // Within the write transaction: a synchronous editor change or an IndexedDB
   // tab insert. Switching tabs and waiting for the editor happen outside it.
@@ -561,7 +637,9 @@ export const aiConversationStore = {
             : undefined
         const metaUpdates: Partial<ConversationMeta> = {
           ...sql,
-          ...(resolveCurrentSQL ? resolveCurrentSQL(meta) : pendingSQLPatch),
+          ...(resolveCurrentSQL
+            ? resolveCurrentSQL(meta, next)
+            : pendingSQLPatch),
           ...target,
           ...accessPatch,
           hasMessages: next.length > 0,
