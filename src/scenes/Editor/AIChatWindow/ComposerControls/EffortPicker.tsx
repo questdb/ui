@@ -70,6 +70,10 @@ export const EffortPicker = ({
           sideOffset={6}
           minWidth="16rem"
           data-hook="chat-effort-picker-menu"
+          onInteractOutside={() => {
+            // Leave focus on the outside control, even for a slash-opened menu.
+            handsOff.current = false
+          }}
           onCloseAutoFocus={(event) => {
             if (!handsOff.current || !onDone) return
             event.preventDefault()
