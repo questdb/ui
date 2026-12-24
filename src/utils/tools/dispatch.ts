@@ -69,7 +69,8 @@ import {
   denyReasonForReadSql,
   requireAllDQL,
   runPermissionGate,
-  withoutGrantPermissionHint,
+  GRANT_PERMISSION_HINT,
+  type PermissionName,
   type Permissions,
   type RunCellGate,
 } from "./permissions"
@@ -335,16 +336,16 @@ const dispatchRunQuery = async (
   validateSql: (sql: string) => Promise<ValidateQueryResult>,
   signal: AbortSignal | undefined,
   toolContext: ToolExecutionContext | undefined,
-): Promise<{ content: string; is_error?: boolean }> => {
+): Promise<ToolOutcome> => {
   const { sql, limit } =
     (input as { sql?: string; limit?: number | null }) || {}
   if (typeof sql !== "string" || sql.trim().length === 0) {
     return validationErrorResult("sql must be a non-empty SQL statement.")
   }
-  if (!perms.read) return { content: denyReasonForReadSql(), is_error: true }
+  if (!perms.read) return refused(denyReasonForReadSql(), "read")
   const decision = await classifyAndCheckSqlForRunQuery(sql, perms, validateSql)
   if (!decision.granted) {
-    return { content: decision.reason, is_error: true }
+    return refused(decision.reason, decision.missing)
   }
   setStatus(AIOperationStatus.RunningQuery, {
     content: formatSqlForStatus(sql),
@@ -396,6 +397,15 @@ export type DispatchOutput = {
   is_error?: boolean
   images?: ToolImage[]
 }
+
+// A refusal names the permission it lacks; dispatchTool says how to get it.
+type ToolOutcome = DispatchOutput & { missing?: PermissionName }
+
+const refused = (content: string, missing?: PermissionName): ToolOutcome => ({
+  content,
+  is_error: true,
+  missing,
+})
 
 /** A tool's result with a picture beside its text, unless it failed. */
 export const withPicture = (
@@ -453,7 +463,7 @@ const dispatchToolInner = async (
   signal?: AbortSignal,
   toolContext?: ToolExecutionContext,
   onCommitted: (bufferId: number) => void = () => undefined,
-): Promise<DispatchOutput> => {
+): Promise<ToolOutcome> => {
   const perms = resolvePermissions()
   // A committed edit counts at once, even if the tool then fails, as
   // add_cell does when its run is stopped after the cell is added.
@@ -568,7 +578,7 @@ const dispatchToolInner = async (
     categoryFor,
   })
   if (!gate.granted) {
-    return { content: gate.reason, is_error: true }
+    return refused(gate.reason, gate.missing)
   }
   // Any user-visible side effect makes the turn unsafe to replay on a
   // retryable provider error (see tryWithRetries' isReplaySafe).
@@ -885,8 +895,7 @@ const dispatchToolInner = async (
         const { buffer_id, cell_id } =
           (input as { buffer_id: number; cell_id: string }) || {}
         // A picture shows query results, which only a read grant may see.
-        if (!perms.read)
-          return { content: denyReasonForCellImage(), is_error: true }
+        if (!perms.read) return refused(denyReasonForCellImage(), "read")
         setStatus(AIOperationStatus.InspectingNotebook, { cellId: cell_id })
         // The picture travels beside the JSON text, not inside it.
         const taken: { picture: CellChartPicture | null } = { picture: null }
@@ -1157,26 +1166,23 @@ const dispatchToolInner = async (
         }
         // The runner's barrier classification enforces the permission — one
         // classification per launch, shared with strategy selection.
-        let deniedReason: string | undefined
+        let refusal: ToolOutcome | undefined
         const routed = await routeNotebookTool(async () => {
           const summary = await runCell(buffer_id, cell_id, value, {
             kind: "explicit",
             permissions: perms,
           })
           if (summary.denied !== undefined) {
-            deniedReason = runDenialForAgent(
-              perms.read,
-              summary.denied,
-              summary.deniedCode,
+            refusal = refused(
+              runDenialForAgent(perms.read, summary.denied, summary.deniedCode),
+              summary.deniedCode === "permission" ? "write" : undefined,
             )
             return {}
           }
           if (!perms.read) return { cellId: cell_id, ...readNotice(false) }
           return summary
         })
-        if (deniedReason !== undefined)
-          return { content: deniedReason, is_error: true }
-        return routed
+        return refusal ?? routed
       }
       case "set_layout_mode": {
         const { buffer_id, mode } =
@@ -1840,9 +1846,7 @@ const dispatchToolInner = async (
   }
 }
 
-const failedStep = (content: string) => ({
-  failed: toolErrorDetail(withoutGrantPermissionHint(content)),
-})
+const failedStep = (content: string) => ({ failed: toolErrorDetail(content) })
 
 // A gate can refuse the call before its handler shows a step, including
 // the MCP notebook freshness check that runs before dispatchTool.
@@ -1935,7 +1939,7 @@ export const dispatchTool = async (
     signaled = true
     signalNotebookMutation(bufferId, localConversationId)
   }
-  let result: DispatchOutput
+  let result: ToolOutcome
   try {
     result = await dispatchToolInner(
       toolName,
@@ -1956,15 +1960,22 @@ export const dispatchTool = async (
     const bufferId = notebookBufferIdOf(input)
     if (bufferId !== null) signalNotebookMutation(bufferId, localConversationId)
   }
-  const out: DispatchOutput =
+  const { missing, ...out }: ToolOutcome =
     initial.read && !effective().read ? readDenied() : result
+  // The model and the user's step both say when a grant starts. Asking the
+  // user for a grant is only the model's part.
+  const startsNextTurn = missing && resolve().nextTurn?.[missing]
+  if (startsNextTurn)
+    out.content += ` The '${missing}' permission is granted, but it starts with the user's next message.`
+  const stepReason = out.content
+  if (missing && !startsNextTurn) out.content += ` ${GRANT_PERMISSION_HINT}`
   if (signal?.aborted) return out
   if (out.is_error) {
     if (!shown.current) {
-      reportToolRefusal(toolName, out.content, setStatus, callId)
+      reportToolRefusal(toolName, stepReason, setStatus, callId)
       return out
     }
-    outcome = failedStep(out.content)
+    outcome = failedStep(stepReason)
   }
   if (shown.current) {
     setStatus(shown.current.status, { ...shown.current.args, ...outcome })

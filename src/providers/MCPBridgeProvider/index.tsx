@@ -43,7 +43,6 @@ import {
 } from "../../utils/mcp/mcpBridgeStorage"
 import {
   DEFAULT_GRANTED,
-  DEFAULT_DENIED,
   normalizePermissions,
   type Permissions,
 } from "../../utils/tools/permissions"
@@ -586,10 +585,9 @@ export const MCPBridgeProvider: React.FC<{ children: React.ReactNode }> = ({
       // A grant applies to the next prompt. A revocation applies immediately.
       // Write implies Read, so a restricted turn cannot acquire either.
       const limitToTurn = (live: Permissions): Permissions => {
-        if (turn?.canAccessSchema === false) return DEFAULT_DENIED
-        return turn?.canRead === false
-          ? { ...live, read: false, write: false }
-          : live
+        if (!turn || turn.canRead) return live
+        const grantSchemaAccess = turn.canAccessSchema && live.grantSchemaAccess
+        return { grantSchemaAccess, read: false, write: false, nextTurn: live }
       }
       const callPermissions = () => limitToTurn(dispatchCtx.getPermissions())
       const readAtStart = callPermissions().read

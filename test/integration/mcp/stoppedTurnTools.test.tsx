@@ -18,6 +18,7 @@ import {
   buildUserMessage,
   executeAIFlow,
 } from "../../../src/utils/ai/executeAIFlow"
+import type { StatusCallback } from "../../../src/utils/ai/aiAssistant"
 import Dexie from "dexie"
 import { EditorProvider } from "../../../src/providers/EditorProvider"
 import { NotebookWorkspaceBridge } from "../../../src/scenes/Editor/Notebook/NotebookWorkspaceBridge"
@@ -118,7 +119,7 @@ class MemorySocket extends EventTarget {
 }
 
 const BUFFER = 9101
-const mountLive = () => {
+const mountLive = (runCell?: NotebookController["runCell"]) => {
   const state: { parts: ViewParts } = {
     parts: {
       cells: [{ id: "c", position: 0, value: "ORIGINAL" }],
@@ -149,8 +150,14 @@ const mountLive = () => {
         settings: state.parts.settings,
         maximizedCellId: state.parts.maximizedCellId ?? undefined,
       }),
-    runCell: () =>
-      Promise.resolve({ success: true, queryCount: 1, results: ["success"] }),
+    runCell:
+      runCell ??
+      (() =>
+        Promise.resolve({
+          success: true,
+          queryCount: 1,
+          results: ["success"],
+        })),
     flushChartSnapshots: () => Promise.resolve(),
   } as NotebookController
   registerController(controller)
@@ -657,6 +664,7 @@ const startStoppableTurn = (
   socket: MemorySocket,
   notebookRead: NotebookRead | null = null,
   conversationId = "conv-1",
+  onToolStatus: StatusCallback = () => undefined,
 ) => {
   const stop = new AbortController()
   void getLocalAgentChannel()!.prompt({
@@ -665,7 +673,7 @@ const startStoppableTurn = (
     notebookRead,
     signal: stop.signal,
     onUpdate: () => undefined,
-    onToolStatus: () => undefined,
+    onToolStatus,
   })
   const prompt = socket.frames.filter((f) => f.type === "agent_prompt").at(-1)
   const end = (activeSocket = socket) =>
@@ -1491,25 +1499,124 @@ const stubQueries = () => {
   })) as unknown as typeof questClient.queryRaw)
 }
 
-it("applies a new Read grant to the next agent turn, not the one already running", async () => {
-  const query = stubQueries()
-  writePermissions({ grantSchemaAccess: true, read: false, write: false })
-  const socket = await connectLocalAgent()
-  const turn = startStoppableTurn(socket)
+const ASK_FOR_GRANT =
+  "Ask the user to grant it in the QuestDB Web Console (for an agent: click the agent status at the bottom of the screen, then Permissions; for an API model: AI Assistant settings → the model's provider → Permissions)."
 
-  await userEvent.click(screen.getByRole("button", { name: "Grant write" }))
-  act(() => socket.receive(runQueryCall("restricted", "SELECT 1")))
-  await act(flush)
-  expect(resultOf(socket, "restricted")?.isError).toBe(true)
-  expect(query).not.toHaveBeenCalled()
+const SCHEMA_CALL = {
+  name: "get_tables",
+  args: {},
+  refusal:
+    "PERMISSION_DENIED: tool 'get_tables' requires the 'grantSchemaAccess' permission.",
+  permission: "grantSchemaAccess",
+}
+const READ_AND_WRITE_CALLS = [
+  {
+    name: "run_query",
+    args: { sql: "SELECT 1", limit: null },
+    refusal:
+      "PERMISSION_DENIED: this SQL needs the 'read' permission to execute.",
+    permission: "read",
+  },
+  {
+    name: "get_cell_image",
+    args: { buffer_id: BUFFER, cell_id: "c" },
+    refusal:
+      "PERMISSION_DENIED: a picture of a chart shows query results, so get_cell_image needs the 'read' permission.",
+    permission: "read",
+  },
+  {
+    name: "run_cell",
+    args: { buffer_id: BUFFER, cell_id: "c" },
+    refusal:
+      "PERMISSION_DENIED: This cell contains a write statement and requires the 'write' permission.",
+    permission: "write",
+  },
+]
 
-  turn.end()
-  startStoppableTurn(socket)
-  act(() => socket.receive(runQueryCall("granted", "SELECT 1")))
-  await act(flush)
-  expect(resultOf(socket, "granted")?.isError).toBe(false)
-  expect(query).toHaveBeenCalledTimes(1)
-})
+it.each([
+  {
+    from: "no access",
+    start: { grantSchemaAccess: false, read: false, write: false },
+    calls: [SCHEMA_CALL, ...READ_AND_WRITE_CALLS],
+  },
+  {
+    from: "Schema access",
+    start: { grantSchemaAccess: true, read: false, write: false },
+    calls: READ_AND_WRITE_CALLS,
+  },
+])(
+  "applies a new Read grant to the next agent turn, not the one already running, and says so (from $from)",
+  async ({ start, calls }) => {
+    // Given a running turn that started without Read, and a cell that writes
+    const query = stubQueries()
+    writePermissions(start)
+    await db.buffers.put({
+      id: BUFFER,
+      label: "Sample notebook",
+      value: "",
+      position: 0,
+      notebookViewState: {
+        cells: [{ id: "c", position: 0, value: "ORIGINAL" }],
+      },
+    })
+    const socket = await connectLocalAgent()
+    const live = mountLive(() =>
+      Promise.resolve({
+        success: false,
+        queryCount: 0,
+        results: [],
+        denied: "Hidden without Read",
+        deniedCode: "permission",
+      }),
+    )
+    try {
+      const steps: Array<string | undefined> = []
+      const turn = startStoppableTurn(socket, null, "conv-1", (_, args) => {
+        if (args?.failed !== undefined) steps.push(args.failed)
+      })
+      await turn.run("get_notebook_state", "read", { buffer_id: BUFFER })
+      const refusals = async (when: string) => {
+        steps.length = 0
+        const agent: Array<string | undefined> = []
+        for (const { name, args } of calls) {
+          await turn.run(name, `${when}-${name}`, args)
+          const result = resultOf(socket, `${when}-${name}`)
+          expect(result?.isError).toBe(true)
+          agent.push(result?.content[0].text.split("\n\n")[0])
+        }
+        return { agent, steps: [...steps] }
+      }
+
+      // When its calls are refused before and after the user grants Write
+      const before = await refusals("before")
+      await userEvent.click(screen.getByRole("button", { name: "Grant write" }))
+      const after = await refusals("after")
+
+      // Then only the later refusals say, to the agent and in the step, that
+      // the grant starts with the next message
+      expect(before).toEqual({
+        agent: calls.map(({ refusal }) => `${refusal} ${ASK_FOR_GRANT}`),
+        steps: calls.map(({ refusal }) => refusal),
+      })
+      const granted = calls.map(
+        ({ refusal, permission }) =>
+          `${refusal} The '${permission}' permission is granted, but it starts with the user's next message.`,
+      )
+      expect(after).toEqual({ agent: granted, steps: granted })
+      expect(query).not.toHaveBeenCalled()
+
+      // And the next turn has the grant
+      turn.end()
+      startStoppableTurn(socket)
+      act(() => socket.receive(runQueryCall("granted", "SELECT 1")))
+      await act(flush)
+      expect(resultOf(socket, "granted")?.isError).toBe(false)
+      expect(query).toHaveBeenCalledTimes(1)
+    } finally {
+      live.release()
+    }
+  },
+)
 
 describe.each(bridgeTools.map(({ name }) => name))(
   "a %s call in flight when the user stops its turn",
