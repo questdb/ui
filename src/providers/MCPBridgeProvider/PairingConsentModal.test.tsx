@@ -396,7 +396,7 @@ describe("evaluateHelloAck consent contract", () => {
     // Given a connection consent contract and normalized hello_ack.agent
     // When evaluated
     const decision = evaluateHelloAck(contract, ackAgent)
-    // Then it produces the exact Option B consent decision
+    // Then it produces the expected consent decision
     expect(decision).toEqual(expected)
   })
 })
