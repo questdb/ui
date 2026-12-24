@@ -23,7 +23,7 @@
  ******************************************************************************/
 
 import { Epic, ofType } from "redux-observable"
-import { defer, EMPTY, from, merge, of, timer, Observable } from "rxjs"
+import { defer, EMPTY, merge, of, timer, Observable } from "rxjs"
 import {
   catchError,
   filter,
@@ -72,13 +72,32 @@ const RETRY_MAX_DELAY_MS = 30000
 const TELEMETRY_INTERVAL_MS = 36e5
 const METADATA_INTERVAL_MS = 24 * TELEMETRY_INTERVAL_MS
 
+const retryDelay = (attempt: number) =>
+  timer(Math.min(RETRY_BASE_DELAY_MS * 2 ** (attempt - 1), RETRY_MAX_DELAY_MS))
+
+const isConnectionError = (error: unknown) =>
+  !!error &&
+  typeof error === "object" &&
+  "connectionError" in error &&
+  error.connectionError === true
+
 export const getServerInfo: Epic<StoreAction, TelemetryAction, StoreShape> = (
   action$,
 ) =>
   action$.pipe(
     ofType<StoreAction, TelemetryAT.START>(TelemetryAT.START),
     switchMap(() =>
-      from(readTelemetryConfig(quest, TELEMETRY_STARTUP_QUERY_OPTIONS)).pipe(
+      defer(() =>
+        readTelemetryConfig(quest, TELEMETRY_STARTUP_QUERY_OPTIONS),
+      ).pipe(
+        // Without the config, Metrics stays unavailable until the next login.
+        retry({
+          count: MAX_RETRIES,
+          delay: (error: unknown, attempt) => {
+            if (!isConnectionError(error)) throw error
+            return retryDelay(attempt)
+          },
+        }),
         // Keep the root epic alive so a later login/START can retry.
         catchError(() => EMPTY),
         takeUntil(sessionEnded$),
@@ -130,12 +149,7 @@ const sendUsage = (
       count: MAX_RETRIES,
       delay: (error: unknown, attempt) => {
         if (!(error instanceof UploadError)) throw error
-        return timer(
-          Math.min(
-            RETRY_BASE_DELAY_MS * 2 ** (attempt - 1),
-            RETRY_MAX_DELAY_MS,
-          ),
-        )
+        return retryDelay(attempt)
       },
     }),
   )

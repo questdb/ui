@@ -80,46 +80,45 @@ describe("telemetry config queries", () => {
     expect(query).toHaveBeenCalledTimes(3)
   })
 
-  it("keeps both reads in the background and accepts case-insensitive server flags", async () => {
-    // Given an enabled installation with QDB_TELEMETRY_DISABLE_COMPLETELY=FALSE
-    authSessionState.setAuthPayload(token())
-    const client = new Client()
-    const query = vi.spyOn(client, "query")
-    const params = Promise.withResolvers<Response>()
-    vi.stubGlobal("fetch", (input: string) =>
-      isParameterQuery(input)
-        ? params.promise
-        : Promise.resolve(configResponse()),
-    )
+  it.each(["FALSE", "0", "no", ""])(
+    "keeps both reads in the background and reads the flag %j as false, like the server",
+    async (flag) => {
+      // Given an installation the server keeps enabled: outside strict
+      // validation it reads any value except "true" as false
+      authSessionState.setAuthPayload(token())
+      const client = new Client()
+      const query = vi.spyOn(client, "query")
+      const params = Promise.withResolvers<Response>()
+      vi.stubGlobal("fetch", (input: string) =>
+        isParameterQuery(input)
+          ? params.promise
+          : Promise.resolve(configResponse()),
+      )
 
-    // When
-    const pending = readTelemetryConfig(client)
-    const options = { refreshAuth: false, background: true }
-    expect(query).toHaveBeenCalledWith("telemetry_config limit -1", options)
-    expect(query).toHaveBeenCalledWith(
-      expect.stringContaining("SHOW PARAMETERS"),
-      options,
-    )
-    expect(client.hasActiveRequests()).toBe(false)
-    expect(client.hasSentRequests()).toBe(false)
-    params.resolve(parameterResponse("FALSE", "other."))
+      // When
+      const pending = readTelemetryConfig(client)
+      const options = { refreshAuth: false, background: true }
+      expect(query).toHaveBeenCalledWith("telemetry_config limit -1", options)
+      expect(query).toHaveBeenCalledWith(
+        expect.stringContaining("SHOW PARAMETERS"),
+        options,
+      )
+      expect(client.hasActiveRequests()).toBe(false)
+      expect(client.hasSentRequests()).toBe(false)
+      params.resolve(parameterResponse(flag, "other."))
 
-    // Then
-    await expect(pending).resolves.toEqual({
-      config: { id: "instance", enabled: true },
-      walTable: "other.telemetry_wal",
-    })
-  })
+      // Then
+      await expect(pending).resolves.toEqual({
+        config: { id: "instance", enabled: true },
+        walTable: "other.telemetry_wal",
+      })
+    },
+  )
 
   it.each(
-    [
-      [],
-      ["true"],
-      ["false", "true"],
-      ["false", "false"],
-      [null],
-      ["invalid"],
-    ].map((values) => [values] as const),
+    [[], ["true"], ["TRUE"], ["false", "true"], ["false", "false"], [null]].map(
+      (values) => [values] as const,
+    ),
   )("does not authorize telemetry from %j", async (values) => {
     // Given a stale enabled row and no unambiguous permission
     const client = {
@@ -136,7 +135,7 @@ describe("telemetry config queries", () => {
     // When
     const result = readTelemetryConfig(client)
     // Then an explicit opt-out stops the loop; a failed read can be retried.
-    if (values.length === 1 && values[0] === "true")
+    if (values.length === 1 && values[0]?.toLowerCase() === "true")
       await expect(result).resolves.toBeUndefined()
     else
       await expect(result).rejects.toThrow(
@@ -173,7 +172,7 @@ describe("telemetry config queries", () => {
   )
 
   it.each(["near expiry", "after a failed renewal"])(
-    "sends the one-shot startup read %s, as nothing retries it",
+    "sends the startup read %s, as a refusal is not retried",
     async (scenario) => {
       // Given a login whose token expires within the refresh window, or whose
       // last renewal failed while the token still works

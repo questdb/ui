@@ -544,7 +544,7 @@ describe("getServerInfo", () => {
       actions$.next({ type: TelemetryAT.START })
       await new Promise((resolve) => setTimeout(resolve, 0))
       expect(mockQuery).toHaveBeenCalledTimes(4)
-      // The one-shot startup read may renew the session: nothing retries it.
+      // The startup read may renew the session: a refusal is not retried.
       expect(mockQuery).toHaveBeenNthCalledWith(
         1,
         "telemetry_config limit -1",
@@ -565,4 +565,47 @@ describe("getServerInfo", () => {
       sub.unsubscribe()
     },
   )
+
+  it("retries the startup read when only the parameter request loses its connection", async () => {
+    // Given a readable config, and two failures of the parameter request
+    vi.useFakeTimers()
+    let failures = 2
+    mockQuery.mockImplementation((sql: string) =>
+      sql.includes("SHOW PARAMETERS") && failures-- > 0
+        ? Promise.reject({ type: "error", connectionError: true })
+        : serverResponse(sql),
+    )
+    const actions$ = new Subject<StoreAction>()
+    const next = vi.fn()
+    const sub = getServerInfo(
+      actions$,
+      new StateObservable(
+        new Subject(),
+        {},
+      ) as unknown as StateObservable<StoreShape>,
+      undefined,
+    ).subscribe(next)
+
+    try {
+      // When
+      actions$.next({ type: TelemetryAT.START })
+      await vi.advanceTimersByTimeAsync(2_999)
+
+      // Then the attempts back off: at 0, 1 and 3 seconds
+      expect(mockQuery).toHaveBeenCalledTimes(4)
+      expect(next).not.toHaveBeenCalled()
+      await vi.advanceTimersByTimeAsync(1)
+      expect(next).toHaveBeenCalledOnce()
+      expect(next).toHaveBeenCalledWith({
+        type: TelemetryAT.SET_CONFIG,
+        payload: config,
+        walTable: "sys.telemetry_wal",
+      })
+      await vi.advanceTimersByTimeAsync(HOUR)
+      expect(mockQuery).toHaveBeenCalledTimes(6)
+    } finally {
+      sub.unsubscribe()
+      vi.useRealTimers()
+    }
+  })
 })

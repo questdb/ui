@@ -11,10 +11,11 @@ export const TELEMETRY_QUERY_OPTIONS = {
 } as const satisfies Options
 
 // The startup read runs once per console, right after the auth check, like
-// the build version read: the login is not idle, and nothing retries the read.
-// Refused near expiry or after a failed renewal (e.g. every login of a token
-// that lives under 30 seconds), it would leave Metrics unavailable until the
-// next login. So it may renew the session like the console's other reads.
+// the build version read: the login is not idle, and only a lost connection
+// retries the read. Refused near expiry or after a failed renewal (e.g. every
+// login of a token that lives under 30 seconds), it would leave Metrics
+// unavailable until the next login. So it may renew the session like the
+// console's other reads.
 export const TELEMETRY_STARTUP_QUERY_OPTIONS = {
   background: true,
 } as const satisfies Options
@@ -43,10 +44,12 @@ export const readTelemetryConfig = async (
     ),
     getServerParameters(quest, options),
   ])
-  const disabled = parameters.disableCompletely?.toLowerCase()
-  if (disabled === "true") return
+  const disabled = parameters.disableCompletely
+  // Like the server (Boolean.parseBoolean), read any value but "true" as false.
+  // A missing or ambiguous value still cannot grant permission.
+  if (disabled?.toLowerCase() === "true") return
   if (
-    disabled !== "false" ||
+    typeof disabled !== "string" ||
     result.type !== Type.DQL ||
     result.count !== 1 ||
     result.data.length !== 1 ||
