@@ -15,10 +15,17 @@ import {
   unregisterLocalAgentChannel,
 } from "./localAgentChannel"
 import { runLocalAgentTurn } from "./runLocalAgentTurn"
+import { ConsoleEvent } from "../../modules/ConsoleEventTracker/events"
 import { EXPECTED_MCP_VERSION } from "../mcp/protocolVersion"
 
+const trackEventMock = vi.hoisted(() =>
+  vi.fn<[string, Record<string, unknown>?], Promise<void>>(() =>
+    Promise.resolve(),
+  ),
+)
+
 vi.mock("../../modules/ConsoleEventTracker", () => ({
-  trackEvent: () => Promise.resolve(),
+  trackEvent: trackEventMock,
 }))
 
 const CONVERSATION_ID = "conversation-1"
@@ -119,8 +126,10 @@ const startTurn = (abortSignal?: AbortSignal) => {
 let activeChannel: LocalAgentChannel | null = null
 
 afterEach(() => {
+  vi.useRealTimers()
   if (activeChannel) unregisterLocalAgentChannel(activeChannel)
   activeChannel = null
+  trackEventMock.mockClear()
   vi.unstubAllGlobals()
 })
 
@@ -1076,6 +1085,60 @@ describe("runLocalAgentTurn", () => {
       type: "agent_cancel",
       conversationId: CONVERSATION_ID,
     })
+  })
+
+  it("omits LOCAL_AGENT_TURN telemetry when cancelled before sending, and emits it when cancelled after sending", async () => {
+    vi.useFakeTimers()
+    vi.setSystemTime(1_000)
+
+    // Given a sent turn T1 that is stopping and a follow-up T2 waiting on T1
+    const bridge = createFakeBridge()
+    activeChannel = connectChannel(bridge.client).channel
+    const stopT1 = new AbortController()
+    const t1 = startTurn(stopT1.signal)
+    await vi.advanceTimersByTimeAsync(100)
+    stopT1.abort()
+
+    const stopT2 = new AbortController()
+    const t2 = startTurn(stopT2.signal)
+    let t2Settled = false
+    void t2.turn.then(() => {
+      t2Settled = true
+    })
+    await vi.advanceTimersByTimeAsync(200)
+
+    // When T2 is cancelled before T1 settles, and an already-aborted turn is called
+    stopT2.abort()
+    await vi.advanceTimersByTimeAsync(0)
+    const preAborted = new AbortController()
+    preAborted.abort()
+    const t3 = await startTurn(preAborted.signal).turn
+
+    // Then both unsent turns settle immediately as aborted with no LOCAL_AGENT_TURN telemetry
+    expect(t2Settled).toBe(true)
+    await expect(t2.turn).resolves.toMatchObject({ type: "aborted" })
+    expect(t3).toMatchObject({ type: "aborted" })
+    expect(trackEventMock).not.toHaveBeenCalled()
+
+    // When T1 finishes unwinding
+    await vi.advanceTimersByTimeAsync(1_300)
+    bridge.endTurn({
+      outcome: "completed",
+      stopReason: "cancelled",
+      usage: null,
+    })
+    await expect(t1.turn).resolves.toMatchObject({ type: "aborted" })
+
+    // Then only T1 (which actually sent a prompt) emits LOCAL_AGENT_TURN
+    expect(
+      bridge.sent.filter((msg) => msg.type === "agent_prompt"),
+    ).toHaveLength(1)
+    expect(trackEventMock.mock.calls).toEqual([
+      [
+        ConsoleEvent.LOCAL_AGENT_TURN,
+        { agent: "claude", outcome: "cancelled", durationMs: 1_600 },
+      ],
+    ])
   })
 
   it("sends a message written right after Stop once the agent has ended the stopped turn", async () => {

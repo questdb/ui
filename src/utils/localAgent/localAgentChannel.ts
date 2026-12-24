@@ -54,6 +54,28 @@ const CANCELLED: AgentTurnResult = {
   usage: null,
 }
 
+const raceWithAbort = (
+  promise: Promise<void>,
+  signal: AbortSignal | undefined,
+): Promise<void> => {
+  if (!signal) return promise
+  if (signal.aborted) return Promise.resolve()
+  return new Promise((resolve, reject) => {
+    const onAbort = () => resolve()
+    signal.addEventListener("abort", onAbort, { once: true })
+    promise.then(
+      () => {
+        signal.removeEventListener("abort", onAbort)
+        resolve()
+      },
+      (error) => {
+        signal.removeEventListener("abort", onAbort)
+        reject(error)
+      },
+    )
+  })
+}
+
 // A notebook snapshot in a prompt. Its generation, taken before the snapshot,
 // lets an edit another chat commits before the prompt is accepted void it.
 export type NotebookRead = {
@@ -77,6 +99,8 @@ export type LocalAgentPrompt = {
   images?: AgentPromptImage[]
   notebookRead: NotebookRead | null
   signal?: AbortSignal
+  // Called once the prompt has been written to the bridge.
+  onSent?: () => void
   // The bridge accepted the turn: it reported the turn running, or ended it
   // completed. Writing the prompt is not enough: the bridge refuses a prompt
   // while the agent still runs a stopped turn.
@@ -285,6 +309,7 @@ export class LocalAgentChannel {
     images = [],
     notebookRead,
     signal,
+    onSent,
     onAccepted,
     onUpdate,
     onToolStatus,
@@ -300,9 +325,9 @@ export class LocalAgentChannel {
       // stopped turn: the agent answers one prompt at a time per session.
       // The bridge may be reconnecting by then; the message waits for it.
       if (!previous.stopping) return Promise.resolve(TURN_IN_PROGRESS)
-      return previous.stopping
-        .then(() => this.transportReady(signal))
-        .then(() =>
+      return raceWithAbort(previous.stopping, signal).then(() => {
+        if (signal?.aborted) return CANCELLED
+        return this.transportReady(signal).then(() =>
           this.prompt({
             conversationId,
             text,
@@ -312,12 +337,14 @@ export class LocalAgentChannel {
             images,
             notebookRead,
             signal,
+            onSent,
             onAccepted,
             onUpdate,
             onToolStatus,
             onSuggestedQuery,
           }),
         )
+      })
     }
     // The prompt may already contain diagnostics or privileged history.
     if (canRead && !this.canRead) {
@@ -355,6 +382,7 @@ export class LocalAgentChannel {
     if (stopped) {
       for (const entry of stopped.values()) entry.replayCancel = false
     }
+    onSent?.()
 
     let accepted = false
     const accept = () => {

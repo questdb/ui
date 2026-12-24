@@ -618,6 +618,28 @@ async function generateChatTitleIfNeeded(
   }
 }
 
+const raceWithAbort = (
+  promise: Promise<void>,
+  signal: AbortSignal | undefined,
+): Promise<void> => {
+  if (!signal) return promise
+  if (signal.aborted) return Promise.resolve()
+  return new Promise((resolve, reject) => {
+    const onAbort = () => resolve()
+    signal.addEventListener("abort", onAbort, { once: true })
+    promise.then(
+      () => {
+        signal.removeEventListener("abort", onAbort)
+        resolve()
+      },
+      (error) => {
+        signal.removeEventListener("abort", onAbort)
+        reject(error)
+      },
+    )
+  })
+}
+
 export const localAgentDispatchError = (
   model: string | null,
   channel: LocalAgentChannel | null,
@@ -1349,8 +1371,8 @@ export async function executeAIFlow(
     // settles, so this prompt tells what is left then: none of it if the
     // agent ran the stopped prompt, all of it if it did not.
     const earlierDigest = capturedDigest?.earlierFinished
-    if (usesLocalAgent && earlierDigest) {
-      await earlierDigest
+    if (usesLocalAgent && earlierDigest && !abortSignal?.aborted) {
+      await raceWithAbort(earlierDigest, abortSignal)
       if (!abortSignal?.aborted) {
         capturedDigest?.finish(false)
         capturedDigest = captureDigest()
@@ -1398,64 +1420,66 @@ export async function executeAIFlow(
       )
       return prior ? `${prior}\n\n${userMsg.content}` : userMsg.content
     }
-    const result: GeneratedSQL | LocalAgentTurnError = providerSettings
-      ? await continueConversation({
-          userMessage: userMsg.content,
-          conversationHistory,
-          ...access,
-          settings: providerSettings,
-          modelToolsClient,
-          setStatus: setStatusWithHistoryAndResetFlags,
-          abortSignal,
-          streaming: streamingCallback,
-          notebookFreshness: buildNotebookFreshness(userMsg.notebookRead),
-        })
-      : await runLocalAgentTurn({
-          channel: localAgentChannel,
-          ...access,
-          conversationId,
-          userMessage: agentPrompt(),
-          restorePrompt:
-            localAgentSessionId !== undefined &&
-            !isAgentCommand &&
-            earlierTurns.some((turn) =>
-              wasDeliveredTo(localAgentSessionId, turn),
-            )
-              ? () => agentPrompt(true)
-              : undefined,
-          onModelConfirmed: (model) =>
-            callbacks.updateMessage(conversationId, anchorMessageId, {
-              model,
-            }),
-          images: config.type === "chat" ? config.images : undefined,
-          notebookRead: userMsg.notebookRead,
-          setStatus: setStatusWithHistoryAndResetFlags,
-          streaming: streamingCallback,
-          onPromptAccepted: () => {
-            capturedDigest?.finish(true)
-            // The agent has read this turn's history once the bridge runs
-            // the prompt, even if the turn is then stopped or fails. The
-            // bridge refuses a prompt while a stopped turn still runs, and
-            // may run a stopped turn after the user left the chat.
-            if (carriesHistory && localAgentSessionId !== undefined) {
-              localAgentChannel?.recordHistory(
-                conversationId,
-                earlierTurns.filter(
-                  (prior) =>
-                    canReplayMessage(prior, access) && !prior.isCompacted,
-                ),
+    const result: GeneratedSQL | LocalAgentTurnError = abortSignal?.aborted
+      ? { type: "aborted", message: "" }
+      : providerSettings
+        ? await continueConversation({
+            userMessage: userMsg.content,
+            conversationHistory,
+            ...access,
+            settings: providerSettings,
+            modelToolsClient,
+            setStatus: setStatusWithHistoryAndResetFlags,
+            abortSignal,
+            streaming: streamingCallback,
+            notebookFreshness: buildNotebookFreshness(userMsg.notebookRead),
+          })
+        : await runLocalAgentTurn({
+            channel: localAgentChannel,
+            ...access,
+            conversationId,
+            userMessage: agentPrompt(),
+            restorePrompt:
+              localAgentSessionId !== undefined &&
+              !isAgentCommand &&
+              earlierTurns.some((turn) =>
+                wasDeliveredTo(localAgentSessionId, turn),
               )
-              callbacks.markHistorySeen?.(
-                conversationId,
-                anchorMessageId,
-                localAgentSessionId,
-              )
-            } else if (!isAgentCommand) {
-              callbacks.markDelivered?.(conversationId, anchorMessageId)
-            }
-          },
-          abortSignal,
-        })
+                ? () => agentPrompt(true)
+                : undefined,
+            onModelConfirmed: (model) =>
+              callbacks.updateMessage(conversationId, anchorMessageId, {
+                model,
+              }),
+            images: config.type === "chat" ? config.images : undefined,
+            notebookRead: userMsg.notebookRead,
+            setStatus: setStatusWithHistoryAndResetFlags,
+            streaming: streamingCallback,
+            onPromptAccepted: () => {
+              capturedDigest?.finish(true)
+              // The agent has read this turn's history once the bridge runs
+              // the prompt, even if the turn is then stopped or fails. The
+              // bridge refuses a prompt while a stopped turn still runs, and
+              // may run a stopped turn after the user left the chat.
+              if (carriesHistory && localAgentSessionId !== undefined) {
+                localAgentChannel?.recordHistory(
+                  conversationId,
+                  earlierTurns.filter(
+                    (prior) =>
+                      canReplayMessage(prior, access) && !prior.isCompacted,
+                  ),
+                )
+                callbacks.markHistorySeen?.(
+                  conversationId,
+                  anchorMessageId,
+                  localAgentSessionId,
+                )
+              } else if (!isAgentCommand) {
+                callbacks.markDelivered?.(conversationId, anchorMessageId)
+              }
+            },
+            abortSignal,
+          })
 
     const flowResult =
       cancellationResult ??

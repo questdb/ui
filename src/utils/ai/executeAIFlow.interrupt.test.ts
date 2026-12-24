@@ -23,6 +23,7 @@ import {
 } from "../localAgent/priorConversation"
 import type { StreamingCallback } from "./aiAssistant"
 import { toApiMessages } from "./contextCompaction"
+import { ConsoleEvent } from "../../modules/ConsoleEventTracker/events"
 import {
   createChatFlowConfig,
   executeAIFlow,
@@ -30,8 +31,14 @@ import {
   type AIFlowCallbacks,
 } from "./executeAIFlow"
 
+const trackEventMock = vi.hoisted(() =>
+  vi.fn<[string, Record<string, unknown>?], Promise<void>>(() =>
+    Promise.resolve(),
+  ),
+)
+
 vi.mock("../../modules/ConsoleEventTracker", () => ({
-  trackEvent: () => Promise.resolve(),
+  trackEvent: trackEventMock,
 }))
 
 let finishTool: () => void = () => undefined
@@ -134,6 +141,7 @@ afterEach(() => {
   toolRunning = false
   holdAnswer = false
   answerStreaming = false
+  trackEventMock.mockClear()
 })
 
 describe("an answer stopped while a tool runs", () => {
@@ -461,6 +469,121 @@ describe("an agent prompt the user stops before the agent answers", () => {
         messages.findLast((message) => message.displayUserMessage === "Second")
           ?.content,
       ).toBe(nextPrompt)
+    },
+  )
+
+  it.each([
+    {
+      path: "waiting on an earlier user-action digest",
+      withPendingDigest: true,
+    },
+    {
+      path: "waiting on the previous turn to stop",
+      withPendingDigest: false,
+    },
+  ])(
+    "settles a cancelled follow-up immediately without LOCAL_AGENT_TURN telemetry when $path",
+    async ({ withPendingDigest }) => {
+      // Given a stopped local-agent turn T1 still unwinding within its 5 s cancel grace
+      vi.useFakeTimers()
+      vi.setSystemTime(1_000)
+      const agent = connectAgent()
+      const actions = createUserActionDigestState()
+      if (withPendingDigest) {
+        actions.apply({
+          kind: "user_updated_cell",
+          bufferId: 7,
+          cellId: "cell-A",
+        })
+      }
+      const { messages, callbacks } = conversation()
+      if (withPendingDigest) {
+        callbacks.captureUserActionDigest = () => actions.capture()
+      }
+      const send = (userMessage: string, abortSignal?: AbortSignal) =>
+        executeAIFlow(
+          createChatFlowConfig({
+            conversationId: "c1",
+            userMessage,
+            conversationHistory: [...messages],
+            isFirstMessage: false,
+            settings: { model: LOCAL_AGENT_MODEL, apiKey: "" },
+            localAgentChannel: channel,
+            questClient: {} as never,
+            hasSchemaAccess: true,
+            abortSignal,
+          }),
+          callbacks,
+        )
+
+      const localAgentTurnCalls = () =>
+        trackEventMock.mock.calls.filter(
+          ([event]) => event === ConsoleEvent.LOCAL_AGENT_TURN,
+        )
+
+      const abortT1 = new AbortController()
+      const t1 = send("First", abortT1.signal)
+      await vi.advanceTimersByTimeAsync(0)
+      expect(agent.prompts).toHaveLength(1)
+
+      await vi.advanceTimersByTimeAsync(100)
+      abortT1.abort(STEERED_ABORT_REASON)
+
+      const abortT2 = new AbortController()
+      const t2 = send("Second", abortT2.signal)
+      let t2Settled = false
+      void t2.then(() => {
+        t2Settled = true
+      })
+      await vi.advanceTimersByTimeAsync(200)
+      expect(t2Settled).toBe(false)
+
+      // When the user cancels T2 before T1 finishes unwinding
+      abortT2.abort()
+      await vi.advanceTimersByTimeAsync(0)
+
+      // Then T2 settles immediately without waiting for T1's grace,
+      // sends no prompt, and emits no LOCAL_AGENT_TURN telemetry
+      expect(t2Settled).toBe(true)
+      await expect(t2).resolves.toEqual({
+        success: false,
+        error: "Operation has been cancelled",
+      })
+      expect(agent.prompts).toHaveLength(1)
+      expect(localAgentTurnCalls()).toEqual([])
+
+      // When T3 queues while T1 is still unwinding and T1 then ends undelivered
+      const abortT3 = new AbortController()
+      const removeT3Abort = vi.spyOn(abortT3.signal, "removeEventListener")
+      const t3 = send("Third", abortT3.signal)
+      await vi.advanceTimersByTimeAsync(1_000)
+      agent.end(agent.prompts[0], "cancelled", false)
+      await t1
+      await vi.advanceTimersByTimeAsync(0)
+
+      // Then T3 cleans up its wait listener, carries any undelivered digest, and runs
+      expect(removeT3Abort).toHaveBeenCalledWith("abort", expect.any(Function))
+      expect(agent.prompts).toHaveLength(2)
+      if (withPendingDigest) {
+        expect(agent.text(agent.prompts[1]).join("")).toContain(
+          "edited: [cell-A]",
+        )
+      }
+      await vi.advanceTimersByTimeAsync(200)
+      agent.end(agent.prompts[1], "end_turn")
+      await t3
+
+      // And LOCAL_AGENT_TURN records only T1 and T3 with their own bridge durations
+      expect(localAgentTurnCalls()).toEqual([
+        [
+          ConsoleEvent.LOCAL_AGENT_TURN,
+          { agent: "claude", outcome: "cancelled", durationMs: 1_300 },
+        ],
+        [
+          ConsoleEvent.LOCAL_AGENT_TURN,
+          { agent: "claude", outcome: "end_turn", durationMs: 200 },
+        ],
+      ])
     },
   )
 })

@@ -409,7 +409,7 @@ export const runLocalAgentTurn = async ({
   const staleInfo = channel?.info ?? null
   if (!isCurrentLocalAgentChannel(channel)) return notConnected(staleInfo)
 
-  const startedAt = Date.now()
+  let promptSentAt: number | null = null
   const { handleUpdate, handleStatus, reply, contextUsage } =
     createUpdateHandler(setStatus, streaming, abortSignal, channel)
   // The answer shows the agent's last suggest_query as its suggested change.
@@ -422,6 +422,9 @@ export const runLocalAgentTurn = async ({
     images,
     notebookRead,
     signal: abortSignal,
+    onSent: () => {
+      promptSentAt ??= Date.now()
+    },
     onAccepted: onPromptAccepted,
     onUpdate: handleUpdate,
     onToolStatus: handleStatus,
@@ -446,11 +449,13 @@ export const runLocalAgentTurn = async ({
     result = await channel.prompt({ ...prompt, text: restorePrompt() })
   }
 
-  void trackEvent(ConsoleEvent.LOCAL_AGENT_TURN, {
-    agent: channel.info.id,
-    outcome: result.outcome === "failed" ? "failed" : result.stopReason,
-    durationMs: Date.now() - startedAt,
-  })
+  if (promptSentAt !== null) {
+    void trackEvent(ConsoleEvent.LOCAL_AGENT_TURN, {
+      agent: channel.info.id,
+      outcome: result.outcome === "failed" ? "failed" : result.stopReason,
+      durationMs: Date.now() - promptSentAt,
+    })
+  }
 
   if (result.outcome === "completed") {
     if (result.modelName !== undefined && !abortSignal?.aborted) {

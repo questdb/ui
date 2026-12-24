@@ -905,6 +905,82 @@ it("does not send a deferred follow-up through a disposed channel", async () => 
   await expect(next.turn).resolves.toMatchObject({ outcome: "failed" })
 })
 
+it("settles a follow-up immediately when cancelled while the previous turn is still stopping", async () => {
+  vi.useFakeTimers()
+  const bridge = connect()
+  try {
+    // Given a stopped turn still unwinding within its 5 s cancel grace
+    const stopFirst = new AbortController()
+    const first = startTurn(bridge.channel, stopFirst.signal)
+    const [firstPrompt] = bridge.sent
+    if (firstPrompt?.type !== "agent_prompt")
+      throw new Error("Expected a prompt")
+    stopFirst.abort()
+
+    const stopFollowUp = new AbortController()
+    const onSent = vi.fn()
+    const followUp = bridge.channel.prompt({
+      conversationId: "c1",
+      text: "Follow-up",
+      notebookRead: null,
+      signal: stopFollowUp.signal,
+      onSent,
+      onUpdate: vi.fn(),
+      onToolStatus: vi.fn(),
+    })
+    let settled = false
+    void followUp.then(() => {
+      settled = true
+    })
+    await vi.advanceTimersByTimeAsync(200)
+    expect(settled).toBe(false)
+
+    // When the user cancels the follow-up before the stopped turn ends
+    stopFollowUp.abort()
+    await vi.advanceTimersByTimeAsync(0)
+
+    // Then the follow-up settles immediately without sending a prompt or waiting on grace
+    expect(settled).toBe(true)
+    await expect(followUp).resolves.toEqual({
+      outcome: "completed",
+      stopReason: "cancelled",
+      usage: null,
+    })
+    expect(onSent).not.toHaveBeenCalled()
+    expect(bridge.statusListeners.size).toBe(0)
+
+    // And a later follow-up still cleans up its stopping abort listener and sends once T1 ends
+    const stopThird = new AbortController()
+    const removeSpy = vi.spyOn(stopThird.signal, "removeEventListener")
+    const onThirdSent = vi.fn()
+    const third = bridge.channel.prompt({
+      conversationId: "c1",
+      text: "Third",
+      notebookRead: null,
+      signal: stopThird.signal,
+      onSent: onThirdSent,
+      onUpdate: vi.fn(),
+      onToolStatus: vi.fn(),
+    })
+    bridge.deliver(turnEnd(firstPrompt.turnId))
+    await expect(first.turn).resolves.toMatchObject({ stopReason: "end_turn" })
+    await vi.advanceTimersByTimeAsync(0)
+    expect(removeSpy).toHaveBeenCalledWith("abort", expect.any(Function))
+    expect(onThirdSent).toHaveBeenCalledOnce()
+    expect(
+      bridge.sent.filter((message) => message.type === "agent_prompt"),
+    ).toHaveLength(2)
+    const thirdPrompt = bridge.sent.at(-1)
+    if (thirdPrompt?.type !== "agent_prompt")
+      throw new Error("Expected third prompt")
+    bridge.deliver(turnEnd(thirdPrompt.turnId))
+    await expect(third).resolves.toMatchObject({ stopReason: "end_turn" })
+  } finally {
+    bridge.channel.dispose()
+    vi.useRealTimers()
+  }
+})
+
 describe("a follow-up waiting on a stopped turn while the bridge reconnects", () => {
   // Stops a turn, sends a follow-up, and drops the transport before the
   // local grace ends.
