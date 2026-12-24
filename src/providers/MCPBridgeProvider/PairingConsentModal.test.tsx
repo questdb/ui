@@ -13,10 +13,12 @@ import {
 } from "../../test/component"
 import { LocalStorageProvider } from "../LocalStorageProvider"
 import { AIConversationProvider } from "../AIConversationProvider"
-import { MCPBridgeProvider } from "./index"
+import { MCPBridgeProvider, contractFromAgent, evaluateHelloAck } from "./index"
 import { PairingConsentModal } from "./PairingConsentModal"
 import { NEVER_SAID, wordingOf } from "../../test/wording"
 import { EXPECTED_MCP_VERSION } from "../../utils/mcp/protocolVersion"
+import { getLocalAgentChannel } from "../../utils/localAgent/localAgentChannel"
+import { readPendingPair } from "../../utils/mcp/mcpBridgeStorage"
 import rootReducer from "../../store/reducers"
 import {
   installFakeWebSocket,
@@ -173,6 +175,12 @@ describe("PairingConsentModal", () => {
     // Then
     expect(onCancel).toHaveBeenCalledTimes(1)
 
+    // When Escape is pressed while idle
+    await userEvent.keyboard("{Escape}")
+
+    // Then it also cancels
+    expect(onCancel).toHaveBeenCalledTimes(2)
+
     // Given a dialog that is connecting
     unmount()
     const whileConnecting = vi.fn()
@@ -180,6 +188,7 @@ describe("PairingConsentModal", () => {
 
     // When
     await userEvent.click(getHook("mcp-pair-consent-overlay"))
+    await userEvent.keyboard("{Escape}")
 
     // Then
     expect(whileConnecting).not.toHaveBeenCalled()
@@ -222,7 +231,7 @@ describe("PairingConsentModal", () => {
         </Provider>,
       )
 
-      // When the user connects and hello_ack reports a minor mismatch with the confirmed agent
+      // When the user connects and hello_ack reports a minor mismatch with a different workspace
       await userEvent.click(await findHook("mcp-pair-consent-connect"))
       await waitFor(() =>
         expect(win.__mcpFakeWS.framesOfType("hello")).toHaveLength(1),
@@ -238,7 +247,15 @@ describe("PairingConsentModal", () => {
         }),
       )
 
-      // Then custom agents get generic restart guidance while presets get their --agent command
+      // Then activation and upgrade guidance are held until the user re-consents to the new workspace
+      expect(getLocalAgentChannel()).toBeNull()
+      expect(queryHook("mcp-pair-consent-version-mismatch")).toBeNull()
+      expect(getHook("mcp-pair-consent-workspace")).toHaveTextContent(
+        "/tmp/my-workspace",
+      )
+      await userEvent.click(await findHook("mcp-pair-consent-connect"))
+
+      // And once confirmed, custom agents get generic restart guidance while presets get their --agent command
       const notice = await findHook("mcp-pair-consent-version-mismatch")
       if (expectsPresetCommand) {
         expect(within(notice).getByRole("code")).toHaveTextContent(
@@ -254,4 +271,132 @@ describe("PairingConsentModal", () => {
       }
     },
   )
+
+  it("requires re-consent when a chat deep-link omits the workspace path", async () => {
+    // Given a chat deep-link with mcp-agent but no mcp-agent-cwd
+    const original = window.WebSocket
+    installFakeWebSocket(window)
+    const transport = window.WebSocket
+    window.WebSocket = original
+    vi.stubGlobal("WebSocket", transport)
+    history.replaceState(
+      null,
+      "",
+      `/?mcp-pair=1&mcp-ws=${encodeURIComponent(TEST_BRIDGE_URL)}&mcp-token=${TEST_BRIDGE_TOKEN}&mcp-agent=${encodeURIComponent("Claude Code")}`,
+    )
+    renderComponent(
+      <Provider store={createStore(rootReducer)}>
+        <LocalStorageProvider>
+          <AIConversationProvider>
+            <MCPBridgeProvider>{null}</MCPBridgeProvider>
+          </AIConversationProvider>
+        </LocalStorageProvider>
+      </Provider>,
+    )
+
+    // When the user accepts the link and hello_ack reveals the real workspace
+    expect(queryHook("mcp-pair-consent-workspace")).not.toBeInTheDocument()
+    await userEvent.click(await findHook("mcp-pair-consent-connect"))
+    await waitFor(() =>
+      expect(win.__mcpFakeWS.framesOfType("hello")).toHaveLength(1),
+    )
+    act(() =>
+      win.__mcpFakeWS.helloAck({
+        agent: { id: "claude", label: "Claude Code", cwd: "/tmp/real-dir" },
+      }),
+    )
+
+    // Then activation and persistence wait until the workspace is shown and confirmed
+    expect(getLocalAgentChannel()).toBeNull()
+    expect(readPendingPair()?.consented).toBeUndefined()
+    expect(getHook("mcp-pair-consent-workspace")).toHaveTextContent(
+      "/tmp/real-dir",
+    )
+    expect(screen.getByText(/without asking for confirmation/)).toBeVisible()
+
+    // When the user confirms the workspace
+    await userEvent.click(getHook("mcp-pair-consent-connect"))
+
+    // Then the local agent activates and persists the consented workspace
+    expect(getLocalAgentChannel()?.info).toEqual({
+      id: "claude",
+      label: "Claude Code",
+      cwd: "/tmp/real-dir",
+    })
+    expect(readPendingPair()).toMatchObject({
+      consented: true,
+      agent: { id: "claude", label: "Claude Code", cwd: "/tmp/real-dir" },
+    })
+  })
+})
+
+describe("evaluateHelloAck consent contract", () => {
+  const claude = { id: "claude", label: "Claude Code", cwd: "/tmp/work" }
+
+  it.each([
+    {
+      name: "accepts MCP-only ack for MCP contract",
+      contract: contractFromAgent(undefined),
+      ackAgent: undefined,
+      expected: { kind: "accept_mcp" },
+    },
+    {
+      name: "requires re-consent when MCP contract receives chat agent",
+      contract: contractFromAgent(undefined),
+      ackAgent: claude,
+      expected: { kind: "require_reconsent", agent: claude },
+    },
+    {
+      name: "rejects downgrade when chat contract receives empty ack",
+      contract: contractFromAgent({ label: "Claude Code", cwd: "/tmp/work" }),
+      ackAgent: undefined,
+      expected: { kind: "reject_downgrade" },
+    },
+    {
+      name: "accepts chat link whose cwd matches",
+      contract: contractFromAgent({ label: "Claude Code", cwd: "/tmp/work" }),
+      ackAgent: claude,
+      expected: {
+        kind: "accept_chat",
+        nextContract: { mode: "chat", id: "claude", cwd: "/tmp/work" },
+      },
+    },
+    {
+      name: "requires re-consent when chat link omits cwd",
+      contract: contractFromAgent({ label: "Claude Code", cwd: "" }),
+      ackAgent: claude,
+      expected: { kind: "require_reconsent", agent: claude },
+    },
+    {
+      name: "requires re-consent when chat link cwd differs",
+      contract: contractFromAgent({ label: "Claude Code", cwd: "/tmp/other" }),
+      ackAgent: claude,
+      expected: { kind: "require_reconsent", agent: claude },
+    },
+    {
+      name: "requires re-consent when previously confirmed agent id differs",
+      contract: contractFromAgent({
+        id: "codex",
+        label: "Codex",
+        cwd: "/tmp/work",
+      }),
+      ackAgent: claude,
+      expected: { kind: "require_reconsent", agent: claude },
+    },
+    {
+      name: "accepts reconnect when previously confirmed id and cwd match",
+      contract: contractFromAgent(claude),
+      ackAgent: claude,
+      expected: {
+        kind: "accept_chat",
+        nextContract: { mode: "chat", id: "claude", cwd: "/tmp/work" },
+      },
+    },
+  ])("$name", ({ contract, ackAgent, expected }) => {
+    // Given a connection consent contract and normalized hello_ack.agent
+    // When evaluated
+    const decision = evaluateHelloAck(contract, ackAgent)
+    // Then it produces the exact Option B consent decision
+    expect(decision).toEqual(expected)
+  })
 })

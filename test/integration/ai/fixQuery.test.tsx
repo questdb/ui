@@ -4,6 +4,7 @@ import {
   renderChat,
   openChat,
   chatServer,
+  confirmAgentReconsent,
   fixtures,
   getAllByHook,
   getByHook,
@@ -139,6 +140,7 @@ const openChatWithAgent = async ({ terminal = false } = {}) => {
       })
     }
   })
+  if (!terminal) await confirmAgentReconsent()
   await openChat()
 }
 

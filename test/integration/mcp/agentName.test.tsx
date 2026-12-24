@@ -1,5 +1,10 @@
 // @vitest-environment jsdom
-import { renderComponent, getHook, findHook } from "../../../src/test/component"
+import {
+  renderComponent,
+  getHook,
+  findHook,
+  queryHook,
+} from "../../../src/test/component"
 import React from "react"
 import { act, cleanup, screen, waitFor, within } from "@testing-library/react"
 import userEvent from "@testing-library/user-event"
@@ -14,9 +19,11 @@ import { MCPBridgeStatus } from "../../../src/scenes/Footer/MCPBridgeStatus"
 import rootReducer from "../../../src/store/reducers"
 import { emitAgentEdit } from "../../../src/utils/notebooks/agentActivity"
 import { CHAT_AGENTS } from "../../../src/utils/localAgent/chatAgents"
+import { getLocalAgentChannel } from "../../../src/utils/localAgent/localAgentChannel"
 import { MAX_RECONNECT_ATTEMPTS } from "../../../src/utils/mcp/MCPBridgeClient"
 import { readPendingPair } from "../../../src/utils/mcp/mcpBridgeStorage"
 import { EXPECTED_MCP_VERSION } from "../../../src/utils/mcp/protocolVersion"
+import { NEVER_SAID, wordingOf } from "../../../src/test/wording"
 import {
   registerWorkspace,
   unregisterWorkspace,
@@ -134,24 +141,46 @@ describe("naming the coding agent that works from the terminal", () => {
     ),
     { pairing: "link", id: "custom", label: "Codex", flag: null },
     { pairing: "link", id: "unknown", label: "Codex", flag: null },
-    { pairing: "link", id: null, label: "Codex", flag: null },
   ])(
     "keeps only confirmed restart commands across reload until the offline pairing is forgotten ($pairing, $id named $label)",
     async ({ pairing, id, label, flag }) => {
-      // Given a pairing where only the hello confirms the launcher
+      // Given a pairing where hello reports a workspace not yet consented to
       const cwd = "/tmp/agent workspace"
-      const ack = id ? { agent: { id, label, cwd } } : {}
+      const ack = { agent: { id, label, cwd } }
       if (pairing === "manual") {
         openConsole("/")
         await pairManually(ack)
-        await userEvent.click(await findHook("agent-popover-cancel"))
+        // Manual popover closes instead of claiming connected while re-consent is open
+        await waitFor(() =>
+          expect(queryHook("mcp-pair-popover")).not.toBeInTheDocument(),
+        )
       } else {
         await openLink(
           `&mcp-agent=${encodeURIComponent(label)}&mcp-agent-cwd=/tmp/work`,
         )
         await acceptWith(ack)
-        await userEvent.click(getHook("mcp-pair-consent-cancel"))
       }
+
+      // Activation and persistence stay held until the user confirms the acknowledged workspace
+      expect(getLocalAgentChannel()).toBeNull()
+      expect(readPendingPair()?.consented).toBeUndefined()
+      expect(readPendingPair()?.agent?.cwd).not.toBe(cwd)
+      expect(
+        screen.getByRole("heading", { name: `Connect ${label}?` }),
+      ).toBeVisible()
+      expect(getHook("mcp-pair-consent-workspace")).toHaveTextContent(cwd)
+      expect(screen.getByText(/without asking for confirmation/)).toBeVisible()
+
+      await userEvent.click(getHook("mcp-pair-consent-connect"))
+      expect(getLocalAgentChannel()?.info).toEqual({ id, label, cwd })
+      expect(readPendingPair()).toMatchObject({
+        consented: true,
+        agent: { id, label, cwd },
+      })
+      await userEvent.click(getHook("mcp-pair-consent-cancel"))
+      await waitFor(() =>
+        expect(screen.queryByRole("alertdialog")).not.toBeInTheDocument(),
+      )
 
       const launch = `npx @questdb/mcp-server-questdb@${EXPECTED_MCP_VERSION} connect http://localhost:3000`
       const checkOfflineRestart = async () => {
@@ -331,4 +360,270 @@ describe("naming the coding agent that works from the terminal", () => {
       expect(getHook("mcp-status-pill")).toHaveTextContent("Agent connected"),
     )
   })
+})
+
+describe("post-handshake agent consent contract", () => {
+  it("rejects and disconnects immediately when a chat link gets an empty hello_ack", async () => {
+    // Given a chat deep-link
+    await openLink("&mcp-agent=Codex&mcp-agent-cwd=/tmp/work")
+
+    // When the server responds with an empty hello_ack (downgrade)
+    await acceptWith({})
+
+    // Then the bridge disconnects with an error, never hangs on "starting…", and persists no consent
+    expect((win.__mcpFakeWS as unknown as WebSocket).readyState).toBe(
+      WebSocket.CLOSED,
+    )
+    expect(getLocalAgentChannel()).toBeNull()
+    expect(readPendingPair()?.consented).toBeUndefined()
+    expect(
+      screen.queryByRole("heading", { name: /starting…/ }),
+    ).not.toBeInTheDocument()
+    const error = await findHook("mcp-pair-consent-error")
+    expect(error).toHaveTextContent("did not confirm chat-agent mode")
+    expect(wordingOf(error)).not.toMatch(NEVER_SAID)
+    expect(getHook("mcp-status-pill")).toHaveTextContent("Agent disconnected")
+
+    // When the user cancels the failed dialog, the pending pair is cleared
+    await userEvent.click(getHook("mcp-pair-consent-cancel"))
+    expect(readPendingPair()).toBeNull()
+  })
+
+  it.each(["decline", "confirm"] as const)(
+    "holds activation and fails closed on tool calls when an MCP link upgrades to chat mode (%s)",
+    async (choice) => {
+      // Given an accepted MCP-only pairing link and a workspace stub
+      const createNotebook = vi.fn(() =>
+        Promise.resolve({ bufferId: 901, label: "Should not run" }),
+      )
+      registerWorkspace({
+        createNotebook,
+        duplicateNotebook: vi.fn(),
+        archiveTab: vi.fn(),
+        restoreTab: vi.fn(),
+        activateTab: vi.fn(),
+        renameTab: vi.fn(),
+        deleteTab: vi.fn(),
+        activateNotebook: vi.fn(),
+      })
+      try {
+        await openLink("&mcp-client=claude-code")
+        const agent = {
+          id: "claude",
+          label: "Claude Code",
+          cwd: "/tmp/upgraded-workspace",
+        }
+
+        // When the bridge upgrades hello_ack to a chat agent and sends a tool call before confirmation
+        await acceptWith({ agent })
+        act(() => {
+          win.__mcpFakeWS.toolCall(
+            "create_notebook",
+            { label: "Blocked" },
+            "before-reconsent",
+          )
+        })
+
+        // Then activation is held, storage is unconsented, and the tool call fails closed
+        expect(getLocalAgentChannel()).toBeNull()
+        expect(readPendingPair()?.consented).toBeUndefined()
+        expect(readPendingPair()?.agent).toBeUndefined()
+        expect(getHook("mcp-pair-consent-workspace")).toHaveTextContent(
+          agent.cwd,
+        )
+        expect(
+          screen.getByText(/without asking for confirmation/),
+        ).toBeVisible()
+        expect(createNotebook).not.toHaveBeenCalled()
+        expect(win.__mcpFakeWS.framesOfType("tool_result")).toEqual([
+          expect.objectContaining({
+            requestId: "before-reconsent",
+            isError: true,
+            content: [
+              expect.objectContaining({
+                text: expect.stringContaining("RECONSENT_REQUIRED") as string,
+              }),
+            ],
+          }),
+        ])
+
+        if (choice === "decline") {
+          // When the user declines re-consent
+          await userEvent.click(getHook("mcp-pair-consent-cancel"))
+
+          // Then the connection closes cleanly and nothing persists
+          expect((win.__mcpFakeWS as unknown as WebSocket).readyState).toBe(
+            WebSocket.CLOSED,
+          )
+          expect(getLocalAgentChannel()).toBeNull()
+          expect(readPendingPair()).toBeNull()
+          return
+        }
+
+        // When the user confirms re-consent
+        await userEvent.click(getHook("mcp-pair-consent-connect"))
+
+        // Then chat mode activates, persists the agent, and enforces the active-turn gate
+        expect(getLocalAgentChannel()?.info).toEqual(agent)
+        expect(readPendingPair()).toMatchObject({ consented: true, agent })
+        act(() => {
+          win.__mcpFakeWS.toolCall(
+            "create_notebook",
+            { label: "No turn" },
+            "after-reconsent",
+          )
+        })
+        expect(createNotebook).not.toHaveBeenCalled()
+        expect(
+          win.__mcpFakeWS
+            .framesOfType("tool_result")
+            .find((r) => r.requestId === "after-reconsent"),
+        ).toMatchObject({
+          isError: true,
+          content: [
+            expect.objectContaining({
+              text: expect.stringContaining("NO_ACTIVE_TURN") as string,
+            }),
+          ],
+        })
+      } finally {
+        unregisterWorkspace()
+      }
+    },
+  )
+
+  it("disconnects cleanly without persisting when the user declines manual chat-agent re-consent", async () => {
+    // Given a manual pairing whose server responds with a chat agent
+    openConsole("/")
+    const agent = { id: "codex", label: "Codex", cwd: "/tmp/manual-work" }
+    await pairManually({ agent })
+
+    // Then the popover closes and the re-consent modal displays the workspace and warning
+    await waitFor(() =>
+      expect(queryHook("mcp-pair-popover")).not.toBeInTheDocument(),
+    )
+    expect(getLocalAgentChannel()).toBeNull()
+    expect(getHook("mcp-pair-consent-workspace")).toHaveTextContent(agent.cwd)
+    expect(screen.getByText(/without asking for confirmation/)).toBeVisible()
+
+    // When the user declines re-consent
+    await userEvent.click(getHook("mcp-pair-consent-cancel"))
+
+    // Then the bridge disconnects and nothing persists in sessionStorage
+    expect((win.__mcpFakeWS as unknown as WebSocket).readyState).toBe(
+      WebSocket.CLOSED,
+    )
+    expect(getLocalAgentChannel()).toBeNull()
+    expect(readPendingPair()).toBeNull()
+  })
+
+  it.each([
+    {
+      mismatch: "workspace",
+      nextAgent: { id: "claude", label: "Claude Code", cwd: "/tmp/second" },
+    },
+    {
+      mismatch: "agent id",
+      nextAgent: { id: "codex", label: "Codex", cwd: "/tmp/first" },
+    },
+  ])(
+    "tears down the active channel and requires re-consent when reconnect changes $mismatch",
+    async ({ nextAgent }) => {
+      // Given an already-consented chat session with matching link cwd
+      const initialAgent = {
+        id: "claude",
+        label: "Claude Code",
+        cwd: "/tmp/first",
+      }
+      await openLink("&mcp-agent=Claude%20Code&mcp-agent-cwd=/tmp/first")
+      await acceptWith({ agent: initialAgent })
+      expect(getLocalAgentChannel()?.info).toEqual(initialAgent)
+      await userEvent.click(getHook("mcp-pair-consent-cancel"))
+      await waitFor(() =>
+        expect(screen.queryByRole("alertdialog")).not.toBeInTheDocument(),
+      )
+
+      // When a reconnect hello_ack changes the workspace or agent id
+      act(() => {
+        win.__mcpFakeWS.helloAck({ agent: nextAgent })
+        win.__mcpFakeWS.toolCall(
+          "create_notebook",
+          { label: "Blocked" },
+          "during-mismatch",
+        )
+      })
+
+      // Then the prior channel is released, storage keeps the old workspace, tool calls fail closed, and re-consent prompts
+      expect(getLocalAgentChannel()).toBeNull()
+      expect(readPendingPair()).toMatchObject({
+        consented: true,
+        agent: initialAgent,
+      })
+      expect(
+        win.__mcpFakeWS
+          .framesOfType("tool_result")
+          .find((r) => r.requestId === "during-mismatch"),
+      ).toMatchObject({
+        isError: true,
+        content: [
+          expect.objectContaining({
+            text: expect.stringContaining("RECONSENT_REQUIRED") as string,
+          }),
+        ],
+      })
+      expect(getHook("mcp-pair-consent-workspace")).toHaveTextContent(
+        nextAgent.cwd,
+      )
+
+      // When the user confirms re-consent
+      await userEvent.click(getHook("mcp-pair-consent-connect"))
+
+      // Then the channel, storage, and contract update so matching reconnects work seamlessly
+      expect(getLocalAgentChannel()?.info).toEqual(nextAgent)
+      expect(readPendingPair()).toMatchObject({
+        consented: true,
+        agent: nextAgent,
+      })
+      await userEvent.click(getHook("mcp-pair-consent-cancel"))
+      await waitFor(() =>
+        expect(screen.queryByRole("alertdialog")).not.toBeInTheDocument(),
+      )
+
+      act(() => win.__mcpFakeWS.helloAck({ agent: nextAgent, resumed: true }))
+      expect(screen.queryByRole("alertdialog")).not.toBeInTheDocument()
+      expect(getLocalAgentChannel()?.info).toEqual(nextAgent)
+
+      // When the tab reloads with consented storage and the server matches, it reconnects seamlessly;
+      // if the server instead announces a different workspace on reload, re-consent is required
+      cleanup()
+      openConsole("/")
+      await waitFor(() =>
+        expect(win.__mcpFakeWS.framesOfType("hello")).toHaveLength(1),
+      )
+      act(() => win.__mcpFakeWS.helloAck({ agent: nextAgent }))
+      expect(screen.queryByRole("alertdialog")).not.toBeInTheDocument()
+      expect(getLocalAgentChannel()?.info).toEqual(nextAgent)
+
+      cleanup()
+      openConsole("/")
+      await waitFor(() =>
+        expect(win.__mcpFakeWS.framesOfType("hello")).toHaveLength(1),
+      )
+      const thirdAgent = { ...nextAgent, cwd: "/tmp/third" }
+      act(() => win.__mcpFakeWS.helloAck({ agent: thirdAgent }))
+      expect(getLocalAgentChannel()).toBeNull()
+      expect(readPendingPair()).toMatchObject({
+        consented: true,
+        agent: nextAgent,
+      })
+      expect(getHook("mcp-pair-consent-workspace")).toHaveTextContent(
+        thirdAgent.cwd,
+      )
+      await userEvent.click(getHook("mcp-pair-consent-cancel"))
+      expect((win.__mcpFakeWS as unknown as WebSocket).readyState).toBe(
+        WebSocket.CLOSED,
+      )
+      expect(readPendingPair()).toBeNull()
+    },
+  )
 })

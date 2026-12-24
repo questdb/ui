@@ -5,6 +5,7 @@ import userEvent from "@testing-library/user-event"
 import { afterEach, expect, it, vi } from "vitest"
 import {
   chatServer,
+  confirmAgentReconsent,
   fixtures,
   openChat,
   renderChat,
@@ -102,6 +103,7 @@ const promptChatAgent = async ({ withEditor = false } = {}) => {
       error: null,
     })
   })
+  await confirmAgentReconsent()
   await openChat()
   await sendMessage(ask)
   await waitFor(() =>

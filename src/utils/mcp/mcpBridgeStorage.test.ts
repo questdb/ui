@@ -112,6 +112,24 @@ describe("mcpBridgeStorage", () => {
     const stored = readPendingPair()
     expect(stored?.consented).toBeUndefined()
   })
+
+  it("markPendingPairConsented does not promote an unconfirmed link agent when agent is omitted", () => {
+    // Given an unconsented link pair naming an agent without an acknowledged id
+    writePendingPair({
+      ...PAIR,
+      agent: { label: "Codex", cwd: "/tmp/work" },
+    })
+
+    // When consent is recorded without an acknowledged agent
+    const result = markPendingPairConsented({
+      url: PAIR.url,
+      token: PAIR.token,
+    })
+
+    // Then no agent is returned or persisted as consented
+    expect(result).toBeUndefined()
+    expect(readPendingPair()).toEqual({ ...PAIR, consented: true })
+  })
 })
 
 describe("mcpBridgeStorage permissions", () => {

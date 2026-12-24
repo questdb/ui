@@ -220,3 +220,43 @@ it("keeps the chat closed and the API model selected when a terminal agent's lin
   expect(queryByHook("ai-chat-window")).not.toBeInTheDocument()
   expect(selectedModel()).toBe(API_MODEL)
 })
+
+it.each(["decline", "confirm"] as const)(
+  "withholds chat launch and model selection on an MCP-to-chat upgrade until re-consent (%s)",
+  async (choice) => {
+    // Given an MCP-only pairing link with an API model selected
+    await openPairingLink("mcp-client=claude-code")
+    expect(selectedModel()).toBe(API_MODEL)
+
+    // When the bridge upgrades the handshake to a chat agent
+    await acceptWith({ agent: AGENT })
+
+    // Then chat launch, model persistence, and channel activation are held
+    expect(getLocalAgentChannel()).toBeNull()
+    expect(queryByHook("ai-chat-window")).not.toBeInTheDocument()
+    expect(selectedModel()).toBe(API_MODEL)
+    expect(getByHook("mcp-pair-consent-workspace")).toHaveTextContent(AGENT.cwd)
+
+    if (choice === "decline") {
+      // When the user declines re-consent
+      await userEvent.click(getByHook("mcp-pair-consent-cancel"))
+
+      // Then the socket disconnects and nothing is launched or persisted
+      expect((win.__mcpFakeWS as unknown as WebSocket).readyState).toBe(
+        WebSocket.CLOSED,
+      )
+      expect(getLocalAgentChannel()).toBeNull()
+      expect(queryByHook("ai-chat-window")).not.toBeInTheDocument()
+      expect(selectedModel()).toBe(API_MODEL)
+      return
+    }
+
+    // When the user confirms re-consent
+    await userEvent.click(getByHook("mcp-pair-consent-connect"))
+
+    // Then the agent activates and the chat opens with the agent selected
+    await waitFor(() => expect(getByHook("ai-chat-window")).toBeVisible())
+    expect(getLocalAgentChannel()?.info).toEqual(AGENT)
+    expect(selectedModel()).toBe(LOCAL_AGENT_MODEL)
+  },
+)

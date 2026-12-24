@@ -15,6 +15,7 @@ import { createStore } from "redux"
 import { ThemeProvider } from "styled-components"
 import {
   chatServer,
+  confirmAgentReconsent,
   fixtures,
   gate,
   getByHook,
@@ -272,6 +273,7 @@ const openLocalChat = async ({
     ack(first)
     if (!starting) reportReady(first)
   })
+  await confirmAgentReconsent()
   const channel = getLocalAgentChannel()
   expect(channel).not.toBeNull()
   await userEvent.click(
@@ -311,6 +313,7 @@ const openLocalChat = async ({
         error: null,
       })
     })
+    await confirmAgentReconsent()
     return replacement
   }
   return {

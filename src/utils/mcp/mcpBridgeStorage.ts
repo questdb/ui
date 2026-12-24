@@ -111,14 +111,13 @@ export const markPendingPairConsented = ({
   const pair = readPendingPair()
   if (!pair) return normalizedAgent
   if (pair.url !== url || pair.token !== token) return undefined
-  // A nameless hello can keep a link's label, not an old launcher.
-  const linkedAgent =
-    mcpClient === undefined && pair.agent?.id === undefined
-      ? pair.agent
-      : undefined
-  const pairedAgent = normalizedAgent ?? linkedAgent
-  writePendingPair({ ...pair, consented: true, agent: pairedAgent, mcpClient })
-  return pairedAgent
+  writePendingPair({
+    ...pair,
+    consented: true,
+    agent: normalizedAgent,
+    mcpClient,
+  })
+  return normalizedAgent
 }
 
 // Migration cleanup: very early versions wrote pair creds to localStorage.

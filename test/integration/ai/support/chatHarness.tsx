@@ -3,7 +3,14 @@ import "@testing-library/jest-dom/vitest"
 import "fake-indexeddb/auto"
 import React from "react"
 import { createRequire } from "node:module"
-import { act, cleanup, render, screen, waitFor } from "@testing-library/react"
+import {
+  act,
+  cleanup,
+  render,
+  screen,
+  waitFor,
+  within,
+} from "@testing-library/react"
 import userEvent from "@testing-library/user-event"
 import { afterEach, beforeEach, expect, vi } from "vitest"
 import { Provider } from "react-redux"
@@ -511,4 +518,17 @@ export const waitForAgentPrompt = (sent: AgentInboundMessage[]) =>
 export const sendMessage = async (text: string) => {
   await userEvent.type(getByHook("chat-input-textarea"), text)
   await userEvent.click(getByHook("chat-send-button"))
+}
+
+// Confirms and dismisses the post-handshake agent re-consent modal after a
+// manual connect() receives hello_ack.agent.
+export const confirmAgentReconsent = async () => {
+  const dialog = await screen.findByRole("alertdialog")
+  await userEvent.click(within(dialog).getByRole("button", { name: "Connect" }))
+  await userEvent.click(
+    await within(dialog).findByRole("button", { name: "Dismiss" }),
+  )
+  await waitFor(() =>
+    expect(screen.queryByRole("alertdialog")).not.toBeInTheDocument(),
+  )
 }

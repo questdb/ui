@@ -46,13 +46,16 @@ const attachBridge = () => {
       return true
     },
   } as unknown as MCPBridgeClient
-  const detach = hook.result.current.attachClient(client)
-  const reconnect = () =>
+  const attachment = hook.result.current.attachClient(client)
+  const defaultAgent = {
+    id: "agent",
+    label: "Local agent",
+    cwd: "/tmp/workspace",
+  }
+  const reconnect = (agent = defaultAgent) =>
     act(() => {
       online = true
-      const ack: Partial<HelloAckMessage> = {
-        agent: { id: "agent", label: "Local agent", cwd: "/tmp/workspace" },
-      }
+      const ack: Partial<HelloAckMessage> = { agent }
       listeners.get("helloAck")?.(ack)
     })
   reconnect()
@@ -60,8 +63,20 @@ const attachBridge = () => {
     ...hook,
     initial,
     reconnect,
+    confirm: (agent = defaultAgent) =>
+      act(() => {
+        online = true
+        attachment.acceptHelloAck({
+          v: EXPECTED_MCP_VERSION,
+          type: "hello_ack",
+          sessionId: "s1",
+          heartbeatIntervalMs: 5000,
+          seenToolCount: 0,
+          agent,
+        })
+      }),
     sent,
-    detach: () => act(detach),
+    detach: () => act(attachment.detach),
     pause: () => {
       online = false
     },
@@ -212,6 +227,83 @@ it("stops the turn a channel left running when its bridge comes back after the c
       result: { outcome: "completed", stopReason: "cancelled", usage: null },
     })
     expect(channel?.captureToolRequest(bridge.client, "c1")).toBeUndefined()
+  } finally {
+    bridge.detach()
+  }
+})
+
+it.each([
+  {
+    change: "workspace",
+    nextAgent: { id: "agent", label: "Local agent", cwd: "/tmp/other" },
+  },
+  {
+    change: "agent id",
+    nextAgent: {
+      id: "other-agent",
+      label: "Other agent",
+      cwd: "/tmp/workspace",
+    },
+  },
+])(
+  "holds channel activation on reconnect when $change changes and replays buffered status once confirmed",
+  ({ nextAgent }) => {
+    const bridge = attachBridge()
+    try {
+      // Given an active local agent channel
+      expect(bridge.result.current.channel?.info.cwd).toBe("/tmp/workspace")
+      bridge.pause()
+
+      // When reconnect announces a different workspace or agent id and sends agent_status while held
+      bridge.reconnect(nextAgent)
+      expect(bridge.result.current.channel).toBeNull()
+      bridge.receive({
+        v: EXPECTED_MCP_VERSION,
+        type: "agent_status",
+        state: "ready",
+        config: null,
+        error: null,
+      })
+      expect(bridge.result.current.channel).toBeNull()
+
+      // Then explicit confirmation activates the new channel with the buffered ready status
+      bridge.confirm(nextAgent)
+      expect(bridge.result.current.channel?.info).toEqual(nextAgent)
+      expect(bridge.result.current.channel?.getSnapshot().state).toBe("ready")
+    } finally {
+      bridge.detach()
+    }
+  },
+)
+
+it("does not reactivate or carry over left turns when reconnect after give-up changes workspace", () => {
+  const bridge = attachBridge()
+  try {
+    // Given a running turn on /tmp/workspace before the console gives up
+    void bridge.result.current.channel?.prompt({
+      conversationId: "c1",
+      text: "Summarize a sample",
+      notebookRead: null,
+      onUpdate: vi.fn(),
+      onToolStatus: vi.fn(),
+    })
+    bridge.giveUp()
+
+    // When the bridge returns with a different workspace
+    const otherWorkspace = {
+      id: "agent",
+      label: "Local agent",
+      cwd: "/tmp/other-workspace",
+    }
+    bridge.reconnect(otherWorkspace)
+
+    // Then no channel is activated until confirmed, and old turns are not cancelled on the new workspace
+    expect(bridge.result.current.channel).toBeNull()
+    bridge.confirm(otherWorkspace)
+    expect(bridge.result.current.channel?.info).toEqual(otherWorkspace)
+    expect(
+      bridge.sent.filter((frame) => frame.type === "agent_cancel"),
+    ).toEqual([])
   } finally {
     bridge.detach()
   }

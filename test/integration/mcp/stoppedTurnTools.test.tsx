@@ -8,6 +8,7 @@ import { createStore } from "redux"
 import { ThemeProvider } from "styled-components"
 import {
   chatServer,
+  confirmAgentReconsent,
   editorAdapter,
   fixtures,
   gate,
@@ -299,6 +300,7 @@ const connectLocalAgent = async (
   )
   const [socket] = sockets
   openBridge(socket, { terminal })
+  if (!terminal) await confirmAgentReconsent()
   return socket
 }
 

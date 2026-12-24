@@ -232,7 +232,7 @@ export const PairingConsentModal: React.FC<Props> = ({
   )
   const [showDetails, setShowDetails] = useState(false)
   const pendingKey = live.pending
-    ? `${live.pending.url}\0${live.pending.token}`
+    ? `${live.pending.url}\0${live.pending.token}\0${live.pending.agent?.id ?? ""}\0${live.pending.agent?.label ?? ""}\0${live.pending.agent?.cwd ?? ""}\0${live.pending.mcpClient ?? ""}`
     : null
   useEffect(() => {
     if (pendingKey === null) return
@@ -283,7 +283,11 @@ export const PairingConsentModal: React.FC<Props> = ({
         <StyledContent
           onOpenAutoFocus={handleOpenAutoFocus}
           onEscapeKeyDown={(e) => {
-            if (isConnecting) e.preventDefault()
+            if (isConnecting) {
+              e.preventDefault()
+            } else {
+              onCancel()
+            }
           }}
         >
           <Hero>

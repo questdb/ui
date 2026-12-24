@@ -5,6 +5,7 @@ import userEvent from "@testing-library/user-event"
 import { expect, it, vi } from "vitest"
 import {
   chatServer,
+  confirmAgentReconsent,
   fixtures,
   gate,
   getAllByHook,
@@ -125,6 +126,7 @@ const openChatWithAgent = async (
       error: null,
     })
   })
+  await confirmAgentReconsent()
   await openChat()
 }
 
@@ -340,6 +342,7 @@ const connectOtherAgent = async (commands: AgentCommand[]) => {
       commands,
     })
   })
+  await confirmAgentReconsent()
 }
 
 const OTHER_AGENT = { id: "other-agent", label: "Other agent", cwd: "/tmp" }

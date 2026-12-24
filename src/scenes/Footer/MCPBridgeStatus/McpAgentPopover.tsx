@@ -82,6 +82,7 @@ export const McpAgentPopover = forwardRef<HTMLDivElement, Props>(
       permissions,
       setPermissions,
       mcpClient,
+      awaitingReconsent = false,
     } = useMCPBridge()
     const localAgent = useLocalAgent()
     const [draftUrl, setDraftUrl] = useState(DEFAULT_WS_URL_PREFIX)
@@ -128,6 +129,14 @@ export const McpAgentPopover = forwardRef<HTMLDivElement, Props>(
       }
     }, [submitted, status])
 
+    useEffect(() => {
+      if (!open || !awaitingReconsent) return
+      setSubmitted(false)
+      setSucceeded(false)
+      sawDisconnectAfterSubmitRef.current = false
+      onClose()
+    }, [open, awaitingReconsent, onClose])
+
     // In-render setState so the green icon, success title, and hidden
     // body all commit in the same paint — no one-frame flicker.
     if (
@@ -135,6 +144,7 @@ export const McpAgentPopover = forwardRef<HTMLDivElement, Props>(
       submitted &&
       sawDisconnectAfterSubmitRef.current &&
       status === "connected" &&
+      !awaitingReconsent &&
       versionMismatch !== "minor" &&
       !succeeded
     ) {
