@@ -323,7 +323,7 @@ export const AgentPromoModal = () => {
       !hasExampleDashboards(consoleConfig),
   )
   const [narrow, setNarrow] = useState(
-    () => open && !!window.matchMedia?.(NARROW_PROMO).matches,
+    () => open && !!window.matchMedia?.(NARROW_PROMO)?.matches,
   )
   const [flow, setFlow] = useState<Flow>("dashboards")
   const [selectedAgent, setSelectedAgent] = useState<PromoAgentId | null>(null)
@@ -337,7 +337,10 @@ export const AgentPromoModal = () => {
     if (!open) return
     const query = window.matchMedia?.(NARROW_PROMO)
     if (!query) return
-    const update = () => setNarrow(query.matches)
+    const update = () => {
+      setNarrow(query.matches)
+      if (query.matches) setFlow("dashboards")
+    }
     update()
     query.addEventListener("change", update)
     return () => query.removeEventListener("change", update)
@@ -356,9 +359,11 @@ export const AgentPromoModal = () => {
   }, [status])
 
   const close = useCallback(() => {
-    void trackEvent(ConsoleEvent.AGENT_PROMO_CLOSE, { flow })
+    void trackEvent(ConsoleEvent.AGENT_PROMO_CLOSE, {
+      flow: narrow ? null : flow,
+    })
     setOpen(false)
-  }, [flow])
+  }, [flow, narrow])
 
   const jump = (next: Flow) => {
     void trackEvent(ConsoleEvent.AGENT_PROMO_FLOW, { flow: next })
@@ -460,9 +465,11 @@ export const AgentPromoModal = () => {
               </Way>
             </Ways>
           </Left>
-          <RightColumn>
-            <AgentPromoDemo onFlow={setFlow} sceneRef={sceneRef} />
-          </RightColumn>
+          {!narrow && (
+            <RightColumn>
+              <AgentPromoDemo onFlow={setFlow} sceneRef={sceneRef} />
+            </RightColumn>
+          )}
         </Content>
       </RadixDialog.Portal>
     </Dialog.Root>

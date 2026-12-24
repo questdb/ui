@@ -48,23 +48,24 @@ type Plot = {
 }
 type Crosshair = { set: (x: number, label: string) => void; hide: () => void }
 type Live = {
-  candle: () => number
-  spread: () => void
-  hour: () => void
-  q: {
+  candle?: () => number
+  spread?: () => void
+  hour?: () => void
+  q?: {
     c: Plot
     x: (i: number) => number
     mid: number[]
     half: (i: number) => number
   }
-  d: { c: Plot; w: number }
-  draw: () => void
+  d?: { c: Plot; w: number }
+  draw?: () => void
   md: number[]
   fx: number[]
-  drawGap: () => void
+  drawGap?: () => void
   g1: number[]
   g2: number[]
 }
+type LiveInterval = { ms: number; fn: () => void }
 type Event = { t: number; seq: number; fn: () => void }
 
 const NS = "http://www.w3.org/2000/svg"
@@ -222,20 +223,33 @@ export const createScene = (
   }
 
   let intervals: ReturnType<typeof setInterval>[] = []
-  const every = (ms: number, fn: () => void) => {
-    if (motion) intervals.push(setInterval(fn, ms))
+  let pendingIntervals: LiveInterval[] | null = null
+  let seekTarget: number | null = null
+  const clearIntervals = () => {
+    for (const id of intervals) clearInterval(id)
+    intervals = []
+    if (pendingIntervals) pendingIntervals = []
   }
-  let live = {} as Live
+  const every = (ms: number, fn: () => void) => {
+    if (!motion) return
+    if (pendingIntervals) pendingIntervals.push({ ms, fn })
+    else intervals.push(setInterval(fn, ms))
+  }
+  let live: Live = { md: [], fx: [], g1: [], g2: [] }
 
   // ---- Charts, drawn in CSS pixels of their cell so text keeps its size ----
 
-  const canvas = (name: string, m: Margins): Plot => {
+  const canvas = (name: string, m: Margins): Plot | null => {
     const svg = $(name)
     const wrap = svg.parentElement ?? svg
     const W = wrap.offsetWidth
     const H = wrap.offsetHeight
-    svg.setAttribute("viewBox", `0 0 ${W} ${H}`)
     svg.innerHTML = ""
+    if (W <= m.l + m.r || H <= m.t + m.b) {
+      svg.removeAttribute("viewBox")
+      return null
+    }
+    svg.setAttribute("viewBox", `0 0 ${W} ${H}`)
     const axes = el("g")
     const defs = el("defs")
     const clip = el("clipPath", { id: `apd-clip-${name}` })
@@ -347,6 +361,7 @@ export const createScene = (
 
   const drawCandles = () => {
     const c = canvas("candles", { l: 40, r: 6, t: 6, b: 15 })
+    if (!c) return
     const n = 96
     const closes = walk(
       n + 1,
@@ -431,6 +446,7 @@ export const createScene = (
   // out at the UK CPI print.
   const drawSpread = () => {
     const c = canvas("spread", { l: 16, r: 6, t: 6, b: 15 })
+    if (!c) return
     const n = 144
     const y = (v: number) => c.y1 - (v / 3.6) * (c.y1 - c.y0)
     const w = (c.x1 - c.x0) / (n - 1)
@@ -470,6 +486,7 @@ export const createScene = (
   // print, the London/New York overlap. This hour's bar grows as trades land.
   const drawVolume = () => {
     const c = canvas("vol", { l: 16, r: 6, t: 6, b: 15 })
+    if (!c) return
     const n = 24
     const y = (v: number) => c.y1 - (v / 11) * (c.y1 - c.y0)
     const w = (c.x1 - c.x0) / n
@@ -555,6 +572,7 @@ export const createScene = (
   // Event study, 06:59:40–07:00:40: a neutral bid/ask band with mid.
   const drawQuote = () => {
     const c = canvas("quote", { l: 36, r: 8, t: 14, b: 15 })
+    if (!c) return
     const n = 121
     const at = (i: number) => i / 2 - 20
     const mid = Array.from({ length: n }, (_, i) => {
@@ -607,6 +625,7 @@ export const createScene = (
   // Top-of-book size per second, order-book style: asks up, bids down.
   const drawDepth = () => {
     const c = canvas("depth", { l: 22, r: 8, t: 14, b: 15 })
+    if (!c) return
     const n = 60
     const w = (c.x1 - c.x0) / n
     const size = (s: number) =>
@@ -663,7 +682,6 @@ export const createScene = (
   // Ingestion health: rows/s for both feeds (fx_trades on the right axis,
   // with a stall 9 minutes ago), and the max gap with its 30 s threshold.
   const drawIngestion = () => {
-    const rate = canvas("ingest", { l: 22, r: 22, t: 6, b: 15 })
     const n = 180
     const stall = (i: number) => i >= 72 && i < 80
     const md = Array.from(
@@ -673,74 +691,87 @@ export const createScene = (
     const fx = Array.from({ length: n }, (_, i) =>
       stall(i) ? 0 : 60 + Math.sin(i / 8) * 8 + (rnd() - 0.5) * 14,
     )
-    const y = (v: number) => rate.y1 - (v / 3000) * (rate.y1 - rate.y0)
-    const y2 = (v: number) => rate.y1 - (v / 200) * (rate.y1 - rate.y0)
-    yAxis(rate, [0, 1000, 2000, 3000], y, (v) => (v ? `${v / 1000}K` : "0"))
-    xAxis(rate, [
-      [0, "−15m"],
-      [1 / 3, "−10m"],
-      [2 / 3, "−5m"],
-      [1, "now"],
-    ])
-    for (const v of [0, 100, 200])
-      text(rate.axes, rate.x1 + 4, y2(v) + 3, String(v))
-    const area = el("path", { fill: withAlpha(p.eur, 0.1) })
-    const s1 = el("path", { fill: "none", stroke: C.eur, "stroke-width": 1.3 })
-    const s2 = el("path", { fill: "none", stroke: C.gbp, "stroke-width": 1.3 })
-    rate.svg.append(area, s1, s2)
-    const X = (i: number) => rate.x0 + (i / (n - 1)) * (rate.x1 - rate.x0)
-    live.draw = () => {
-      const p1: Point[] = md.map((v, i) => [X(i), y(v)])
-      s1.setAttribute("d", path(p1))
-      area.setAttribute(
-        "d",
-        `${path(p1)} L${rate.x1},${rate.y1} L${rate.x0},${rate.y1} Z`,
-      )
-      s2.setAttribute("d", path(fx.map((v, i) => [X(i), y2(v)])))
-    }
     live.md = md
     live.fx = fx
-    live.draw()
+    const rate = canvas("ingest", { l: 22, r: 22, t: 6, b: 15 })
+    if (rate) {
+      const y = (v: number) => rate.y1 - (v / 3000) * (rate.y1 - rate.y0)
+      const y2 = (v: number) => rate.y1 - (v / 200) * (rate.y1 - rate.y0)
+      yAxis(rate, [0, 1000, 2000, 3000], y, (v) => (v ? `${v / 1000}K` : "0"))
+      xAxis(rate, [
+        [0, "−15m"],
+        [1 / 3, "−10m"],
+        [2 / 3, "−5m"],
+        [1, "now"],
+      ])
+      for (const v of [0, 100, 200])
+        text(rate.axes, rate.x1 + 4, y2(v) + 3, String(v))
+      const area = el("path", { fill: withAlpha(p.eur, 0.1) })
+      const s1 = el("path", {
+        fill: "none",
+        stroke: C.eur,
+        "stroke-width": 1.3,
+      })
+      const s2 = el("path", {
+        fill: "none",
+        stroke: C.gbp,
+        "stroke-width": 1.3,
+      })
+      rate.svg.append(area, s1, s2)
+      const X = (i: number) => rate.x0 + (i / (n - 1)) * (rate.x1 - rate.x0)
+      live.draw = () => {
+        const p1: Point[] = md.map((v, i) => [X(i), y(v)])
+        s1.setAttribute("d", path(p1))
+        area.setAttribute(
+          "d",
+          `${path(p1)} L${rate.x1},${rate.y1} L${rate.x0},${rate.y1} Z`,
+        )
+        s2.setAttribute("d", path(fx.map((v, i) => [X(i), y2(v)])))
+      }
+      live.draw()
+    }
 
-    const gap = canvas("gap", { l: 16, r: 6, t: 8, b: 15 })
     const m = 90
-    const yg = (v: number) => gap.y1 - (v / 40) * (gap.y1 - gap.y0)
-    yAxis(gap, [0, 10, 20, 30, 40], yg, String)
-    xAxis(gap, [
-      [0, "−15m"],
-      [1, "now"],
-    ])
     const g1 = Array.from({ length: m }, () => 0.3 + rnd() * 0.6)
     const g2 = Array.from({ length: m }, (_, i) =>
       i === 36 ? 38 : i === 37 ? 12 : 1 + rnd() * 2.2,
     )
-    const l1 = line(gap, [[0, 0]], C.eur, 1.2)
-    const l2 = line(gap, [[0, 0]], C.gbp, 1.2)
-    const GX = (i: number) => gap.x0 + (i / (m - 1)) * (gap.x1 - gap.x0)
-    live.drawGap = () => {
-      l1.setAttribute("d", path(g1.map((g, i) => [GX(i), yg(g)])))
-      l2.setAttribute("d", path(g2.map((g, i) => [GX(i), yg(g)])))
-    }
     live.g1 = g1
     live.g2 = g2
-    live.drawGap()
-    const th = markLayer(gap)
-    th.appendChild(
-      el("line", {
-        x1: gap.x0,
-        x2: gap.x1,
-        y1: yg(30),
-        y2: yg(30),
-        stroke: C.alert,
-        "stroke-dasharray": "4 3",
-      }),
-    )
-    text(th, gap.x1 - 2, yg(30) - 4, "30 s", "end", C.alert)
+    const gap = canvas("gap", { l: 16, r: 6, t: 8, b: 15 })
+    if (gap) {
+      const yg = (v: number) => gap.y1 - (v / 40) * (gap.y1 - gap.y0)
+      yAxis(gap, [0, 10, 20, 30, 40], yg, String)
+      xAxis(gap, [
+        [0, "−15m"],
+        [1, "now"],
+      ])
+      const l1 = line(gap, [[0, 0]], C.eur, 1.2)
+      const l2 = line(gap, [[0, 0]], C.gbp, 1.2)
+      const GX = (i: number) => gap.x0 + (i / (m - 1)) * (gap.x1 - gap.x0)
+      live.drawGap = () => {
+        l1.setAttribute("d", path(g1.map((g, i) => [GX(i), yg(g)])))
+        l2.setAttribute("d", path(g2.map((g, i) => [GX(i), yg(g)])))
+      }
+      live.drawGap()
+      const th = markLayer(gap)
+      th.appendChild(
+        el("line", {
+          x1: gap.x0,
+          x2: gap.x1,
+          y1: yg(30),
+          y2: yg(30),
+          stroke: C.alert,
+          "stroke-dasharray": "4 3",
+        }),
+      )
+      text(th, gap.x1 - 2, yg(30) - 4, "30 s", "end", C.alert)
+    }
   }
 
   const build = () => {
     seed = 11
-    live = {} as Live
+    live = { md: [], fx: [], g1: [], g2: [] }
     root.querySelectorAll<SVGElement>(".spark").forEach((svg) => sparkline(svg))
     drawCandles()
     drawSpread()
@@ -919,6 +950,7 @@ export const createScene = (
     ["tab3", "mon"],
   ]
   const openView = (k: number, title: string) => {
+    clearIntervals()
     VIEWS.forEach(([tab, pane], i) => {
       if (i === k) $(tab).classList.remove("hidden")
       $(tab).classList.toggle("active", i === k)
@@ -973,6 +1005,7 @@ export const createScene = (
     let xq: Crosshair | null = null
     let xd: Crosshair | null = null
     at(start, () => {
+      if (!live.q || !live.d || live.q.c.W <= 0 || live.q.c.H <= 0) return
       xq = crosshair(live.q.c)
       xd = crosshair(live.d.c)
       $("cur").style.display = "block"
@@ -982,6 +1015,7 @@ export const createScene = (
     const to = -2
     for (let k = 0; k <= count; k++)
       at(start + 60 + k * 34, () => {
+        if (!live.q || !live.d || live.q.c.W <= 0 || live.q.c.H <= 0) return
         const e = k / count
         const f = e < 0.5 ? 2 * e * e : 1 - Math.pow(-2 * e + 2, 2) / 2
         const sec = from + (to - from) * f
@@ -1047,11 +1081,14 @@ export const createScene = (
     // The dashboard refreshes every 500ms: the forming candle, the prices,
     // the venue board, this hour's volume and the spread move.
     at(t + 1700, () => {
+      // Skip live dashboard ticks when seeking directly into a later flow.
+      if (seekTarget !== null && seekTarget >= flowStart.analysis) return
+      let eur = Number($("eurPx").textContent) || 1.09352
       let gbp = 1.30361
       every(500, () => {
         const eurPx = $("eurPx")
         const prev = Number(eurPx.textContent)
-        const eur = live.candle()
+        eur = live.candle ? live.candle() : eur + (rnd() - 0.48) * 0.00006
         if (eur.toFixed(5) !== prev.toFixed(5))
           flash(eurPx, eur.toFixed(5), eur - prev)
         const d = Math.round((rnd() - 0.5) * 3) * 0.00001
@@ -1060,8 +1097,8 @@ export const createScene = (
         change($("eurChg"), eur, OPEN_24H.eur)
         change($("gbpChg"), gbp, OPEN_24H.gbp)
         venueTick(eur, gbp)
-        live.hour()
-        live.spread()
+        live.hour?.()
+        live.spread?.()
       })
     })
     at(t + 1350, () =>
@@ -1118,12 +1155,12 @@ export const createScene = (
         )
         live.fx.shift()
         live.fx.push(60 + Math.sin((180 + k) / 8) * 8 + (rnd() - 0.5) * 14)
-        live.draw()
+        live.draw?.()
         live.g1.shift()
         live.g1.push(0.3 + rnd() * 0.6)
         live.g2.shift()
         live.g2.push(1 + rnd() * 2.2)
-        live.drawGap()
+        live.drawGap?.()
         $("rate").textContent = Math.round(
           live.md[live.md.length - 1],
         ).toLocaleString("en-US")
@@ -1151,8 +1188,7 @@ export const createScene = (
   let frame = 0
   let paused = !motion
   const reset = () => {
-    for (const id of intervals) clearInterval(id)
-    intervals = []
+    clearIntervals()
     root.innerHTML = SCENE_MARKUP
     build()
     events = []
@@ -1163,7 +1199,19 @@ export const createScene = (
   const seek = (time: number) => {
     reset()
     root.classList.add("instant")
-    runUntil(time)
+    let toStart: LiveInterval[] = []
+    pendingIntervals = []
+    seekTarget = time
+    try {
+      runUntil(time)
+      toStart = pendingIntervals
+    } finally {
+      pendingIntervals = null
+      seekTarget = null
+    }
+    for (const { ms, fn } of toStart) {
+      intervals.push(setInterval(fn, ms))
+    }
     void root.offsetHeight
     // Without motion the scene stays still: no transitions or animations.
     if (motion) root.classList.remove("instant")
@@ -1200,8 +1248,7 @@ export const createScene = (
     destroy: () => {
       paused = true
       cancelAnimationFrame(frame)
-      for (const id of intervals) clearInterval(id)
-      intervals = []
+      clearIntervals()
       root.innerHTML = ""
     },
   }

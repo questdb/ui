@@ -19,6 +19,8 @@ import { AgentPromoModal, AGENT_PROMO_TITLE } from "./index"
 
 const bridge = vi.hoisted(() => ({ status: "disconnected" }))
 const scene = vi.hoisted(() => ({
+  created: 0,
+  destroyed: 0,
   jumps: [] as string[],
   onFlow: null as null | ((flow: Flow) => void),
 }))
@@ -34,12 +36,16 @@ vi.mock("../ReleaseIntro/MarketsDeskPreview", () => ({
 // The demo draws to a layout jsdom does not have; its own test covers it.
 vi.mock("./demo/scene", () => ({
   createScene: (_root: HTMLElement, options: { onFlow: (f: Flow) => void }) => {
+    scene.created += 1
     scene.onFlow = options.onFlow
     return {
       jump: (flow: string) => scene.jumps.push(flow),
       relayout: () => undefined,
       time: () => 0,
-      destroy: () => undefined,
+      destroy: () => {
+        scene.destroyed += 1
+        scene.onFlow = null
+      },
     }
   },
 }))
@@ -83,6 +89,8 @@ const renderFirstVisit = (consoleConfig: ConsoleConfig = {}) =>
 
 beforeEach(() => {
   bridge.status = "disconnected"
+  scene.created = 0
+  scene.destroyed = 0
   scene.jumps = []
   scene.onFlow = null
   vi.mocked(trackEvent).mockClear()
@@ -510,5 +518,75 @@ describe("the coding agent promo", () => {
     // Then the feature list follows
     expect(monitoring).toHaveAttribute("aria-pressed", "true")
     expect(analysis).toHaveAttribute("aria-pressed", "false")
+  })
+
+  it("does not mount the demo or report a flow when closed on a narrow viewport", () => {
+    // Given a narrow viewport with motion enabled
+    const narrow = Object.assign(new EventTarget(), { matches: true })
+    const reducedMotion = Object.assign(new EventTarget(), { matches: false })
+    vi.stubGlobal("matchMedia", (query: string) =>
+      query === "(max-width: 960px)" ? narrow : reducedMotion,
+    )
+    const raf = vi.spyOn(window, "requestAnimationFrame")
+
+    // When the promo opens without room for the demo
+    renderComponent(<AgentPromoModal />)
+
+    // Then the demo is not mounted and starts no scene or animation frames
+    expect(queryHook("agent-promo-demo")).toBeNull()
+    expect(scene.created).toBe(0)
+    expect(scene.onFlow).toBeNull()
+    expect(raf).not.toHaveBeenCalled()
+
+    // When the user closes the promo while narrow
+    fireEvent.click(screen.getByRole("button", { name: "Close" }))
+
+    // Then close telemetry reports no active demo flow
+    expect(trackEvent).toHaveBeenCalledWith(ConsoleEvent.AGENT_PROMO_CLOSE, {
+      flow: null,
+    })
+  })
+
+  it("unmounts the demo when shrinking to narrow and tracks the active flow when closing wide", () => {
+    // Given a wide viewport where the demo has moved on to analysis
+    const narrow = Object.assign(new EventTarget(), { matches: false })
+    const reducedMotion = Object.assign(new EventTarget(), { matches: false })
+    vi.stubGlobal("matchMedia", (query: string) =>
+      query === "(max-width: 960px)" ? narrow : reducedMotion,
+    )
+    renderComponent(<AgentPromoModal />)
+    expect(queryHook("agent-promo-demo")).toBeInTheDocument()
+    expect(scene.created).toBe(1)
+    act(() => scene.onFlow?.("analysis"))
+    expect(getHook("agent-promo-feature-analysis")).toHaveAttribute(
+      "aria-pressed",
+      "true",
+    )
+
+    // When the viewport shrinks below the demo breakpoint
+    act(() => {
+      narrow.matches = true
+      narrow.dispatchEvent(new Event("change"))
+    })
+
+    // Then the demo unmounts cleanly
+    expect(queryHook("agent-promo-demo")).toBeNull()
+    expect(scene.destroyed).toBe(1)
+
+    // When the viewport widens again, the demo restarts from dashboards
+    act(() => {
+      narrow.matches = false
+      narrow.dispatchEvent(new Event("change"))
+    })
+    expect(scene.created).toBe(2)
+    expect(getHook("agent-promo-feature-dashboards")).toHaveAttribute(
+      "aria-pressed",
+      "true",
+    )
+    fireEvent.click(getHook("agent-promo-feature-monitoring"))
+    fireEvent.click(screen.getByRole("button", { name: "Close" }))
+    expect(trackEvent).toHaveBeenCalledWith(ConsoleEvent.AGENT_PROMO_CLOSE, {
+      flow: "monitoring",
+    })
   })
 })

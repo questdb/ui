@@ -63,6 +63,7 @@ export const AgentPromoDemo = ({
             width = root.offsetWidth
             height = root.offsetHeight
             clearTimeout(pending)
+            if (width <= 0 || height <= 0) return
             pending = setTimeout(() => scene.relayout(), 150)
           })
     observer?.observe(root)
