@@ -396,6 +396,49 @@ describe("QuestionCard", () => {
     },
   )
 
+  it("keeps leading spaces, Shift+Enter, and backspaced whitespace visible in a text answer without enabling submit", async () => {
+    // Given a required text question
+    const { onAnswer } = renderCard(question([label]))
+    const input = screen.getByRole("textbox", { name: "Label?" })
+    const send = screen.getByRole("button", { name: "Send" })
+
+    // When typing leading spaces, backspacing to whitespace, or starting with Shift+Enter
+    await userEvent.type(input, "  ")
+    expect(input).toHaveValue("  ")
+    expect(send).toBeDisabled()
+    await userEvent.keyboard("{Enter}")
+    expect(onAnswer).not.toHaveBeenCalled()
+
+    await userEvent.type(input, "foo{Backspace}{Backspace}{Backspace}")
+    expect(input).toHaveValue("  ")
+    expect(send).toBeDisabled()
+    await userEvent.keyboard("{Enter}")
+    expect(onAnswer).not.toHaveBeenCalled()
+
+    await userEvent.clear(input)
+    await userEvent.type(input, "{Shift>}{Enter}{/Shift}")
+    expect(input).toHaveValue("\n")
+    expect(send).toBeDisabled()
+
+    // Then typing non-whitespace text submits the complete draft including leading newline
+    await userEvent.type(input, "Second{Enter}")
+    expect(onAnswer).toHaveBeenCalledWith({ label: "\nSecond" })
+  })
+
+  it("omits a whitespace-only optional text answer on submission", async () => {
+    // Given an optional text question
+    const { onAnswer } = renderCard(question([{ ...label, required: false }]))
+    const input = screen.getByRole("textbox", { name: "Label?" })
+
+    // When typing text with leading spaces and backspacing down to whitespace
+    await userEvent.type(input, "  foo{Backspace}{Backspace}{Backspace}")
+    expect(input).toHaveValue("  ")
+    await userEvent.keyboard("{Enter}")
+
+    // Then the whitespace-only draft is normalized to an omitted answer
+    expect(onAnswer).toHaveBeenCalledWith({})
+  })
+
   it.each(["text", "custom"])(
     "ignores WebKit's IME Enter in a %s answer",
     async (kind) => {

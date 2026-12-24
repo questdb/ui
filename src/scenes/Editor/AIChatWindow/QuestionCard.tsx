@@ -38,6 +38,7 @@ type QuestionDraft = {
   answers: Answers
   editing: boolean
   customDrafts: Map<string, string>
+  textDrafts: Map<string, string>
 }
 
 // Keep drafts only for the live request objects, never in saved chat history.
@@ -343,9 +344,12 @@ const QuestionForm = ({
   const [customDrafts, setCustomDrafts] = useState(
     () => drafts?.get(question)?.customDrafts ?? new Map<string, string>(),
   )
+  const [textDrafts, setTextDrafts] = useState(
+    () => drafts?.get(question)?.textDrafts ?? new Map<string, string>(),
+  )
   useLayoutEffect(() => {
-    drafts?.set(question, { tab, answers, editing, customDrafts })
-  }, [drafts, question, tab, answers, editing, customDrafts])
+    drafts?.set(question, { tab, answers, editing, customDrafts, textDrafts })
+  }, [drafts, question, tab, answers, editing, customDrafts, textDrafts])
   const [answered, setAnswered] = useState(false)
   const [sendFailed, setSendFailed] = useState(false)
   const [ignoresDigitsOnHeading] = useState(interruptsTyping)
@@ -362,6 +366,10 @@ const QuestionForm = ({
       ? (customDrafts.get(field.id) ??
         answerValues(answers, field.otherFieldId)[0] ??
         "")
+      : ""
+  const textDraft =
+    field?.kind === "text"
+      ? (textDrafts.get(field.id) ?? answerValues(answers, field.id)[0] ?? "")
       : ""
   const canSend = (values: Answers) =>
     fields.every((candidate) => !questionAnswerError(candidate, values))
@@ -758,10 +766,17 @@ const QuestionForm = ({
                   rows={2}
                   resize="vertical"
                   ref={textAnswerRef}
-                  value={answerValues(answers, field.id)[0] ?? ""}
-                  onChange={(event) =>
-                    setAnswer(field.id, event.target.value || null)
-                  }
+                  value={textDraft}
+                  onChange={(event) => {
+                    const value = event.target.value
+                    setTextDrafts((current) => {
+                      const next = new Map(current)
+                      if (value === "") next.delete(field.id)
+                      else next.set(field.id, value)
+                      return next
+                    })
+                    setAnswer(field.id, value.trim() ? value : null)
+                  }}
                   onKeyDown={handleAnswerKeyDown}
                   data-drawer-owns-escape=""
                   placeholder="Type your answer"
