@@ -32,20 +32,37 @@ const Label = styled.span`
   ${slideAnimation}
 `
 
+type QuietState = {
+  activity: string
+  delayMs: number
+}
+
 // True once `enabled` has held for `delayMs` with `activity` unchanged. New
-// activity hides it at once, before the next paint, and restarts the wait.
+// activity or disabling hides it at once, before the next paint, and restarts
+// the wait.
 export const useQuietFor = (
   activity: string,
   enabled: boolean,
   delayMs: number,
 ): boolean => {
-  const [quietAt, setQuietAt] = useState<string | null>(null)
+  const [quietAt, setQuietAt] = useState<QuietState | null>(null)
+  const isQuiet =
+    enabled &&
+    quietAt !== null &&
+    quietAt.activity === activity &&
+    Object.is(quietAt.delayMs, delayMs)
+
+  if (quietAt !== null && !isQuiet) {
+    setQuietAt(null)
+  }
+
   useEffect(() => {
     if (!enabled) return
-    const timer = setTimeout(() => setQuietAt(activity), delayMs)
+    const timer = setTimeout(() => setQuietAt({ activity, delayMs }), delayMs)
     return () => clearTimeout(timer)
   }, [activity, enabled, delayMs])
-  return enabled && quietAt === activity
+
+  return isQuiet
 }
 
 // Shown while an answer is still running but nothing shows that it is: no
