@@ -1,13 +1,16 @@
 // @vitest-environment jsdom
 import React from "react"
-import { screen, within } from "@testing-library/react"
+import { act, screen, within } from "@testing-library/react"
 import userEvent from "@testing-library/user-event"
 import { describe, expect, it, vi } from "vitest"
 import { renderComponent } from "../../test/component"
 import {
   AIOperationStatus,
   type OperationHistory,
+  type StatusEntry,
 } from "../../providers/AIStatusProvider"
+import { AssistantMessageContent } from "../../scenes/Editor/AIChatWindow/AssistantMessageContent"
+import { AssistantModes } from "./AssistantModes"
 import { AssistantModesCompact } from "./AssistantModesCompact"
 
 const { copyToClipboard } = vi.hoisted(() => ({
@@ -417,4 +420,159 @@ describe("AssistantModesCompact", () => {
       ).getByRole("img", { name: "Interrupted" }),
     ).toBeInTheDocument()
   })
+
+  const tool = (
+    callId: string,
+    timestamp: number,
+    endedAt?: number,
+    outcome?: { failed: string } | { cancelled: string },
+  ): StatusEntry => ({
+    type: AIOperationStatus.UsingAgentTools,
+    args: { name: callId, callId, ...outcome },
+    timestamp,
+    endedAt,
+  })
+  const failed = { failed: "exit status 1" }
+  const cancelled = { cancelled: "Cancelled." }
+  const query: StatusEntry = {
+    type: AIOperationStatus.RunningQuery,
+    args: { callId: "query" },
+    timestamp: 20,
+    endedAt: 30,
+  }
+  const text: StatusEntry = {
+    type: AIOperationStatus.GeneratingResponse,
+    timestamp: 20,
+    content: "Meanwhile",
+  }
+
+  it.each<{
+    label: string
+    history: OperationHistory
+    turn: "live" | "completed" | "failed"
+    state: "running" | "failed" | "open" | "done"
+    icon?: string
+    duration?: string
+  }>([
+    {
+      label: "running while a parallel call that succeeded was started later",
+      history: [tool("a", 10), tool("b", 12, 15)],
+      turn: "live",
+      state: "running",
+    },
+    {
+      label: "running while a parallel call that failed was started later",
+      history: [tool("a", 10), tool("b", 12, 15, failed)],
+      turn: "live",
+      state: "running",
+    },
+    {
+      label: "running while an earlier section's tool is",
+      history: [tool("a", 10), query],
+      turn: "live",
+      state: "running",
+    },
+    {
+      label: "running while text follows its tool",
+      history: [tool("a", 10), text],
+      turn: "live",
+      state: "running",
+    },
+    {
+      label: "failed when a call fails after a parallel one succeeded",
+      history: [tool("a", 10, 40, failed), tool("b", 12, 15)],
+      turn: "completed",
+      state: "failed",
+      icon: "Failed",
+      duration: "(30ms)",
+    },
+    {
+      label:
+        "interrupted when a call is cut off after a parallel one succeeded",
+      history: [tool("a", 10, 40, cancelled), tool("b", 12, 15)],
+      turn: "completed",
+      state: "open",
+      icon: "Interrupted",
+      duration: "(30ms)",
+    },
+    {
+      label: "completed when a retry succeeds after the failure",
+      history: [tool("a", 10, 15, failed), tool("b", 15, 40)],
+      turn: "completed",
+      state: "done",
+      icon: "Completed",
+      duration: "(30ms)",
+    },
+    {
+      label: "failed when the turn fails with an earlier section's tool open",
+      history: [tool("a", 10), query],
+      turn: "failed",
+      state: "failed",
+      icon: "Failed",
+    },
+  ])(
+    "shows a section as $label, in the chat and in the activity list",
+    ({ history, turn, state, icon, duration }) => {
+      // Given
+      vi.useFakeTimers()
+      const isLive = turn === "live"
+      const status = isLive ? history[history.length - 1].type : null
+      const message = {
+        id: "answer",
+        role: "assistant" as const,
+        content: "",
+        timestamp: 1,
+        operationHistory: history,
+        ...(turn === "failed" && { error: "Connection lost" }),
+      }
+
+      // When the answer stays quiet for longer than "Working" waits
+      renderComponent(
+        <>
+          <AssistantMessageContent
+            turnMessages={[message]}
+            anchorMessage={message}
+            status={status}
+            isLiveOperation={isLive}
+            isMessageStreaming={isLive}
+            onScrollNeeded={vi.fn()}
+            onOpenInEditor={vi.fn()}
+          />
+          <AssistantModes
+            operationHistory={history}
+            status={status}
+            isLive={isLive}
+            turnFailed={turn === "failed"}
+          />
+        </>,
+      )
+      act(() => {
+        vi.advanceTimersByTime(5_000)
+      })
+
+      // Then both name the same state and time, and only one spinner shows
+      const [chat, list] = Array.from(
+        document.querySelectorAll<HTMLElement>(
+          '[data-hook="assistant-mode-using-agent-tools"]',
+        ),
+      )
+      expect(chat.querySelector("[data-state]")).toHaveAttribute(
+        "data-state",
+        state,
+      )
+      for (const section of [chat, list]) {
+        expect(
+          section.querySelector('[role="img"]')?.getAttribute("aria-label"),
+        ).toBe(icon)
+        expect(section.textContent?.match(/\(.*\)/)?.[0]).toBe(duration)
+      }
+      expect(document.querySelector('[data-hook="assistant-working"]')).toBe(
+        null,
+      )
+      const summary = document.querySelector(
+        '[data-hook="assistant-mode-processing-collapsed"] [data-state]',
+      )
+      if (summary) expect(summary).toHaveAttribute("data-state", state)
+    },
+  )
 })

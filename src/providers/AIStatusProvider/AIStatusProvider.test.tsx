@@ -238,7 +238,7 @@ describe("AIStatusProvider", () => {
       buildOperationSections(status().currentOperation, query, true)[0]
 
     // Then the group spins rather than showing the first call's duration
-    expect(section().active).toBe(true)
+    expect(section().state).toBe("active")
     expect(getSectionDuration(section(), undefined)).toBeNull()
     act(() => {
       vi.setSystemTime(105_000)

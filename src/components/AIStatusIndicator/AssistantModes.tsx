@@ -5,8 +5,8 @@ import { CheckboxCircle, CloseCircle } from "../icons"
 import { CircleNotchSpinner } from "../../scenes/Editor/Monaco/icons"
 import {
   AIOperationStatus,
-  type StatusArgs,
   type OperationHistory,
+  type StatusEntry,
 } from "../../providers/AIStatusProvider"
 import { color } from "../../utils"
 import { maxOf } from "../../utils/values"
@@ -54,71 +54,69 @@ const ReasoningIcon = styled.div`
   color: ${color("contentPrimary")};
 `
 
+export type SectionState =
+  | "active"
+  // A plan with items left: the agent still works on it, or the answer ended
+  // before it was done.
+  | "ongoing"
+  | "unfinished"
+  | "cancelled"
+  | "failed"
+  | "interrupted"
+  | "completed"
+
 export type OperationSection = {
   id: string
   type: AIOperationStatus
-  active: boolean
-  operations: Array<{
-    type: AIOperationStatus
-    args?: StatusArgs
-    content?: string
-    endedAt?: number
-  }>
-  abort: boolean
-  // The section's latest step failed.
-  failed: boolean
-  interrupted: boolean
-  // A plan is done once every item is: until then it spins while the agent
-  // works, and shows open if the answer ended before it.
-  planState?: "done" | "running" | "open"
+  state: SectionState
+  operations: OperationHistory
   startTimestamp: number
-  // When the last of its steps' tools finished, once all of them have.
-  endedAt?: number
+}
+
+export const SECTION_STATE_LABELS = {
+  unfinished: "Not finished",
+  cancelled: "Cancelled",
+  failed: "Failed",
+  interrupted: "Interrupted",
+  completed: "Completed",
 }
 
 export const SectionIcon = ({
-  section,
+  state,
   size,
 }: {
-  section: OperationSection
+  state: SectionState
   size: number
 }) => {
   const { color } = useTheme()
-  const props = { size, role: "img", style: { flexShrink: 0 } }
-  if (section.active || section.planState === "running")
+  if (state === "active" || state === "ongoing")
     return <CircleNotchSpinner size={size} />
-  if (section.abort)
-    return (
-      <CloseCircle
-        {...props}
-        color={color.statusDanger}
-        aria-label="Cancelled"
-      />
-    )
-  if (section.failed)
-    return <XIcon {...props} color={color.statusDanger} aria-label="Failed" />
-  if (section.interrupted || section.planState === "open")
-    return (
-      <CircleDashedIcon
-        {...props}
-        color={color.contentMuted}
-        aria-label={section.interrupted ? "Interrupted" : "Not finished"}
-      />
-    )
-  return (
-    <CheckboxCircle
-      {...props}
-      color={color.aiPinkStart}
-      aria-label="Completed"
-    />
-  )
+  const props = {
+    size,
+    role: "img",
+    style: { flexShrink: 0 },
+    "aria-label": SECTION_STATE_LABELS[state],
+  }
+  switch (state) {
+    case "cancelled":
+      return <CloseCircle {...props} color={color.statusDanger} />
+    case "failed":
+      return <XIcon {...props} color={color.statusDanger} />
+    case "interrupted":
+    case "unfinished":
+      return <CircleDashedIcon {...props} color={color.contentMuted} />
+    case "completed":
+      return <CheckboxCircle {...props} color={color.aiPinkStart} />
+  }
 }
 
-export const isOpenTool = (op: OperationSection["operations"][number]) =>
-  op.args?.callId !== undefined &&
-  op.endedAt === undefined &&
-  op.args.failed === undefined &&
-  op.args.cancelled === undefined
+const hasEnded = (op: StatusEntry) =>
+  op.endedAt !== undefined ||
+  op.args?.failed !== undefined ||
+  op.args?.cancelled !== undefined
+
+export const isOpenTool = (op: StatusEntry) =>
+  op.args?.callId !== undefined && !hasEnded(op)
 
 export const hasFailedStep = (section: OperationSection) =>
   section.operations.some((op) => op.args?.failed !== undefined)
@@ -140,82 +138,87 @@ export const getIsExpandableSection = (section: OperationSection) => {
   ].includes(section.type)
 }
 
+// Tool calls run in parallel and end in any order, so a section's state comes
+// from all of its steps, never from the one that started last.
+const getSectionState = (
+  type: AIOperationStatus,
+  operations: OperationHistory,
+  turn: {
+    // The section's last step is the turn's latest.
+    isLatest: boolean
+    status?: AIOperationStatus | null
+    isLive?: boolean
+    interrupted?: boolean
+    failed: boolean
+  },
+): SectionState => {
+  if (type === AIOperationStatus.Aborted) return "cancelled"
+  const latest = operations[operations.length - 1]
+  const hasOpenTool = operations.some(isOpenTool)
+  // A step that is not a tool call ends when the next one starts.
+  const isLatestOpen = turn.isLatest && !hasEnded(latest)
+  const isRunning = turn.isLive && !turn.interrupted
+  if (isRunning && (hasOpenTool || (isLatestOpen && type === turn.status)))
+    return "active"
+
+  // A step that starts after another one ended supersedes it, as a retry
+  // does. Parallel steps each keep their outcome.
+  const outcomes = operations
+    .filter(
+      (op) => op === latest || (op.endedAt ?? op.timestamp) > latest.timestamp,
+    )
+    .map((op) => op.args)
+  const isUnfinished = hasOpenTool || isLatestOpen
+  if (
+    (turn.failed && isUnfinished) ||
+    outcomes.some((args) => args?.failed !== undefined)
+  )
+    return "failed"
+  if (
+    (turn.interrupted && isUnfinished) ||
+    outcomes.some((args) => args?.cancelled !== undefined)
+  )
+    return "interrupted"
+  if (latest.args?.plan?.some((entry) => entry.status !== "completed"))
+    return isRunning ? "ongoing" : "unfinished"
+  return "completed"
+}
+
 export const buildOperationSections = (
   operationHistory: OperationHistory,
   currentStatus?: AIOperationStatus | null,
   isLive?: boolean,
   interrupted = isLive && currentStatus === AIOperationStatus.Aborted,
-  // The turn ended with an error: the step it was in did not complete.
+  // The turn ended with an error: a step still open then did not complete.
   turnFailed = false,
 ): OperationSection[] => {
-  const sections: OperationSection[] = []
-  let currentSection: OperationSection | null = null
-
+  const groups: OperationHistory[] = []
   for (const op of operationHistory) {
     // A saved step can lack its type: an earlier build saved a failed call
     // to a tool named after an Object member, like "constructor", with the
     // inherited function as its type, which saving dropped.
     if (typeof op.type !== "string") continue
-    const sectionType = op.type
-    if (!currentSection || currentSection.type !== sectionType) {
-      currentSection = {
-        id: `section-${sections.length}-${sectionType}`,
-        type: sectionType,
-        active: false,
-        abort: sectionType === AIOperationStatus.Aborted,
-        failed: false,
-        interrupted: false,
-        operations: [op],
-        startTimestamp: op.timestamp,
-      }
-      sections.push(currentSection)
-    } else {
-      currentSection.operations.push(op)
-    }
+    const group = groups[groups.length - 1]
+    if (group?.[0].type === op.type) group.push(op)
+    else groups.push([op])
   }
 
-  for (const section of sections) {
-    const latest = section.operations.at(-1)
-    section.failed = latest?.args?.failed !== undefined
-    section.interrupted =
-      latest?.args?.cancelled !== undefined ||
-      (!!interrupted && section.operations.some(isOpenTool))
-    const ends = section.operations.map((op) => op.endedAt)
-    if (ends.every((end): end is number => end !== undefined)) {
-      section.endedAt = maxOf(ends)
+  return groups.map((operations, index) => {
+    const { type, timestamp } = operations[0]
+    return {
+      id: `section-${index}-${type}`,
+      type,
+      state: getSectionState(type, operations, {
+        isLatest: index === groups.length - 1,
+        status: currentStatus,
+        isLive,
+        interrupted,
+        failed: turnFailed,
+      }),
+      operations,
+      startTimestamp: timestamp,
     }
-    if (section.type === AIOperationStatus.Planning) {
-      section.planState = (latest?.args?.plan ?? []).every(
-        (entry) => entry.status === "completed",
-      )
-        ? "done"
-        : isLive && !interrupted
-          ? "running"
-          : "open"
-    }
-  }
-
-  // A failed or finished step has ended, even while its status is still the
-  // latest.
-  const lastSection = sections[sections.length - 1]
-  if (
-    isLive &&
-    lastSection &&
-    lastSection.type === currentStatus &&
-    !lastSection.failed &&
-    !lastSection.interrupted &&
-    lastSection.endedAt === undefined
-  ) {
-    lastSection.active = true
-  }
-  if (turnFailed && lastSection && lastSection.endedAt === undefined) {
-    lastSection.failed = true
-  }
-  if (lastSection && lastSection.type === AIOperationStatus.Aborted) {
-    lastSection.active = false
-  }
-
-  return sections
+  })
 }
 
 export const formatDurationMs = (ms: number): string | null => {
@@ -230,17 +233,20 @@ export const getSectionDuration = (
   fallbackEndTimestamp?: number,
 ): string | null => {
   if (
-    section.active ||
-    section.abort ||
-    (section.interrupted && section.endedAt === undefined)
+    section.state === "active" ||
+    section.state === "cancelled" ||
+    // A plan is a list, not work that takes time.
+    section.type === AIOperationStatus.Planning ||
+    // When a tool that never reported its end stopped is unknown.
+    section.operations.some(isOpenTool)
   )
     return null
-  // A plan is a list, not work that takes time.
-  if (section.type === AIOperationStatus.Planning) return null
-  // A step that reported its end shows its own time; the time until the next
-  // step is the model's, not the tool's.
-  const endTimestamp =
-    section.endedAt ?? nextSection?.startTimestamp ?? fallbackEndTimestamp
+  // Steps that reported their ends show their own time; the time until the
+  // next step is the model's, not the tool's.
+  const ends = section.operations.map((op) => op.endedAt)
+  const endTimestamp = ends.every((end): end is number => end !== undefined)
+    ? maxOf(ends)
+    : (nextSection?.startTimestamp ?? fallbackEndTimestamp)
   if (!endTimestamp) return null
   return formatDurationMs(endTimestamp - section.startTimestamp)
 }
@@ -303,11 +309,11 @@ export const AssistantModes: React.FC<AssistantModesProps> = ({
         return (
           <ModeHeader
             key={section.id}
-            $abort={section.abort}
+            $abort={section.state === "cancelled"}
             data-hook={`assistant-mode-${section.type.toLowerCase().replace(/\s+/g, "-")}`}
           >
             <ReasoningIcon>
-              <SectionIcon section={section} size={16} />
+              <SectionIcon state={section.state} size={16} />
             </ReasoningIcon>
 
             <Box align="flex-end" gap="0.3rem">

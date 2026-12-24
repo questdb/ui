@@ -26,7 +26,9 @@ import {
   getIsExpandableSection,
   getSectionDuration,
   isOpenTool,
+  SECTION_STATE_LABELS,
   type OperationSection,
+  type SectionState,
 } from "./AssistantModes"
 import { slideAnimation } from "../Animation"
 import { Box } from "../Box"
@@ -322,6 +324,34 @@ const FailedIcon = styled(XIcon)`
   color: ${color("statusDanger")};
   flex-shrink: 0;
 `
+
+const StateIcon = ({ state }: { state: SectionState }) => {
+  const theme = useTheme()
+  if (state === "active" || state === "ongoing")
+    return (
+      <ReasoningIcon data-state="running">
+        <CircleNotchSpinner size={14} />
+      </ReasoningIcon>
+    )
+  const label = { role: "img", "aria-label": SECTION_STATE_LABELS[state] }
+  if (state === "completed")
+    return (
+      <ReasoningIcon data-state="done">
+        <CheckIcon {...label} />
+      </ReasoningIcon>
+    )
+  if (state === "failed" || state === "cancelled")
+    return (
+      <ReasoningIcon data-state="failed">
+        <FailedIcon {...label} />
+      </ReasoningIcon>
+    )
+  return (
+    <ReasoningIcon data-state="open">
+      <CircleDashedIcon size={16} color={theme.color.contentMuted} {...label} />
+    </ReasoningIcon>
+  )
+}
 
 const CollapsedSectionsWrapper = styled.div`
   display: flex;
@@ -697,7 +727,6 @@ export const AssistantModesCompact: React.FC<AssistantModesCompactProps> = ({
   collapsed = false,
   endTimestamp,
 }) => {
-  const theme = useTheme()
   const [collapsedSections, setCollapsedSections] = useState<
     Record<string, boolean>
   >({})
@@ -821,16 +850,6 @@ export const AssistantModesCompact: React.FC<AssistantModesCompactProps> = ({
       section.type === AIOperationStatus.Planning
         ? (section.operations[section.operations.length - 1]?.args?.plan ?? [])
         : null
-    const { planState } = section
-    // Non-tool steps normally end when the next step starts.
-    const unfinished =
-      planState === "open" ||
-      section.interrupted ||
-      (interrupted && isLastSection && section.endedAt === undefined)
-    const sectionFailed =
-      section.abort ||
-      section.failed ||
-      (turnFailed && section.operations.some(isOpenTool))
     const isContentSection =
       section.type === AIOperationStatus.Thinking || isQuerySection || !!plan
     const sectionContentText =
@@ -842,7 +861,7 @@ export const AssistantModesCompact: React.FC<AssistantModesCompactProps> = ({
       <ModeHeader
         key={section.id}
         $expanded={isExpanded}
-        $abort={section.abort}
+        $abort={section.state === "cancelled"}
       >
         <ModeHeaderTop
           $expanded={isExpanded}
@@ -865,46 +884,13 @@ export const AssistantModesCompact: React.FC<AssistantModesCompactProps> = ({
               : undefined
           }
         >
-          <ReasoningIcon
-            data-state={
-              section.active || planState === "running"
-                ? "running"
-                : sectionFailed
-                  ? "failed"
-                  : unfinished
-                    ? "open"
-                    : "done"
-            }
-          >
-            {section.active || planState === "running" ? (
-              <CircleNotchSpinner size={14} />
-            ) : sectionFailed ? (
-              <FailedIcon
-                role="img"
-                aria-label={section.abort ? "Cancelled" : "Failed"}
-              />
-            ) : unfinished ? (
-              <CircleDashedIcon
-                size={16}
-                color={theme.color.contentMuted}
-                role="img"
-                aria-label={
-                  section.interrupted ||
-                  (interrupted &&
-                    isLastSection &&
-                    section.endedAt === undefined)
-                    ? "Interrupted"
-                    : "Not finished"
-                }
-              />
-            ) : (
-              <CheckIcon role="img" aria-label="Completed" />
-            )}
-          </ReasoningIcon>
+          <StateIcon state={section.state} />
           {/* Title, time and count share a baseline: they are set in
               different fonts. */}
           <Box gap="0.3rem" align="baseline">
-            <ModeTitle $isActive={section.active}>{section.type}</ModeTitle>
+            <ModeTitle $isActive={section.state === "active"}>
+              {section.type}
+            </ModeTitle>
             {sectionDuration && (
               <DurationText>({sectionDuration})</DurationText>
             )}
@@ -984,6 +970,15 @@ export const AssistantModesCompact: React.FC<AssistantModesCompactProps> = ({
   })
 
   if (collapsed) {
+    const summaryState = operationSections.some(
+      (section) => section.state === "active",
+    )
+      ? "active"
+      : turnFailed
+        ? "failed"
+        : interrupted
+          ? "interrupted"
+          : "completed"
     return (
       <Container ref={containerRef} data-hook="assistant-modes-container">
         <ModeHeader $expanded={collapsedProcessingExpanded} $abort={false}>
@@ -1002,24 +997,13 @@ export const AssistantModesCompact: React.FC<AssistantModesCompactProps> = ({
             tabIndex={0}
             aria-expanded={collapsedProcessingExpanded}
           >
-            <ReasoningIcon
-              data-state={turnFailed ? "failed" : interrupted ? "open" : "done"}
-            >
-              {turnFailed ? (
-                <FailedIcon role="img" aria-label="Failed" />
-              ) : interrupted ? (
-                <CircleDashedIcon
-                  size={16}
-                  color={theme.color.contentMuted}
-                  role="img"
-                  aria-label="Interrupted"
-                />
-              ) : (
-                <CheckIcon role="img" aria-label="Completed" />
-              )}
-            </ReasoningIcon>
-            <ModeTitle $isActive={false}>
-              {durationText ? `Worked for ${durationText}` : "Worked"}
+            <StateIcon state={summaryState} />
+            <ModeTitle $isActive={summaryState === "active"}>
+              {summaryState === "active"
+                ? "Working"
+                : durationText
+                  ? `Worked for ${durationText}`
+                  : "Worked"}
             </ModeTitle>
             <ModeChevron $expanded={collapsedProcessingExpanded}>
               <ChevronRight size={14} />

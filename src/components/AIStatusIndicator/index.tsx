@@ -349,13 +349,13 @@ export const AIStatusIndicator: React.FC = () => {
           {operationSections.map((section, index) => (
             <ThoughtStream
               key={section.id}
-              $active={section.active}
-              $abort={section.abort}
+              $active={section.state === "active"}
+              $abort={section.state === "cancelled"}
               $level={index - (operationSections.length - 1)}
             >
               <ThoughtStreamContent>
-                <SectionIcon section={section} size={24} />
-                <ThoughtText $active={section.active}>
+                <SectionIcon state={section.state} size={24} />
+                <ThoughtText $active={section.state === "active"}>
                   {section.type}
                 </ThoughtText>
               </ThoughtStreamContent>
