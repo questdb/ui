@@ -15,8 +15,10 @@ import {
   useLocalAgentTransportReady,
 } from "../../../utils/localAgent/LocalAgentContext"
 import { isAgentCommand } from "./slashCommands"
-import { canReplayMessage } from "../../../utils/ai/historyAccess"
-import { READ_CONTEXT_WITHHELD } from "../../../utils/tools/agentReadPolicy"
+import {
+  canReplayMessage,
+  withheldContextNotice,
+} from "../../../utils/ai/historyAccess"
 import React, {
   useMemo,
   useState,
@@ -1225,10 +1227,11 @@ const AIChatWindow: React.FC = () => {
           break
         }
         default: {
-          const canReplay = canReplayMessage(userMessage, {
+          const access = {
             canRead: hasLiveReadForModel(aiAssistantSettings, currentModel),
             canAccessSchema: channel?.canAccessSchema ?? hasSchemaAccess,
-          })
+          }
+          const canReplay = canReplayMessage(userMessage, access)
           config = {
             type: "chat",
             ...commonConfig,
@@ -1236,7 +1239,7 @@ const AIChatWindow: React.FC = () => {
               userMessage.displayUserMessage ??
               (canReplay && typeof userMessage.content === "string"
                 ? userMessage.content
-                : READ_CONTEXT_WITHHELD),
+                : withheldContextNotice(access)),
             ...(userMessage.images?.length && { images: userMessage.images }),
             ...(userMessage.agentCommand && { agentCommand: true }),
             currentSQL: userMessage.sql,

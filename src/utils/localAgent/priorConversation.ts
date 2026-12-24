@@ -1,6 +1,9 @@
 import { withoutInlineImages } from "../ai/inlineImages"
-import { projectHistory, type HistoryAccess } from "../ai/historyAccess"
-import { READ_CONTEXT_WITHHELD } from "../tools/agentReadPolicy"
+import {
+  projectHistory,
+  withheldContextNotice,
+  type HistoryAccess,
+} from "../ai/historyAccess"
 import { getTableKindLabel } from "../questdb/types"
 import type {
   ConversationMessage,
@@ -281,9 +284,7 @@ export const priorConversationFor = (
   const effectiveWithheld =
     withheld ??
     (currentSQLWithheld || previousSQLWithheld
-      ? access.canAccessSchema
-        ? READ_CONTEXT_WITHHELD
-        : "Earlier conversation context was withheld because schema access is off."
+      ? withheldContextNotice(access)
       : null)
   if (!effectiveWithheld) return prior
   return prior ? `${effectiveWithheld}\n\n${prior}` : effectiveWithheld

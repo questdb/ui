@@ -2,6 +2,11 @@ import { describe, expect, it } from "vitest"
 import type { ConversationMessage } from "../../providers/AIConversationProvider/types"
 import { toApiMessages } from "../ai/contextCompaction"
 import {
+  SCHEMA_CONTEXT_WITHHELD,
+  withheldContextNotice,
+} from "../ai/historyAccess"
+import { READ_CONTEXT_WITHHELD } from "../tools/agentReadPolicy"
+import {
   INCOMPLETE_REPLY_NOTE,
   priorConversationFor,
   titleFromMessage,
@@ -648,8 +653,7 @@ describe("priorConversationFor for an agent without Read", () => {
       previousSQLSchemaAccess: "granted" as const,
       access: { canRead: false, canAccessSchema: false },
       included: false,
-      withheldNotice:
-        "Earlier conversation context was withheld because schema access is off.",
+      withheldNotice: SCHEMA_CONTEXT_WITHHELD,
     },
     {
       label: "withholds legacy unstamped previousSQL when Read is off",
@@ -732,9 +736,7 @@ describe("priorConversationFor for an agent without Read", () => {
         expect(prior).toContain(withheldNotice)
       } else {
         expect(prior).not.toContain(WITHHELD)
-        expect(prior).not.toContain(
-          "Earlier conversation context was withheld because schema access is off.",
-        )
+        expect(prior).not.toContain(SCHEMA_CONTEXT_WITHHELD)
       }
     },
   )
@@ -788,6 +790,21 @@ describe("priorConversationFor for an agent without Read", () => {
 
     // Then
     expect(prior).toBeNull()
+  })
+
+  it("selects the schema-off notice over the read-off notice whenever schema access is off", () => {
+    // Given access levels with and without schema access
+    // When resolving the withheld context notice
+    // Then schema-off selects SCHEMA_CONTEXT_WITHHELD and schema-on selects READ_CONTEXT_WITHHELD
+    expect(
+      withheldContextNotice({ canRead: false, canAccessSchema: false }),
+    ).toBe(SCHEMA_CONTEXT_WITHHELD)
+    expect(
+      withheldContextNotice({ canRead: true, canAccessSchema: false }),
+    ).toBe(SCHEMA_CONTEXT_WITHHELD)
+    expect(
+      withheldContextNotice({ canRead: false, canAccessSchema: true }),
+    ).toBe(READ_CONTEXT_WITHHELD)
   })
 })
 
