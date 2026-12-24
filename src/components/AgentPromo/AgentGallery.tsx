@@ -9,16 +9,17 @@ export type PromoAgentId = ChatAgent["id"]
 const PROMO_AGENT_IDS = CHAT_AGENTS.map((agent) => agent.id)
 
 // The agents the promo works with, as overlapping badges across the panel.
-// The one shown (hovered, kept, or the gallery's turn) wears the active
-// colour of the feature list and names itself in "Works with …".
+// The one shown (hovered, focused, kept, or the gallery's turn) wears the
+// active colour of the feature list and names itself in "Works with …".
 //
 // - Hover: the row splits into one rectangle per agent at the midpoints
 //   between badges, so overlaps and the lifted badge do not flicker. A
 //   neighbour takes HYSTERESIS px past the border; leaving waits LEAVE_MS.
 // - Only activating a badge selects an agent for the command. Activating it
-//   again releases it. Hover and rotation only change the preview.
-// - Gallery: while nobody points at the row and none is kept, the agents take
-//   turns every GALLERY_MS. Not with reduced motion, and not while `paused`.
+//   again releases it. Hover, focus and rotation only change the preview.
+// - Gallery: while nobody points at or focuses the row and none is kept, the
+//   agents take turns every GALLERY_MS. Not with reduced motion, and not while
+//   `paused`.
 
 const HYSTERESIS = 8
 const LEAVE_MS = 140
@@ -151,10 +152,12 @@ export const AgentGallery = ({ selected, onChange, paused = false }: Props) => {
   const badgeRefs = useRef<(HTMLButtonElement | null)[]>([])
   const leaving = useRef<ReturnType<typeof setTimeout> | undefined>(undefined)
   const [hovered, setHovered] = useState<number>(-1)
+  const [focused, setFocused] = useState<number>(-1)
   const [turn, setTurn] = useState<number>(-1)
   const [motionAllowed, setMotionAllowed] = useState(false)
   const kept = selected === null ? -1 : PROMO_AGENT_IDS.indexOf(selected)
-  const shown = hovered >= 0 ? hovered : kept >= 0 ? kept : turn
+  const shown =
+    hovered >= 0 ? hovered : focused >= 0 ? focused : kept >= 0 ? kept : turn
   const shownId = shown >= 0 ? PROMO_AGENT_IDS[shown] : null
 
   useEffect(() => () => clearTimeout(leaving.current), [])
@@ -169,7 +172,8 @@ export const AgentGallery = ({ selected, onChange, paused = false }: Props) => {
 
   // A pause cancels the first turn's delay just like the interval, so
   // resuming schedules whichever one is due.
-  const canRotate = motionAllowed && !paused && hovered < 0 && kept < 0
+  const canRotate =
+    motionAllowed && !paused && hovered < 0 && focused < 0 && kept < 0
   const started = turn >= 0
   useEffect(() => {
     if (!canRotate) return
@@ -247,9 +251,20 @@ export const AgentGallery = ({ selected, onChange, paused = false }: Props) => {
             aria-pressed={kept === i}
             data-hook={`agent-promo-agent-${id}`}
             $shown={shown === i}
-            $ring={kept === i || (hovered < 0 && kept < 0 && turn === i)}
+            $ring={
+              kept === i ||
+              (hovered < 0 && focused < 0 && kept < 0 && turn === i)
+            }
             $depth={PROMO_AGENT_IDS.length - i}
             style={{ animationDelay: `${i * 50}ms` }}
+            onFocus={() => {
+              clearTimeout(leaving.current)
+              setHovered(-1)
+              setFocused(i)
+            }}
+            onBlur={() => {
+              setFocused((current) => (current === i ? -1 : current))
+            }}
             // The mouse is handled by the row; this is the keyboard's way in.
             onClick={(event: React.MouseEvent) => {
               if (event.detail === 0) {

@@ -374,6 +374,7 @@ describe("the coding agent promo", () => {
     renderComponent(<AgentPromoModal />)
     const badge = screen.getByRole("button", { name: "Codex" })
     act(() => badge.focus())
+    expectPreviewOnly("Codex")
     fireEvent.click(badge)
     expect(badge).toHaveAttribute("aria-pressed", "true")
     expect(connectCommand()).toHaveTextContent("--agent codex")
@@ -384,6 +385,11 @@ describe("the coding agent promo", () => {
 
     // Then the preview stays on Codex but the command is generic again
     expect(badge).toHaveAttribute("aria-pressed", "false")
+    expectPreviewOnly("Codex")
+
+    // When focus leaves under reduced motion, it stays still until motion is allowed
+    act(() => badge.blur())
+    advance(6000)
     expectPreviewOnly("Codex")
 
     // When the system preference changes, it starts and stops the interval
@@ -435,6 +441,45 @@ describe("the coding agent promo", () => {
     expect(writeText.mock.calls).toEqual([[genericCommand]])
     expectPreviewOnly("Claude Code")
     act(() => copy.blur())
+    advance(2000)
+    expectPreviewOnly("Codex")
+  })
+
+  it("previews the focused badge and pauses rotation until focus leaves", () => {
+    // Given auto-rotation is running on Claude Code
+    vi.useFakeTimers()
+    renderComponent(<AgentPromoModal />)
+    advance(1200)
+    expectPreviewOnly("Claude Code")
+
+    // When keyboard focus moves onto an icon-only badge
+    const pi = screen.getByRole("button", { name: "Pi" })
+    const claude = screen.getByRole("button", { name: "Claude Code" })
+    act(() => pi.focus())
+
+    // Then the caption and active logo follow focus without selecting or rotating
+    expectPreviewOnly("Pi")
+    expect(pi).toHaveAttribute("aria-pressed", "false")
+    expect(pi.querySelector("svg path")).toHaveAttribute("fill", "#F09082")
+    expect(claude.querySelector("svg g")).toHaveAttribute(
+      "fill",
+      "currentColor",
+    )
+    advance(6000)
+    expectPreviewOnly("Pi")
+
+    // When focus moves to another badge, the preview follows and stays paused
+    const cursor = screen.getByRole("button", { name: "Cursor" })
+    act(() => cursor.focus())
+    expectPreviewOnly("Cursor")
+    advance(6000)
+    expectPreviewOnly("Cursor")
+
+    // When focus leaves the badge
+    act(() => cursor.blur())
+
+    // Then auto-rotation resumes from where it paused
+    expectPreviewOnly("Claude Code")
     advance(2000)
     expectPreviewOnly("Codex")
   })
