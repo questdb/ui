@@ -227,4 +227,76 @@ describe("consumePendingPairFromUrl", () => {
       cwd: "/tmp",
     })
   })
+
+  it.each([
+    [
+      "missing mcp-ws",
+      {
+        "mcp-pair": "1",
+        "mcp-token": VALID_TOKEN,
+        "mcp-agent": "Claude Code",
+        "mcp-agent-cwd": "/tmp/workspace",
+        "mcp-client": "claude-code",
+        keep: "me",
+      },
+      "missing_field",
+    ],
+    [
+      "missing mcp-token",
+      {
+        "mcp-pair": "1",
+        "mcp-ws": "ws://127.0.0.1:9876",
+        "mcp-agent": "Claude Code",
+        "mcp-agent-cwd": "/tmp/workspace",
+        "mcp-client": "claude-code",
+        keep: "me",
+      },
+      "missing_field",
+    ],
+    [
+      "invalid mcp-ws",
+      {
+        "mcp-pair": "1",
+        "mcp-ws": "ws://example.com:9876",
+        "mcp-token": VALID_TOKEN,
+        "mcp-agent": "Claude Code",
+        "mcp-agent-cwd": "/tmp/workspace",
+        "mcp-client": "claude-code",
+        keep: "me",
+      },
+      "invalid_ws",
+    ],
+    [
+      "invalid mcp-token",
+      {
+        "mcp-pair": "1",
+        "mcp-ws": "ws://127.0.0.1:9876",
+        "mcp-token": "short",
+        "mcp-agent": "Claude Code",
+        "mcp-agent-cwd": "/tmp/workspace",
+        "mcp-client": "claude-code",
+        keep: "me",
+      },
+      "invalid_token",
+    ],
+  ] as const)(
+    "scrubs pairing parameters from the URL when rejecting a link with %s",
+    (_, query, reason) => {
+      // Given
+      const replace = vi.fn()
+      const search = `?${new URLSearchParams(query).toString()}`
+
+      // When
+      const result = consumePendingPairFromUrl(
+        { search, pathname: "/console", hash: "#section" },
+        { replaceState: replace },
+      )
+
+      // Then
+      expect(result).toEqual({ kind: "rejected", reason })
+      expect(readPendingPair()).toBeNull()
+      expect(replace).toHaveBeenCalledOnce()
+      expect(replace).toHaveBeenCalledWith(null, "", "/console?keep=me#section")
+    },
+  )
 })

@@ -13,6 +13,15 @@ import {
 // The MCP server sends at most 64 characters; cut anything longer.
 const MAX_MCP_CLIENT_NAME = 64
 
+const PAIRING_QUERY_PARAMS = [
+  "mcp-pair",
+  "mcp-ws",
+  "mcp-token",
+  "mcp-agent",
+  "mcp-agent-cwd",
+  "mcp-client",
+] as const
+
 export type PendingPairOutcome =
   | { kind: "consumed" }
   | { kind: "no_params" }
@@ -20,6 +29,26 @@ export type PendingPairOutcome =
       kind: "rejected"
       reason: "invalid_ws" | "invalid_token" | "missing_field"
     }
+
+const scrubPairingParams = (
+  params: URLSearchParams,
+  loc: { pathname: string; hash: string },
+  history: {
+    replaceState: (s: unknown, t: string, url: string) => void
+  },
+): void => {
+  for (const key of PAIRING_QUERY_PARAMS) {
+    params.delete(key)
+  }
+  const remaining = params.toString()
+  const cleanUrl =
+    loc.pathname + (remaining ? `?${remaining}` : "") + (loc.hash || "")
+  try {
+    history.replaceState(null, "", cleanUrl)
+  } catch {
+    // Some embeddings restrict history.
+  }
+}
 
 // By the time the console mounts, the pairing link may already have been
 // consumed, including across a sign-in redirect.
@@ -37,53 +66,43 @@ export const consumePendingPairFromUrl = (
   const params = new URLSearchParams(loc.search)
   if (params.get("mcp-pair") !== "1") return { kind: "no_params" }
 
-  const url = params.get("mcp-ws")
-  const token = params.get("mcp-token")
-
-  if (!url || !token) {
-    return { kind: "rejected", reason: "missing_field" }
-  }
-  if (!LOCALHOST_WS_RE.test(url)) {
-    return { kind: "rejected", reason: "invalid_ws" }
-  }
-  if (!TOKEN_RE.test(token)) {
-    return { kind: "rejected", reason: "invalid_token" }
-  }
-
-  const agentLabel = params.get("mcp-agent")
-  const agentCwd = params.get("mcp-agent-cwd")
-  // Either parameter marks an agent bridge, so the dialog always warns that
-  // the agent runs commands, even when a value has to be cleaned or cut.
-  const agent =
-    agentLabel !== null || agentCwd !== null
-      ? {
-          label: agentLabelForDisplay(agentLabel ?? ""),
-          cwd: agentCwdForDisplay(agentCwd ?? ""),
-        }
-      : undefined
-
-  // MCP mode names its coding agent separately; `mcp-agent` means chat mode.
-  const mcpClient = agent
-    ? undefined
-    : params.get("mcp-client")?.trim().slice(0, MAX_MCP_CLIENT_NAME) ||
-      undefined
-
-  writePendingPair({ url, token, receivedAt: Date.now(), agent, mcpClient })
-
-  // Scrub so the token doesn't end up in the user's address bar.
-  params.delete("mcp-pair")
-  params.delete("mcp-ws")
-  params.delete("mcp-token")
-  params.delete("mcp-agent")
-  params.delete("mcp-agent-cwd")
-  params.delete("mcp-client")
-  const remaining = params.toString()
-  const cleanUrl =
-    loc.pathname + (remaining ? `?${remaining}` : "") + (loc.hash || "")
   try {
-    history.replaceState(null, "", cleanUrl)
-  } catch {
-    // Some embeddings restrict history.
+    const url = params.get("mcp-ws")
+    const token = params.get("mcp-token")
+
+    if (!url || !token) {
+      return { kind: "rejected", reason: "missing_field" }
+    }
+    if (!LOCALHOST_WS_RE.test(url)) {
+      return { kind: "rejected", reason: "invalid_ws" }
+    }
+    if (!TOKEN_RE.test(token)) {
+      return { kind: "rejected", reason: "invalid_token" }
+    }
+
+    const agentLabel = params.get("mcp-agent")
+    const agentCwd = params.get("mcp-agent-cwd")
+    // Either parameter marks an agent bridge, so the dialog always warns that
+    // the agent runs commands, even when a value has to be cleaned or cut.
+    const agent =
+      agentLabel !== null || agentCwd !== null
+        ? {
+            label: agentLabelForDisplay(agentLabel ?? ""),
+            cwd: agentCwdForDisplay(agentCwd ?? ""),
+          }
+        : undefined
+
+    // MCP mode names its coding agent separately; `mcp-agent` means chat mode.
+    const mcpClient = agent
+      ? undefined
+      : params.get("mcp-client")?.trim().slice(0, MAX_MCP_CLIENT_NAME) ||
+        undefined
+
+    writePendingPair({ url, token, receivedAt: Date.now(), agent, mcpClient })
+    return { kind: "consumed" }
+  } finally {
+    // Scrub pairing params on both consumed and rejected links so tokens and
+    // local workspace paths do not remain in the address bar or telemetry.
+    scrubPairingParams(params, loc, history)
   }
-  return { kind: "consumed" }
 }
