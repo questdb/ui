@@ -246,8 +246,9 @@ describe("PairingConsentModal", () => {
         )
       } else {
         expect(notice).toHaveTextContent(
-          `This console expects ${EXPECTED_MCP_VERSION}. Some tools may not work until you stop the process and restart with the connect command you used before.`,
+          `This console expects ${EXPECTED_MCP_VERSION}. Some tools may not work until you stop the process and restart using npx @questdb/mcp-server-questdb@${EXPECTED_MCP_VERSION} connect with your previous flags.`,
         )
+        expect(wordingOf(notice)).not.toMatch(NEVER_SAID)
         expect(notice).not.toHaveTextContent("--agent claude")
         expect(within(notice).queryByRole("code")).not.toBeInTheDocument()
       }

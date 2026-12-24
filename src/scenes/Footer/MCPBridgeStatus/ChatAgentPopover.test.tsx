@@ -1,6 +1,6 @@
 // @vitest-environment jsdom
 import React from "react"
-import { fireEvent, screen, waitFor } from "@testing-library/react"
+import { fireEvent, screen, waitFor, within } from "@testing-library/react"
 import userEvent from "@testing-library/user-event"
 import { describe, expect, it, vi } from "vitest"
 import { getHook, renderComponent } from "../../../test/component"
@@ -137,6 +137,39 @@ describe("ChatAgentPopover", () => {
     )
     expect(notice).not.toHaveTextContent(/upgrade|MCP server/)
   })
+
+  it.each([
+    {
+      severity: "major" as const,
+      label: "Claude Code",
+      id: "claude",
+      cwd: "/tmp/projekti-ü",
+      expected: `This console expects ${EXPECTED_MCP_VERSION}. Stop the process and restart using npx @questdb/mcp-server-questdb@${EXPECTED_MCP_VERSION} connect with your previous flags.`,
+    },
+    {
+      severity: "minor" as const,
+      label: "My agent",
+      id: "custom-1",
+      cwd: "/tmp/agent workspace",
+      expected: `This console expects ${EXPECTED_MCP_VERSION}. Some tools may not work until you stop the process and restart using npx @questdb/mcp-server-questdb@${EXPECTED_MCP_VERSION} connect with your previous flags.`,
+    },
+  ])(
+    "instructs updating to the expected version on a $severity mismatch without a preset command",
+    ({ severity, label, id, cwd, expected }) => {
+      // Given a version mismatch where no preset restart command can be built
+      bridge.status = "connected"
+      bridge.versionMismatch = severity
+
+      // When
+      renderPopover(label, id, cwd)
+
+      // Then the fallback notice names the expected version and complies with product wording
+      const notice = getHook("agent-popover-version-mismatch")
+      expect(notice).toHaveTextContent(expected)
+      expect(wordingOf(notice)).not.toMatch(NEVER_SAID)
+      expect(within(notice).queryByRole("code")).not.toBeInTheDocument()
+    },
+  )
 
   it("shows the command to connect the agent again once it is disconnected, and can still disconnect it", () => {
     // Given

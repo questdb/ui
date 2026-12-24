@@ -3,6 +3,7 @@ import styled from "styled-components"
 import { WarningIcon } from "@phosphor-icons/react"
 import {
   EXPECTED_MCP_VERSION,
+  MCP_PACKAGE,
   type BridgeVersionMismatch,
 } from "../../../utils/mcp/protocolVersion"
 import {
@@ -64,7 +65,7 @@ export const AgentUpgradeNotice = ({
             severity,
             command
               ? "restart with:"
-              : "restart with the connect command you used before.",
+              : `restart using npx ${MCP_PACKAGE}@${EXPECTED_MCP_VERSION} connect with your previous flags.`,
           )}
         </Detail>
         {command && <CopyableCommand command={command} />}
