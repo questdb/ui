@@ -33,6 +33,17 @@ const TERMINAL_BRIDGE_CLOSE_CODES = new Set<number>([
   WS_CLOSE_CODES.major_version_mismatch,
 ])
 
+const AGENT_OUTBOUND_TYPES: Record<AgentOutboundMessage["type"], true> = {
+  agent_status: true,
+  agent_update: true,
+  agent_turn_end: true,
+  agent_question: true,
+  agent_question_closed: true,
+}
+
+const isAgentOutboundMessage = (msg: AnyMessage): msg is AgentOutboundMessage =>
+  typeof msg.type === "string" && Object.hasOwn(AGENT_OUTBOUND_TYPES, msg.type)
+
 const terminalCloseMessage = (code: number, reason: string): string => {
   if (code === WS_CLOSE_CODES.superseded) {
     return "Your agent is connected to another browser tab. Disconnect it there, or open a new link in this tab."
@@ -355,9 +366,18 @@ export class MCPBridgeClient {
       // with `protocol_violation` if it cares.
       return
     }
-    if (typeof parsed !== "object" || parsed === null) return
+    if (
+      typeof parsed !== "object" ||
+      parsed === null ||
+      typeof parsed.type !== "string"
+    )
+      return
     // No strict `v` equality: `v` carries bridge semver; same-major drift
     // is tolerated, major mismatches arrive as close code 4004.
+    if (isAgentOutboundMessage(parsed)) {
+      this.emit("agentMessage", parsed)
+      return
+    }
     switch (parsed.type) {
       case "hello_ack":
         this.handleHelloAck(parsed)
@@ -377,13 +397,6 @@ export class MCPBridgeClient {
         return
       case "pong":
         this.handlePong(parsed)
-        return
-      case "agent_status":
-      case "agent_update":
-      case "agent_turn_end":
-      case "agent_question":
-      case "agent_question_closed":
-        this.emit("agentMessage", parsed)
         return
       default:
         return

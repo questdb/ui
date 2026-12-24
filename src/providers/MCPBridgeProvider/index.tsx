@@ -24,8 +24,7 @@ import {
   EXPECTED_MCP_VERSION,
   type BridgeVersionMismatch,
 } from "../../utils/mcp/protocolVersion"
-import type { HelloAckMessage, ToolCallMessage } from "../../utils/mcp/types"
-import type { AgentInfo } from "../../utils/localAgent/protocol"
+import type { ToolCallMessage } from "../../utils/mcp/types"
 import {
   PERMISSIONS_REVOKED_REASON,
   TOOL_DEADLINE_REASON,
@@ -77,11 +76,31 @@ import {
 } from "../../utils/localAgent/LocalAgentContext"
 import { emitLocalAgentPairedViaLink } from "../../utils/localAgent/localAgentPairing"
 import { mcpClientOf, type McpClient } from "../../utils/mcp/mcpClients"
-import {
-  DEFAULT_AGENT_LABEL,
-  normalizeAgentInfo,
-} from "../../utils/mcp/pairValidation"
+import { DEFAULT_AGENT_LABEL } from "../../utils/mcp/pairValidation"
 import { setAgentEditAuthor } from "../../utils/notebooks/agentActivity"
+import {
+  CHAT_MODE_NOT_CONFIRMED_ERROR,
+  type ConsentContract,
+  type HelloAckDecision,
+  type PendingConsentState,
+  type PendingReconsentState,
+  applyConnectionStatusChange,
+  applyHelloAck,
+  confirmHeldReconsent,
+  contractFromAgent,
+  createHandshakeConsentState,
+  evaluateHelloAck,
+  handshakeToolCallRejection,
+  isConfirmedActiveConsent,
+  resolveConfirmedConsent,
+} from "./consentContract"
+
+export {
+  type ConsentContract,
+  type HelloAckDecision,
+  contractFromAgent,
+  evaluateHelloAck,
+}
 
 // Glossary. Code names follow the protocols; the user only ever sees "your
 // coding agent" or the agent's name, never MCP, bridge, WebSocket or pairing.
@@ -169,95 +188,6 @@ const STOPPED_TURN_CALL_RESULT =
 const NO_ACTIVE_TURN_CALL_RESULT =
   "NO_ACTIVE_TURN: tool calls in agent chat require an active turn; nothing ran."
 
-// The answer to a tool call arriving while awaiting explicit re-consent.
-const RECONSENT_REQUIRED_CALL_RESULT =
-  "RECONSENT_REQUIRED: waiting for the user to confirm the agent and workspace; nothing ran."
-
-// The answer to a tool call arriving before a valid handshake is accepted.
-const HANDSHAKE_NOT_READY_CALL_RESULT =
-  "HANDSHAKE_NOT_READY: connection handshake has not been accepted; nothing ran."
-
-// User-facing error shown when a chat-mode connection gets an empty hello_ack.
-const CHAT_MODE_NOT_CONFIRMED_ERROR =
-  "The server did not confirm chat-agent mode. Run the connect command again in your terminal."
-
-export type ConsentContract =
-  | { mode: "mcp" }
-  | {
-      mode: "chat"
-      // Null for a deep-link before the first hello_ack confirms an agent id.
-      id: string | null
-      // Null when a deep-link omitted the workspace path so WorkspaceField was
-      // never shown. Once confirmed, holds the exact consented cwd string.
-      cwd: string | null
-    }
-
-export type HelloAckDecision =
-  | { kind: "accept_mcp" }
-  | {
-      kind: "accept_chat"
-      nextContract: { mode: "chat"; id: string; cwd: string }
-    }
-  | { kind: "reject_downgrade" }
-  | { kind: "require_reconsent"; agent: AgentInfo }
-
-export const contractFromAgent = (
-  agent: PendingPairAgent | undefined,
-): ConsentContract => {
-  if (!agent) return { mode: "mcp" }
-  return {
-    mode: "chat",
-    id: agent.id ?? null,
-    cwd: agent.id !== undefined ? agent.cwd : agent.cwd || null,
-  }
-}
-
-export const evaluateHelloAck = (
-  contract: ConsentContract,
-  ackAgent: AgentInfo | undefined,
-): HelloAckDecision => {
-  if (!ackAgent) {
-    return contract.mode === "chat"
-      ? { kind: "reject_downgrade" }
-      : { kind: "accept_mcp" }
-  }
-  if (contract.mode !== "chat") {
-    return { kind: "require_reconsent", agent: ackAgent }
-  }
-  if (contract.cwd === null || contract.cwd !== ackAgent.cwd) {
-    return { kind: "require_reconsent", agent: ackAgent }
-  }
-  if (contract.id !== null && contract.id !== ackAgent.id) {
-    return { kind: "require_reconsent", agent: ackAgent }
-  }
-  return {
-    kind: "accept_chat",
-    nextContract: { mode: "chat", id: ackAgent.id, cwd: ackAgent.cwd },
-  }
-}
-
-type PendingConsentState = {
-  url: string
-  token: string
-  agent?: PendingPairAgent
-  mcpClient?: string
-  opensChatOnConfirm?: boolean
-}
-
-type PendingReconsentState = {
-  url: string
-  token: string
-  agent: AgentInfo
-  connection: number
-}
-
-type HandshakeState =
-  | "pending"
-  | "accepted_mcp"
-  | "accepted_chat"
-  | "awaiting_reconsent"
-  | "rejected"
-
 type ActiveConnection = {
   client: MCPBridgeClient
   confirmReconsent: (expectedConnection: number) => boolean
@@ -316,47 +246,29 @@ export const MCPBridgeProvider: React.FC<{ children: React.ReactNode }> = ({
     hasSavedHistory: hasLocalAgentHistory,
   })
 
-  // While re-consent is pending, show the acknowledged agent metadata verbatim
-  // so an earlier pairedAgent cannot mask the changed agent or workspace.
-  // Once hello_ack confirms a matching pairing, pass the confirmed metadata
-  // (including agent.id and workspace) so upgrade notices match ChatAgentPopover.
-  const confirmedConsent = useMemo(() => {
-    if (pendingReconsent) {
-      return {
-        url: pendingReconsent.url,
-        token: pendingReconsent.token,
-        agent: pendingReconsent.agent,
-      }
-    }
-    if (!pendingConsent) return null
-    if (
-      !consentSucceeded ||
-      url !== pendingConsent.url ||
-      token !== pendingConsent.token
-    ) {
-      return pendingConsent
-    }
-    const agent = localAgentChannel?.info ?? pairedAgent ?? pendingConsent.agent
-    const clientName = agent
-      ? undefined
-      : (mcpClientName ?? pendingConsent.mcpClient)
-    if (
-      agent === pendingConsent.agent &&
-      clientName === pendingConsent.mcpClient
-    ) {
-      return pendingConsent
-    }
-    return { ...pendingConsent, agent, mcpClient: clientName }
-  }, [
-    pendingReconsent,
-    pendingConsent,
-    consentSucceeded,
-    url,
-    token,
-    localAgentChannel,
-    pairedAgent,
-    mcpClientName,
-  ])
+  const confirmedConsent = useMemo(
+    () =>
+      resolveConfirmedConsent({
+        pendingReconsent,
+        pendingConsent,
+        consentSucceeded,
+        url,
+        token,
+        localAgentInfo: localAgentChannel?.info,
+        pairedAgent,
+        mcpClientName,
+      }),
+    [
+      pendingReconsent,
+      pendingConsent,
+      consentSucceeded,
+      url,
+      token,
+      localAgentChannel,
+      pairedAgent,
+      mcpClientName,
+    ],
+  )
 
   const agentSnapshot = useLocalAgentSnapshot(localAgentChannel)
   const pairingAgent =
@@ -447,15 +359,8 @@ export const MCPBridgeProvider: React.FC<{ children: React.ReactNode }> = ({
     clientRef.current = client
     const localAgent = attachLocalAgent(client, { deferHelloAck: true })
 
-    let contract: ConsentContract = { ...nextContractRef.current }
-    let handshakeState: HandshakeState = "pending"
+    let handshake = createHandshakeConsentState(nextContractRef.current)
     let editAuthor: string | undefined
-    let connection = 0
-    let heldReconsent: {
-      connection: number
-      ack: HelloAckMessage
-      agent: AgentInfo
-    } | null = null
 
     const abortInflightToolCalls = () => {
       for (const a of Array.from(inflightAbortersRef.current.values())) {
@@ -465,19 +370,15 @@ export const MCPBridgeProvider: React.FC<{ children: React.ReactNode }> = ({
     }
 
     const confirmReconsent = (expectedConnection: number): boolean => {
-      if (
-        !heldReconsent ||
-        heldReconsent.connection !== expectedConnection ||
-        handshakeState !== "awaiting_reconsent" ||
-        client.status !== "connected"
-      ) {
-        return false
-      }
-      const { ack, agent } = heldReconsent
-      heldReconsent = null
-      contract = { mode: "chat", id: agent.id, cwd: agent.cwd }
-      nextContractRef.current = contract
-      handshakeState = "accepted_chat"
+      const confirmed = confirmHeldReconsent(
+        handshake,
+        expectedConnection,
+        client.status === "connected",
+      )
+      if (!confirmed) return false
+      handshake = confirmed.state
+      nextContractRef.current = confirmed.nextContract
+      const { ack, agent } = confirmed
       editAuthor = agent.label
       setLastError(null)
       const persistedAgent = markPendingPairConsented({
@@ -506,14 +407,10 @@ export const MCPBridgeProvider: React.FC<{ children: React.ReactNode }> = ({
         attemptSawActiveRef.current = false
         setConsentInFlight(false)
       }
-      if (s !== "connected") {
-        if (handshakeState === "awaiting_reconsent") {
-          heldReconsent = null
-          setPendingReconsent(null)
-        }
-        if (handshakeState !== "rejected") {
-          handshakeState = "pending"
-        }
+      const next = applyConnectionStatusChange(handshake, s)
+      handshake = next.state
+      if (next.clearedReconsent) {
+        setPendingReconsent(null)
       }
       setStatus(s)
     })
@@ -525,14 +422,10 @@ export const MCPBridgeProvider: React.FC<{ children: React.ReactNode }> = ({
     )
 
     const offHelloAck = client.on("helloAck", (ack) => {
-      connection += 1
-      const ackConnection = connection
-      const ackAgent = normalizeAgentInfo(ack.agent)
-      const decision = evaluateHelloAck(contract, ackAgent)
+      const transition = applyHelloAck(handshake, ack)
+      handshake = transition.state
 
-      if (decision.kind === "reject_downgrade") {
-        heldReconsent = null
-        handshakeState = "rejected"
+      if (transition.kind === "reject_downgrade") {
         editAuthor = undefined
         opensAgentChatOnPairRef.current = false
         attemptSawActiveRef.current = false
@@ -542,7 +435,7 @@ export const MCPBridgeProvider: React.FC<{ children: React.ReactNode }> = ({
         setConsentInFlight(false)
         setConsentSucceeded(false)
         setMcpClientName(null)
-        if (contract.mode === "chat" && contract.id === null) {
+        if (transition.clearUnconfirmedPairedAgent) {
           setPairedAgent(null)
         }
         setVersionMismatch(null)
@@ -551,13 +444,7 @@ export const MCPBridgeProvider: React.FC<{ children: React.ReactNode }> = ({
         return
       }
 
-      if (decision.kind === "require_reconsent") {
-        heldReconsent = {
-          connection: ackConnection,
-          ack,
-          agent: decision.agent,
-        }
-        handshakeState = "awaiting_reconsent"
+      if (transition.kind === "require_reconsent") {
         editAuthor = undefined
         attemptSawActiveRef.current = false
         abortInflightToolCalls()
@@ -568,53 +455,47 @@ export const MCPBridgeProvider: React.FC<{ children: React.ReactNode }> = ({
         setPendingReconsent({
           url,
           token,
-          agent: decision.agent,
-          connection: ackConnection,
+          agent: transition.agent,
+          connection: transition.connection,
         })
         setPendingConsent({
           url,
           token,
-          agent: decision.agent,
+          agent: transition.agent,
           opensChatOnConfirm: opensAgentChatOnPairRef.current,
         })
         return
       }
 
-      heldReconsent = null
       setPendingReconsent(null)
       setLastError(null)
 
-      if (decision.kind === "accept_chat") {
-        contract = decision.nextContract
-        nextContractRef.current = contract
-        handshakeState = "accepted_chat"
+      if (transition.kind === "accept_chat") {
+        nextContractRef.current = transition.nextContract
         const persistedAgent = markPendingPairConsented({
           url,
           token,
-          agent: ackAgent,
+          agent: transition.agent,
           mcpClient: undefined,
         })
         setMcpClientName(null)
-        setPairedAgent(persistedAgent ?? ackAgent ?? null)
-        editAuthor = ackAgent?.label
+        setPairedAgent(persistedAgent ?? transition.agent)
+        editAuthor = transition.agent.label
         localAgent.acceptHelloAck(ack)
         if (opensAgentChatOnPairRef.current) {
           opensAgentChatOnPairRef.current = false
           emitLocalAgentPairedViaLink()
         }
       } else {
-        handshakeState = "accepted_mcp"
-        const name = ack.mcpClient?.name
-        const clientName = typeof name === "string" ? name : undefined
         markPendingPairConsented({
           url,
           token,
           agent: undefined,
-          mcpClient: clientName,
+          mcpClient: transition.clientName,
         })
-        setMcpClientName(clientName ?? null)
+        setMcpClientName(transition.clientName ?? null)
         setPairedAgent(null)
-        editAuthor = mcpClientOf(clientName)?.label
+        editAuthor = mcpClientOf(transition.clientName)?.label
         localAgent.clear()
         opensAgentChatOnPairRef.current = false
       }
@@ -638,33 +519,16 @@ export const MCPBridgeProvider: React.FC<{ children: React.ReactNode }> = ({
         })
       }
       const startedAt = Date.now()
-      const requestConnection = connection
-      if (handshakeState === "awaiting_reconsent") {
+      const requestConnection = handshake.connection
+      const handshakeRejection = handshakeToolCallRejection(
+        handshake.handshakeState,
+      )
+      if (handshakeRejection) {
         void client.sendToolResult({
           v: EXPECTED_MCP_VERSION,
           type: "tool_result",
           requestId: call.requestId,
-          content: [{ type: "text", text: RECONSENT_REQUIRED_CALL_RESULT }],
-          isError: true,
-        })
-        if (toolEvent) {
-          void trackEvent(toolEvent, {
-            ...notebookTelemetry,
-            outcome: "denied",
-            durationMs: Date.now() - startedAt,
-          })
-        }
-        return
-      }
-      if (
-        handshakeState !== "accepted_mcp" &&
-        handshakeState !== "accepted_chat"
-      ) {
-        void client.sendToolResult({
-          v: EXPECTED_MCP_VERSION,
-          type: "tool_result",
-          requestId: call.requestId,
-          content: [{ type: "text", text: HANDSHAKE_NOT_READY_CALL_RESULT }],
+          content: [{ type: "text", text: handshakeRejection }],
           isError: true,
         })
         if (toolEvent) {
@@ -679,7 +543,7 @@ export const MCPBridgeProvider: React.FC<{ children: React.ReactNode }> = ({
       const { conversationId } = call
       const channel = getLocalAgentChannel()
       const inChatMode =
-        handshakeState === "accepted_chat" ||
+        handshake.handshakeState === "accepted_chat" ||
         Boolean(channel?.isAttachedTo(client))
       const turn =
         conversationId === undefined
@@ -800,7 +664,8 @@ export const MCPBridgeProvider: React.FC<{ children: React.ReactNode }> = ({
             limitToTurn,
           ),
           userActions,
-          isOriginalConnection: () => connection === requestConnection,
+          isOriginalConnection: () =>
+            handshake.connection === requestConnection,
         },
       )
       void (async () => {
@@ -897,7 +762,7 @@ export const MCPBridgeProvider: React.FC<{ children: React.ReactNode }> = ({
     client.connect()
 
     return () => {
-      heldReconsent = null
+      handshake = { ...handshake, heldReconsent: null }
       offStatus()
       offLatency()
       offError()
@@ -1134,15 +999,13 @@ export const MCPBridgeProvider: React.FC<{ children: React.ReactNode }> = ({
   )
 
   const declinePendingConsent = useCallback(() => {
-    // Only dismiss without disconnecting when the session is actively confirmed
-    // and, for chat mode, backed by an attached LocalAgentChannel. Declining
-    // while unconsented, awaiting re-consent, downgraded, or disconnected
-    // always disconnects cleanly and clears persisted state.
-    const isConfirmedActive =
-      consentSucceeded &&
-      !pendingReconsent &&
-      (effectiveStatus === "connected" || effectiveStatus === "reconnecting") &&
-      (!confirmedConsent?.agent || localAgentChannel !== null)
+    const isConfirmedActive = isConfirmedActiveConsent({
+      consentSucceeded,
+      pendingReconsent,
+      effectiveStatus,
+      confirmedAgent: confirmedConsent?.agent,
+      hasLocalAgentChannel: localAgentChannel !== null,
+    })
     if (isConfirmedActive) {
       setPendingConsent(null)
       return

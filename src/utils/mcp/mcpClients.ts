@@ -12,16 +12,28 @@ export type McpClient = {
   chatAgent: ChatAgent | null
 }
 
-const preset = (id: string): ChatAgent =>
-  CHAT_AGENTS.find((agent) => agent.id === id) as ChatAgent
-const CLAUDE_CODE = preset("claude")
-const CODEX = preset("codex")
-const CURSOR = preset("cursor")
-const ANTIGRAVITY = preset("antigravity")
-const GEMINI = preset("gemini")
-const COPILOT = preset("copilot")
-const OPENCODE = preset("opencode")
-const PI = preset("pi")
+const CHAT_AGENT_BY_ID = new Map<ChatAgent["id"], ChatAgent>(
+  CHAT_AGENTS.map((agent) => [agent.id, agent]),
+)
+
+const preset = (id: ChatAgent["id"]): ChatAgent => {
+  const agent = CHAT_AGENT_BY_ID.get(id)
+  if (!agent) {
+    throw new Error(`Missing chat agent preset: ${id}`)
+  }
+  return agent
+}
+
+const PRESETS: Record<ChatAgent["id"], ChatAgent> = {
+  claude: preset("claude"),
+  codex: preset("codex"),
+  cursor: preset("cursor"),
+  antigravity: preset("antigravity"),
+  gemini: preset("gemini"),
+  copilot: preset("copilot"),
+  opencode: preset("opencode"),
+  pi: preset("pi"),
+}
 
 const same = (agent: ChatAgent): McpClient => ({
   label: agent.label,
@@ -31,29 +43,29 @@ const same = (agent: ChatAgent): McpClient => ({
 // Keys are lower case. Measured with each agent's ACP adapter or CLI, except
 // where noted.
 const KNOWN_CLIENTS: Record<string, McpClient> = {
-  "claude-code": same(CLAUDE_CODE),
+  "claude-code": same(PRESETS.claude),
   // Claude Desktop (from public reports). Its user may not have Claude Code,
   // so the AI Assistant way asks which agent to run.
   "claude-ai": { label: "Claude Desktop", chatAgent: null },
-  "codex-mcp-client": same(CODEX),
+  "codex-mcp-client": same(PRESETS.codex),
   // The Cursor CLI sends "Cursor"; the Cursor app "cursor-vscode" (reports).
-  cursor: same(CURSOR),
-  "cursor-vscode": same(CURSOR),
-  "antigravity-client": same(ANTIGRAVITY),
+  cursor: same(PRESETS.cursor),
+  "cursor-vscode": same(PRESETS.cursor),
+  "antigravity-client": same(PRESETS.antigravity),
   // From the Gemini CLI source.
-  "gemini-cli-mcp-client": same(GEMINI),
-  "copilot-cli": same(COPILOT),
+  "gemini-cli-mcp-client": same(PRESETS.gemini),
+  "copilot-cli": same(PRESETS.copilot),
   // VS Code's agent is GitHub Copilot (from public reports).
-  "visual studio code": { label: "VS Code", chatAgent: COPILOT },
-  "visual-studio-code": { label: "VS Code", chatAgent: COPILOT },
-  opencode: same(OPENCODE),
-  pi: same(PI),
+  "visual studio code": { label: "VS Code", chatAgent: PRESETS.copilot },
+  "visual-studio-code": { label: "VS Code", chatAgent: PRESETS.copilot },
+  opencode: same(PRESETS.opencode),
+  pi: same(PRESETS.pi),
 }
 
 // Older Gemini CLIs append the server name; VS Code Insiders adds a suffix.
 const KNOWN_PREFIXES: Array<[string, McpClient]> = [
-  ["gemini-cli-mcp-client-", same(GEMINI)],
-  ["visual studio code - ", { label: "VS Code", chatAgent: COPILOT }],
+  ["gemini-cli-mcp-client-", same(PRESETS.gemini)],
+  ["visual studio code - ", { label: "VS Code", chatAgent: PRESETS.copilot }],
 ]
 
 export const mcpClientOf = (

@@ -6,6 +6,7 @@ import {
 } from "./MCPBridgeClient"
 import { EXPECTED_MCP_VERSION } from "./protocolVersion"
 import { WS_CLOSE_CODES, type HelloMessage, type ToolSchema } from "./types"
+import type { AgentOutboundMessage } from "../localAgent/protocol"
 
 // A version within the same major as expected — drifted enough to read as a
 // mismatch, yet never equal to EXPECTED_MCP_VERSION whatever it's bumped to.
@@ -177,17 +178,82 @@ describe("MCPBridgeClient", () => {
 
   it("ignores unknown message types (forward-compat)", () => {
     const { client, socket } = makeClient()
+    const agentMessages: AgentOutboundMessage[] = []
+    client.on("agentMessage", (m) => agentMessages.push(m))
     client.connect()
     handshake(client, socket())
-    expect(() =>
-      socket().receive({
+    for (const payload of [
+      {
         v: EXPECTED_MCP_VERSION,
         type: "future_unknown_message",
         payload: { whatever: 1 },
-      }),
-    ).not.toThrow()
+      },
+      { v: EXPECTED_MCP_VERSION, type: "toString" },
+      { v: EXPECTED_MCP_VERSION, type: { toString: null } },
+    ]) {
+      expect(() => socket().receive(payload)).not.toThrow()
+    }
+    expect(agentMessages).toEqual([])
     expect(client.status).toBe("connected")
   })
+
+  const outboundFrames: Record<
+    AgentOutboundMessage["type"],
+    AgentOutboundMessage
+  > = {
+    agent_status: {
+      v: EXPECTED_MCP_VERSION,
+      type: "agent_status",
+      state: "ready",
+      config: null,
+      error: null,
+    },
+    agent_update: {
+      v: EXPECTED_MCP_VERSION,
+      type: "agent_update",
+      conversationId: "c1",
+      turnId: "t1",
+      update: { kind: "message_chunk", messageId: "m1", text: "ok" },
+    },
+    agent_turn_end: {
+      v: EXPECTED_MCP_VERSION,
+      type: "agent_turn_end",
+      conversationId: "c1",
+      turnId: "t1",
+      result: { outcome: "completed", stopReason: "end_turn", usage: null },
+    },
+    agent_question: {
+      v: EXPECTED_MCP_VERSION,
+      type: "agent_question",
+      requestId: "q1",
+      conversationId: "c1",
+      message: "Continue?",
+      fields: [],
+    },
+    agent_question_closed: {
+      v: EXPECTED_MCP_VERSION,
+      type: "agent_question_closed",
+      requestId: "q1",
+    },
+  }
+
+  it.each(Object.values(outboundFrames))(
+    "forwards $type outbound frames to agentMessage listeners",
+    (frame) => {
+      // Given a connected client listening for agent outbound messages
+      const { client, socket } = makeClient()
+      const received: AgentOutboundMessage[] = []
+      client.on("agentMessage", (msg) => received.push(msg))
+      client.connect()
+      handshake(client, socket())
+
+      // When the bridge sends the outbound agent frame
+      socket().receive(frame)
+
+      // Then the frame is forwarded unchanged
+      expect(received).toEqual([frame])
+    },
+  )
 
   it("accepts incoming frames regardless of `v` (major-mismatch handled via close 4004, not per-frame filtering)", () => {
     // `v` carries the bridge semver; same-major drift is tolerated. True
