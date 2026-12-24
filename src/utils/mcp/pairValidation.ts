@@ -19,7 +19,7 @@ export const DEFAULT_AGENT_LABEL = "Agent"
 // text the dialog shows.
 const UNSAFE_DISPLAY_RE =
   // eslint-disable-next-line no-control-regex
-  /[\u0000-\u001f\u007f-\u009f\u200e\u200f\u202a-\u202e\u2066-\u2069]/g
+  /[\u0000-\u001f\u007f-\u009f\u061c\u200e\u200f\u202a-\u202e\u2066-\u2069]/g
 
 const toDisplayText = (
   value: string,

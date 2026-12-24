@@ -547,6 +547,19 @@ describe("MCPBridgeClient", () => {
       },
     },
     {
+      name: "replaces Arabic Letter Mark (U+061C) in label and cwd",
+      raw: {
+        id: "claude",
+        label: "Claude\u061cCode",
+        cwd: "/tmp/work\u061cspace",
+      },
+      expected: {
+        id: "claude",
+        label: "Claude\uFFFDCode",
+        cwd: "/tmp/work\uFFFDspace",
+      },
+    },
+    {
       name: "cuts overlong label and cwd to their display limits",
       raw: {
         id: "claude",
