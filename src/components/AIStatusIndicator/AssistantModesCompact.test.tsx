@@ -1,6 +1,6 @@
 // @vitest-environment jsdom
 import React from "react"
-import { screen } from "@testing-library/react"
+import { screen, within } from "@testing-library/react"
 import userEvent from "@testing-library/user-event"
 import { describe, expect, it, vi } from "vitest"
 import { renderComponent } from "../../test/component"
@@ -329,9 +329,92 @@ describe("AssistantModesCompact", () => {
     )
 
     // Then the collapsed summary and unfinished step show failed, not done
+    const collapsedHeader = document.querySelector(
+      '[data-hook="assistant-mode-processing-collapsed"]',
+    ) as HTMLElement
     expect(stepState("assistant-mode-processing-collapsed")).toBe("failed")
+    expect(
+      within(collapsedHeader).getByRole("img", { name: "Failed" }),
+    ).toBeInTheDocument()
     await userEvent.click(screen.getByText("Worked for 2s"))
     expect(stepState("assistant-mode-processing-request")).toBe("done")
     expect(stepState("assistant-mode-using-agent-tools")).toBe("failed")
+    expect(
+      within(
+        document.querySelector(
+          '[data-hook="assistant-mode-processing-request"]',
+        ) as HTMLElement,
+      ).getByRole("img", { name: "Completed" }),
+    ).toBeInTheDocument()
+    expect(
+      within(
+        document.querySelector(
+          '[data-hook="assistant-mode-using-agent-tools"]',
+        ) as HTMLElement,
+      ).getByRole("img", { name: "Failed" }),
+    ).toBeInTheDocument()
+  })
+
+  it("renders execute command text as a sibling of its details toggle and labels status icons", async () => {
+    // Given an execute tool step with output and an interrupted collapsed history
+    const history: OperationHistory = [
+      { type: AIOperationStatus.Processing, timestamp: 1_000 },
+      {
+        type: AIOperationStatus.UsingAgentTools,
+        args: {
+          name: "cat app.log",
+          toolKind: "execute",
+          callId: "c1",
+          output: "line 1\nline 2",
+        },
+        timestamp: 2_000,
+        endedAt: 2_500,
+      },
+    ]
+    const { rerender } = renderComponent(
+      <AssistantModesCompact
+        operationHistory={history}
+        status={AIOperationStatus.UsingAgentTools}
+        isLive
+      />,
+    )
+
+    // Then the scrollable command box is not nested inside the toggle button
+    const command = document.querySelector(
+      '[data-hook="assistant-mode-command"]',
+    ) as HTMLElement
+    const toggle = screen.getByRole("button", {
+      name: "Show what cat app.log did",
+    })
+    expect(toggle.contains(command)).toBe(false)
+
+    // Clicking or selecting text in the command does not toggle details
+    await userEvent.click(command)
+    expect(toggle).toHaveAttribute("aria-expanded", "false")
+    expect(screen.queryByText("line 1")).not.toBeInTheDocument()
+
+    // Clicking the sibling toggle expands the details
+    await userEvent.click(toggle)
+    expect(toggle).toHaveAttribute("aria-expanded", "true")
+    expect(screen.getByText(/line 1/)).toBeVisible()
+
+    // And an interrupted collapsed header exposes its status icon to assistive tech
+    rerender(
+      <AssistantModesCompact
+        operationHistory={history}
+        status={null}
+        isLive={false}
+        collapsed
+        interrupted
+        endTimestamp={3_000}
+      />,
+    )
+    expect(
+      within(
+        document.querySelector(
+          '[data-hook="assistant-mode-processing-collapsed"]',
+        ) as HTMLElement,
+      ).getByRole("img", { name: "Interrupted" }),
+    ).toBeInTheDocument()
   })
 })

@@ -12,6 +12,7 @@ import type {
   AgentQuestionField,
   AgentQuestionMessage,
 } from "../../../utils/localAgent/protocol"
+import { EXPECTED_MCP_VERSION } from "../../../utils/mcp/protocolVersion"
 import { QuestionCard } from "./QuestionCard"
 
 const database: AgentQuestionField = {
@@ -43,7 +44,7 @@ const features: AgentQuestionField = {
 }
 
 const question = (fields: AgentQuestionField[]): AgentQuestionMessage => ({
-  v: "0.6.0",
+  v: EXPECTED_MCP_VERSION,
   type: "agent_question",
   requestId: "q1",
   conversationId: "c1",
@@ -336,6 +337,55 @@ describe("QuestionCard", () => {
       "true",
     )
     expect(onAnswer).not.toHaveBeenCalled()
+  })
+
+  it("wires tablist to tabpanel, renders Review as a list, and does not trap Arrow navigation in text tabs", async () => {
+    // Given a multi-question card with a text question between two choice questions
+    renderCard(question([database, { ...label, title: "Label" }, features]))
+    const databaseTab = screen.getByRole("tab", { name: "Database" })
+    const labelTab = screen.getByRole("tab", { name: "Label" })
+    const featuresTab = screen.getByRole("tab", { name: "Features" })
+    const reviewTab = screen.getByRole("tab", { name: "Review" })
+
+    // Then the active tab controls a role="tabpanel" labelled by that tab
+    const panel = screen.getByRole("tabpanel", { name: "Database" })
+    expect(databaseTab).toHaveAttribute("aria-controls", panel.id)
+
+    // When navigating across the text tab with ArrowRight and ArrowLeft from the tablist
+    act(() => databaseTab.focus())
+    await userEvent.keyboard("{ArrowRight}")
+    expect(labelTab).toHaveAttribute("aria-selected", "true")
+    expect(labelTab).toHaveFocus()
+    expect(screen.getByRole("textbox", { name: "Label?" })).not.toHaveFocus()
+
+    await userEvent.keyboard("{ArrowRight}")
+    expect(featuresTab).toHaveAttribute("aria-selected", "true")
+    expect(featuresTab).toHaveFocus()
+
+    await userEvent.keyboard("{ArrowRight}")
+    expect(reviewTab).toHaveAttribute("aria-selected", "true")
+    expect(reviewTab).toHaveFocus()
+
+    // Then Review renders inside a <ul> list instead of an invalid <dl>
+    const reviewList = screen.getByRole("list")
+    expect(reviewList.tagName).toBe("UL")
+    expect(panel.querySelector("dl")).toBeNull()
+
+    // And ArrowLeft back across the text tab stays on tabs without trapping focus
+    await userEvent.keyboard("{ArrowLeft}{ArrowLeft}")
+    expect(labelTab).toHaveAttribute("aria-selected", "true")
+    expect(labelTab).toHaveFocus()
+    await userEvent.keyboard("{ArrowLeft}")
+    expect(databaseTab).toHaveAttribute("aria-selected", "true")
+    expect(databaseTab).toHaveFocus()
+
+    // ArrowRight from an option inside the panel also passes across the text tab without trapping focus
+    act(() => screen.getByRole("radio", { name: /QuestDB/ }).focus())
+    await userEvent.keyboard("{ArrowRight}")
+    expect(labelTab).toHaveAttribute("aria-selected", "true")
+    expect(screen.getByRole("textbox", { name: "Label?" })).not.toHaveFocus()
+    await userEvent.keyboard("{ArrowRight}")
+    expect(featuresTab).toHaveAttribute("aria-selected", "true")
   })
 
   it.each(["text", "custom"])(

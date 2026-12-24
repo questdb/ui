@@ -16,6 +16,7 @@ import type {
   LocalAgentSnapshot,
 } from "../../../utils/localAgent/localAgentChannel"
 import type { AgentQuestionMessage } from "../../../utils/localAgent/protocol"
+import { EXPECTED_MCP_VERSION } from "../../../utils/mcp/protocolVersion"
 import type { EffortControl } from "./ComposerControls/modelOptions"
 import {
   ChatInput,
@@ -192,9 +193,19 @@ it("cannot send now, or add to, a queued image an API model does not read", asyn
   expect(steerOperation).toHaveBeenCalledOnce()
 })
 
+let originalScrollIntoView: PropertyDescriptor | undefined
+
 beforeEach(() => {
   // jsdom has no list scrolling; only exercise composer behavior.
-  Element.prototype.scrollIntoView = vi.fn()
+  originalScrollIntoView = Object.getOwnPropertyDescriptor(
+    Element.prototype,
+    "scrollIntoView",
+  )
+  Object.defineProperty(Element.prototype, "scrollIntoView", {
+    configurable: true,
+    writable: true,
+    value: vi.fn(),
+  })
   composerEffort = null
 })
 
@@ -423,7 +434,7 @@ const renderQuestions = (...ids: string[]) => {
     abortOperation: () => stopTurn(),
   })
   const questionFor = (requestId: string): AgentQuestionMessage => ({
-    v: "0.6.0",
+    v: EXPECTED_MCP_VERSION,
     type: "agent_question",
     requestId,
     conversationId: "c1",
@@ -635,6 +646,15 @@ it("keeps attached images in a draft rather than sending without them", async ()
 })
 
 afterEach(() => {
+  if (originalScrollIntoView) {
+    Object.defineProperty(
+      Element.prototype,
+      "scrollIntoView",
+      originalScrollIntoView,
+    )
+  } else {
+    Reflect.deleteProperty(Element.prototype, "scrollIntoView")
+  }
   vi.restoreAllMocks()
 })
 
@@ -835,6 +855,9 @@ it.each(["model", "effort"] as const)(
     // When the user activates the command from the slash menu
     await userEvent.type(input, `/${command.slice(0, 2)}`)
     expect(screen.getByRole("listbox")).toBeVisible()
+    expect(
+      screen.getByRole("textbox", { name: "Chat with AI assistant" }),
+    ).not.toHaveAttribute("aria-expanded")
     await userEvent.keyboard("{Enter}")
 
     // Then the menu closes so the error note is visible and the command stays as a draft

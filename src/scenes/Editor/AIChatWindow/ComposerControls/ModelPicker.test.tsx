@@ -2,7 +2,7 @@
 import React from "react"
 import { fireEvent, screen, waitFor } from "@testing-library/react"
 import userEvent from "@testing-library/user-event"
-import { beforeAll, describe, expect, it, vi } from "vitest"
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest"
 import { renderComponent } from "../../../../test/component"
 import { ModelPicker } from "./ModelPicker"
 import type { ModelGroup } from "./modelOptions"
@@ -66,9 +66,31 @@ const optionNames = () =>
   screen.queryAllByRole("option").map((option) => option.textContent)
 
 describe("ModelPicker", () => {
-  beforeAll(() => {
+  let originalScrollIntoView: PropertyDescriptor | undefined
+
+  beforeEach(() => {
     // jsdom has no layout; the picker scrolls the highlighted row into view.
-    Element.prototype.scrollIntoView = vi.fn()
+    originalScrollIntoView = Object.getOwnPropertyDescriptor(
+      Element.prototype,
+      "scrollIntoView",
+    )
+    Object.defineProperty(Element.prototype, "scrollIntoView", {
+      configurable: true,
+      writable: true,
+      value: vi.fn(),
+    })
+  })
+
+  afterEach(() => {
+    if (originalScrollIntoView) {
+      Object.defineProperty(
+        Element.prototype,
+        "scrollIntoView",
+        originalScrollIntoView,
+      )
+    } else {
+      Reflect.deleteProperty(Element.prototype, "scrollIntoView")
+    }
   })
 
   it("opens with only the selected model's provider expanded", async () => {
@@ -272,5 +294,58 @@ describe("ModelPicker", () => {
       kind: "api",
       model: "openai:GPT 5",
     })
+  })
+
+  it("keeps AgentNotice outside the listbox and only targets option elements with aria-activedescendant", async () => {
+    // Given a picker with an unavailable agent and API groups
+    const onRestartAgent = vi.fn()
+    renderComponent(
+      <ModelPicker
+        groups={groups}
+        selectedKey="anthropic:Claude Sonnet"
+        triggerLabel="Claude Sonnet"
+        triggerProvider="anthropic"
+        agent={{
+          info: { id: "claude", label: "Claude Code", cwd: "/work" },
+          state: "error",
+          error: "Sign in to Claude Code",
+          config: null,
+          questions: [],
+          commands: [],
+          acceptsImages: false,
+        }}
+        agentInvite={null}
+        disabled={false}
+        onSelect={vi.fn()}
+        onRestartAgent={onRestartAgent}
+      />,
+    )
+
+    // When opened
+    await userEvent.click(screen.getByRole("button", { name: /Model:/ }))
+    const listbox = screen.getByRole("listbox", { name: "Models" })
+    const search = screen.getByRole("combobox", { name: "Search models" })
+    const restart = screen.getByRole("button", { name: "Start again" })
+
+    // Then the agent notice sits outside the listbox and restarts on click
+    expect(listbox.contains(restart)).toBe(false)
+    expect(screen.getByRole("alert")).toHaveTextContent(
+      "Sign in to Claude Code",
+    )
+    await userEvent.click(restart)
+    expect(onRestartAgent).toHaveBeenCalledOnce()
+
+    // And aria-activedescendant points to an option, never a group header button
+    const activeOptionId = search.getAttribute("aria-activedescendant")
+    expect(activeOptionId).toBeTruthy()
+    expect(document.getElementById(activeOptionId!)).toHaveAttribute(
+      "role",
+      "option",
+    )
+
+    await userEvent.click(search)
+    await userEvent.keyboard("{ArrowUp}{ArrowUp}")
+    expect(group("Anthropic")).toHaveAttribute("data-highlighted")
+    expect(search).not.toHaveAttribute("aria-activedescendant")
   })
 })

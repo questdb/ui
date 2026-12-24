@@ -30,6 +30,7 @@ import {
 } from "./AssistantModes"
 import { slideAnimation } from "../Animation"
 import { Box } from "../Box"
+import { ButtonBase } from "../Button"
 import { CopyButton } from "../CopyButton"
 
 const Container = styled.div`
@@ -205,6 +206,29 @@ const ToolStepToggle = styled.div`
   min-width: 0;
   cursor: pointer;
   border-radius: 0.4rem;
+
+  &:focus-visible {
+    outline: 1px solid ${({ theme }) => statusInfoFocus(theme.color.statusInfo)};
+    outline-offset: 2px;
+  }
+
+  &:hover svg {
+    color: ${color("contentPrimary")};
+  }
+`
+
+const CommandStepToggle = styled(ButtonBase)`
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 2rem;
+  height: 2rem;
+  padding: 0;
+  border: 0;
+  border-radius: 0.4rem;
+  background: transparent;
+  cursor: pointer;
+  flex-shrink: 0;
 
   &:focus-visible {
     outline: 1px solid ${({ theme }) => statusInfoFocus(theme.color.statusInfo)};
@@ -459,24 +483,40 @@ const AgentToolStep = ({
       <ChevronRight size={14} />
     </ToolStepChevron>
   )
-  const row =
-    args?.toolKind === "execute" ? (
-      <CommandItem>
-        {icon}
-        <CommandText tabIndex={0} data-hook="assistant-mode-command">
-          {args.name}
-        </CommandText>
-        {chevron}
-      </CommandItem>
-    ) : (
-      <ReasoningItem>
-        {icon}
-        <ReasoningText>
-          <ReasoningTextPart>{args?.name}</ReasoningTextPart>
-        </ReasoningText>
-        {chevron}
-      </ReasoningItem>
+  const toggleLabel = `${open ? "Hide" : "Show"} what ${args?.name ?? "the tool"} did`
+  if (args?.toolKind === "execute") {
+    return (
+      <ToolStep>
+        <CommandItem>
+          {icon}
+          <CommandText tabIndex={0} data-hook="assistant-mode-command">
+            {args.name}
+          </CommandText>
+          {toggle && (
+            <CommandStepToggle
+              type="button"
+              aria-expanded={open}
+              aria-label={toggleLabel}
+              data-hook="agent-tool-toggle"
+              onClick={toggle}
+            >
+              {chevron}
+            </CommandStepToggle>
+          )}
+        </CommandItem>
+        {open && <AgentToolDetails output={args.output} diffs={args.diffs} />}
+      </ToolStep>
     )
+  }
+  const row = (
+    <ReasoningItem>
+      {icon}
+      <ReasoningText>
+        <ReasoningTextPart>{args?.name}</ReasoningTextPart>
+      </ReasoningText>
+      {chevron}
+    </ReasoningItem>
+  )
   if (!toggle) return row
   return (
     <ToolStep>
@@ -484,7 +524,7 @@ const AgentToolStep = ({
         role="button"
         tabIndex={0}
         aria-expanded={open}
-        aria-label={`${open ? "Hide" : "Show"} what ${args?.name ?? "the tool"} did`}
+        aria-label={toggleLabel}
         data-hook="agent-tool-toggle"
         onClick={toggle}
         onKeyDown={(event: React.KeyboardEvent) => {
@@ -839,11 +879,26 @@ export const AssistantModesCompact: React.FC<AssistantModesCompactProps> = ({
             {section.active || planState === "running" ? (
               <CircleNotchSpinner size={14} />
             ) : sectionFailed ? (
-              <FailedIcon />
+              <FailedIcon
+                role="img"
+                aria-label={section.abort ? "Cancelled" : "Failed"}
+              />
             ) : unfinished ? (
-              <CircleDashedIcon size={16} color={theme.color.contentMuted} />
+              <CircleDashedIcon
+                size={16}
+                color={theme.color.contentMuted}
+                role="img"
+                aria-label={
+                  section.interrupted ||
+                  (interrupted &&
+                    isLastSection &&
+                    section.endedAt === undefined)
+                    ? "Interrupted"
+                    : "Not finished"
+                }
+              />
             ) : (
-              <CheckIcon />
+              <CheckIcon role="img" aria-label="Completed" />
             )}
           </ReasoningIcon>
           {/* Title, time and count share a baseline: they are set in
@@ -951,11 +1006,16 @@ export const AssistantModesCompact: React.FC<AssistantModesCompactProps> = ({
               data-state={turnFailed ? "failed" : interrupted ? "open" : "done"}
             >
               {turnFailed ? (
-                <FailedIcon />
+                <FailedIcon role="img" aria-label="Failed" />
               ) : interrupted ? (
-                <CircleDashedIcon size={16} color={theme.color.contentMuted} />
+                <CircleDashedIcon
+                  size={16}
+                  color={theme.color.contentMuted}
+                  role="img"
+                  aria-label="Interrupted"
+                />
               ) : (
-                <CheckIcon />
+                <CheckIcon role="img" aria-label="Completed" />
               )}
             </ReasoningIcon>
             <ModeTitle $isActive={false}>

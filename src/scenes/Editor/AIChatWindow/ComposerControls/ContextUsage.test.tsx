@@ -17,11 +17,14 @@ describe("ContextUsage", () => {
     expect(ring()).toHaveAttribute("data-level", "normal")
   })
 
-  it("turns to the warning color once the context is 80% full", () => {
+  it("turns to the warning color and announces compaction once the context is 80% full", () => {
     // When
     renderComponent(<ContextUsage usage={{ used: 160_000, size: 200_000 }} />)
 
     // Then
     expect(ring()).toHaveAttribute("data-level", "high")
+    expect(ring()).toHaveAccessibleName(
+      "Context: 160K of 200K tokens (80%). The agent will soon compact the conversation.",
+    )
   })
 })

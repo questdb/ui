@@ -181,10 +181,11 @@ const Check = styled.span`
 `
 
 const Notice = styled.div`
+  flex-shrink: 0;
   display: flex;
   align-items: flex-start;
   gap: 0.8rem;
-  padding: 0.6rem 0.8rem 0.8rem 3rem;
+  padding: 0.6rem 0.8rem;
   font-size: 1.2rem;
   line-height: 1.5;
   color: ${({ theme }) => theme.color.contentSecondary};
@@ -318,23 +319,10 @@ export const ModelPicker = ({
     () => filterModelGroups(groups, query),
     [groups, query],
   )
-  const agentGroupKey = agent ? `agent:${agent.info.id}` : null
   const logoAgent = chatAgentOf(agent?.info)
   const showAgentNotice =
     agent !== null && agent.state !== "ready" && query.trim() === ""
-  const shownGroups = groups
-    .filter(
-      (group) =>
-        visibleGroups.some((visible) => visible.key === group.key) ||
-        (showAgentNotice && group.key === agentGroupKey),
-    )
-    .map(
-      (group) =>
-        visibleGroups.find((visible) => visible.key === group.key) ?? {
-          ...group,
-          options: [],
-        },
-    )
+  const shownGroups = visibleGroups
   const navItems: NavItem[] = shownGroups.flatMap((group) => [
     { kind: "group" as const, key: headerKey(group), group },
     ...(expanded.has(group.key)
@@ -345,6 +333,7 @@ export const ModelPicker = ({
         }))
       : []),
   ])
+  const highlightedItem = navItems.find((item) => item.key === highlighted)
 
   useEffect(() => {
     if (!open || !selectedKey) return
@@ -476,7 +465,9 @@ export const ModelPicker = ({
               aria-expanded
               aria-controls={listId}
               aria-activedescendant={
-                highlighted ? `${listId}-${highlighted}` : undefined
+                highlightedItem?.kind === "option"
+                  ? `${listId}-${highlightedItem.key}`
+                  : undefined
               }
               aria-label="Search models"
               placeholder="Search models"
@@ -488,11 +479,6 @@ export const ModelPicker = ({
             />
           </SearchField>
           <List ref={listRef} id={listId} role="listbox" aria-label="Models">
-            {shownGroups.length === 0 && (
-              <Notice role="status">
-                {query.trim() ? "No matching models" : "No models available"}
-              </Notice>
-            )}
             {shownGroups.map((group) => {
               const isExpanded = expanded.has(group.key)
               const panelId = `${listId}-panel-${group.key}`
@@ -524,14 +510,6 @@ export const ModelPicker = ({
                   </GroupHeader>
                   {isExpanded && (
                     <div id={panelId}>
-                      {group.key === agentGroupKey &&
-                        agent &&
-                        showAgentNotice && (
-                          <AgentNotice
-                            agent={agent}
-                            onRestart={onRestartAgent}
-                          />
-                        )}
                       {group.options.map((option) => (
                         <Row
                           key={option.key}
@@ -572,6 +550,14 @@ export const ModelPicker = ({
               )
             })}
           </List>
+          {shownGroups.length === 0 && !showAgentNotice && (
+            <Notice role="status">
+              {query.trim() ? "No matching models" : "No models available"}
+            </Notice>
+          )}
+          {showAgentNotice && agent && (
+            <AgentNotice agent={agent} onRestart={onRestartAgent} />
+          )}
           {agentInvite && (
             <Invite data-hook="chat-model-picker-agent-invite">
               <InviteText>Use your agent here</InviteText>

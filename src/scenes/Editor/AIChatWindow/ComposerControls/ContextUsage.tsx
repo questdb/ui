@@ -42,19 +42,15 @@ export const ContextUsage = ({
   const nearlyFull = share >= CONTEXT_WARNING_SHARE
   const percent = Math.round(share * 100)
   const summary = `Context: ${formatTokenCount(usage.used)} of ${formatTokenCount(usage.size)} tokens (${percent}%)`
+  const description = nearlyFull
+    ? `${summary}. The agent will soon compact the conversation.`
+    : summary
   return (
-    <Tooltip
-      placement="top"
-      content={
-        nearlyFull
-          ? `${summary}. The agent will soon compact the conversation.`
-          : summary
-      }
-    >
+    <Tooltip placement="top" content={description}>
       <Root
         tabIndex={0}
         role="img"
-        aria-label={summary}
+        aria-label={description}
         data-hook="chat-context-usage"
         data-level={nearlyFull ? "high" : "normal"}
       >

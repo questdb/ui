@@ -1332,7 +1332,6 @@ const ConversationInput = forwardRef<ChatInputHandle, ChatInputProps>(
                   }
                   aria-keyshortcuts="Enter"
                   aria-autocomplete="list"
-                  aria-expanded={menuOpen}
                   aria-controls={menuOpen ? commandListId : undefined}
                   aria-activedescendant={
                     menuOpen

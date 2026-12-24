@@ -1,5 +1,6 @@
 import React, {
   useEffect,
+  useId,
   useLayoutEffect,
   useMemo,
   useRef,
@@ -221,11 +222,19 @@ const Mark = styled.span`
   color: ${({ theme }) => theme.color.contentAccent};
 `
 
-const Review = styled.dl`
+const Panel = styled.div`
+  display: flex;
+  flex-direction: column;
+  gap: 1.2rem;
+`
+
+const Review = styled.ul`
   display: flex;
   flex-direction: column;
   gap: 0.4rem;
   margin: 0;
+  padding: 0;
+  list-style: none;
 `
 
 const ReviewItem = styled(ButtonBase)`
@@ -354,12 +363,18 @@ const QuestionForm = ({
   const [sendFailed, setSendFailed] = useState(false)
   const [ignoresDigitsOnHeading] = useState(interruptsTyping)
   const [digitHint, setDigitHint] = useState<"tab" | "pick" | null>(null)
+  const tabBaseId = useId()
+  const tabId = (index: number) => `${tabBaseId}-tab-${index}`
+  const panelId = `${tabBaseId}-panel`
   const headingRef = useRef<HTMLHeadingElement>(null)
   const questionTextRef = useRef<HTMLParagraphElement>(null)
   const textAnswerRef = useRef<HTMLTextAreaElement>(null)
-  const reviewTabRef = useRef<HTMLButtonElement>(null)
+  const tabRefs = useRef<Array<HTMLButtonElement | null>>([])
+  const reviewTabRef = useRef<HTMLButtonElement | null>(null)
   const bodyRef = useRef<HTMLDivElement>(null)
-  const focusAfterAdvance = useRef(false)
+  const focusAfterAdvance = useRef<"none" | "tab" | "navigate" | "answer">(
+    "none",
+  )
   const field = fields[tab] as AgentQuestionField | undefined
   const draft =
     field?.kind === "choice" && field.otherFieldId
@@ -384,13 +399,22 @@ const QuestionForm = ({
 
   useLayoutEffect(() => {
     if (bodyRef.current) bodyRef.current.scrollTop = 0
-    if (!focusAfterAdvance.current) return
-    focusAfterAdvance.current = false
-    focusWithinChat(
-      tab === reviewTab
-        ? reviewTabRef.current
-        : (textAnswerRef.current ?? questionTextRef.current),
-    )
+    const mode = focusAfterAdvance.current
+    if (mode === "none") return
+    focusAfterAdvance.current = "none"
+    const target =
+      mode === "tab"
+        ? tabRefs.current[tab]
+        : tab === reviewTab
+          ? reviewTabRef.current
+          : mode === "answer"
+            ? (textAnswerRef.current ?? questionTextRef.current)
+            : questionTextRef.current
+    if (cardRef.current?.contains(document.activeElement)) {
+      target?.focus()
+    } else {
+      focusWithinChat(target)
+    }
   }, [tab, reviewTab])
 
   const finish = (result: Answers | null): boolean => {
@@ -408,7 +432,10 @@ const QuestionForm = ({
   }
   useDrawerEscape(cardRef, skip)
 
-  const goTo = (next: number, focus = false) => {
+  const goTo = (
+    next: number,
+    focus: "none" | "tab" | "navigate" | "answer" = "none",
+  ) => {
     const destination = Math.max(0, Math.min(multi ? reviewTab : 0, next))
     if (destination === tab) return
     focusAfterAdvance.current = focus
@@ -421,7 +448,7 @@ const QuestionForm = ({
   const moveOn = (next: Answers): boolean => {
     if (single) return canSend(next) && finish(next)
     if (!multi) return false
-    goTo(tab + 1, true)
+    goTo(tab + 1, "answer")
     return true
   }
 
@@ -531,14 +558,17 @@ const QuestionForm = ({
     const shortcut = digitShortcutAt(event.target)
     if (answered || isImeKeyEvent(event) || !shortcut) return
     if (event.metaKey || event.ctrlKey || event.altKey) return
+    const fromTab =
+      event.target instanceof HTMLElement &&
+      event.target.getAttribute("role") === "tab"
     if (event.key === "ArrowLeft" && multi) {
       event.preventDefault()
-      goTo(tab - 1, true)
+      goTo(tab - 1, fromTab ? "tab" : "navigate")
       return
     }
     if (event.key === "ArrowRight" && multi) {
       event.preventDefault()
-      goTo(tab + 1, true)
+      goTo(tab + 1, fromTab ? "tab" : "navigate")
       return
     }
     if (shortcut === "tab") return
@@ -697,9 +727,15 @@ const QuestionForm = ({
             {fields.map((candidate, index) => (
               <Tab
                 key={candidate.id}
+                id={tabId(index)}
                 type="button"
                 role="tab"
+                tabIndex={tab === index ? 0 : -1}
                 aria-selected={tab === index}
+                aria-controls={panelId}
+                ref={(element) => {
+                  tabRefs.current[index] = element
+                }}
                 onClick={() => goTo(index)}
                 data-hook="chat-question-tab"
               >
@@ -710,10 +746,16 @@ const QuestionForm = ({
               </Tab>
             ))}
             <Tab
+              id={tabId(reviewTab)}
               type="button"
               role="tab"
+              tabIndex={onReview ? 0 : -1}
               aria-selected={onReview}
-              ref={reviewTabRef}
+              aria-controls={panelId}
+              ref={(element) => {
+                tabRefs.current[reviewTab] = element
+                reviewTabRef.current = element
+              }}
               onClick={() => goTo(reviewTab)}
               data-hook="chat-question-review-tab"
             >
@@ -722,73 +764,80 @@ const QuestionForm = ({
           </Tabs>
         )}
 
-        {onReview ? (
-          <Review>
-            {fields.map((candidate, index) => {
-              const summary = answerSummary(candidate, answers)
-              const error = questionAnswerError(candidate, answers)
-              return (
-                <ReviewItem
-                  key={candidate.id}
-                  type="button"
-                  onClick={() => goTo(index, true)}
-                  data-hook="chat-question-review-item"
+        <Panel
+          id={multi ? panelId : undefined}
+          role={multi ? "tabpanel" : undefined}
+          aria-labelledby={multi ? tabId(tab) : undefined}
+        >
+          {onReview ? (
+            <Review>
+              {fields.map((candidate, index) => {
+                const summary = answerSummary(candidate, answers)
+                const error = questionAnswerError(candidate, answers)
+                return (
+                  <li key={candidate.id}>
+                    <ReviewItem
+                      type="button"
+                      onClick={() => goTo(index, "answer")}
+                      data-hook="chat-question-review-item"
+                    >
+                      <ReviewQuestion>{views[index].text}</ReviewQuestion>
+                      <ReviewAnswer $missing={!summary || !!error}>
+                        {error ?? summary ?? "Not answered"}
+                      </ReviewAnswer>
+                    </ReviewItem>
+                  </li>
+                )
+              })}
+            </Review>
+          ) : (
+            field && (
+              <>
+                <QuestionText
+                  ref={questionTextRef}
+                  tabIndex={-1}
+                  data-hook="chat-question-text"
                 >
-                  <ReviewQuestion>{views[index].text}</ReviewQuestion>
-                  <ReviewAnswer $missing={!summary || !!error}>
-                    {error ?? summary ?? "Not answered"}
-                  </ReviewAnswer>
-                </ReviewItem>
-              )
-            })}
-          </Review>
-        ) : (
-          field && (
-            <>
-              <QuestionText
-                ref={questionTextRef}
-                tabIndex={-1}
-                data-hook="chat-question-text"
-              >
-                {views[tab].text}
-                {field.kind === "choice" && field.multiple && (
-                  <Hint>
-                    {field.options.length > MAX_ANSWER_CHOICES
-                      ? ` Select up to ${MAX_ANSWER_CHOICES}`
-                      : " Select all that apply"}
-                  </Hint>
+                  {views[tab].text}
+                  {field.kind === "choice" && field.multiple && (
+                    <Hint>
+                      {field.options.length > MAX_ANSWER_CHOICES
+                        ? ` Select up to ${MAX_ANSWER_CHOICES}`
+                        : " Select all that apply"}
+                    </Hint>
+                  )}
+                </QuestionText>
+                {field.kind === "choice" ? (
+                  renderChoice(field)
+                ) : (
+                  <TextArea
+                    rows={2}
+                    resize="vertical"
+                    ref={textAnswerRef}
+                    value={textDraft}
+                    onChange={(event) => {
+                      const value = event.target.value
+                      setTextDrafts((current) => {
+                        const next = new Map(current)
+                        if (value === "") next.delete(field.id)
+                        else next.set(field.id, value)
+                        return next
+                      })
+                      setAnswer(field.id, value.trim() ? value : null)
+                    }}
+                    onKeyDown={handleAnswerKeyDown}
+                    data-drawer-owns-escape=""
+                    placeholder="Type your answer"
+                    aria-invalid={!!inputError}
+                    aria-label={views[tab].text}
+                    disabled={answered}
+                    data-hook="chat-question-text-answer"
+                  />
                 )}
-              </QuestionText>
-              {field.kind === "choice" ? (
-                renderChoice(field)
-              ) : (
-                <TextArea
-                  rows={2}
-                  resize="vertical"
-                  ref={textAnswerRef}
-                  value={textDraft}
-                  onChange={(event) => {
-                    const value = event.target.value
-                    setTextDrafts((current) => {
-                      const next = new Map(current)
-                      if (value === "") next.delete(field.id)
-                      else next.set(field.id, value)
-                      return next
-                    })
-                    setAnswer(field.id, value.trim() ? value : null)
-                  }}
-                  onKeyDown={handleAnswerKeyDown}
-                  data-drawer-owns-escape=""
-                  placeholder="Type your answer"
-                  aria-invalid={!!inputError}
-                  aria-label={views[tab].text}
-                  disabled={answered}
-                  data-hook="chat-question-text-answer"
-                />
-              )}
-            </>
-          )
-        )}
+              </>
+            )
+          )}
+        </Panel>
 
         {inputError && <SendError role="alert">{inputError}</SendError>}
         {sendFailed && <AnswerSendError />}

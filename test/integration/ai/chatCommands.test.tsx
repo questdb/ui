@@ -33,10 +33,15 @@ describe("slash commands", () => {
     await typeInChat("/")
 
     // Then
-    expect(getByHook("chat-input-textarea")).toHaveAttribute(
-      "aria-expanded",
-      "true",
+    const textarea = getByHook("chat-input-textarea")
+    const listbox = screen.getByRole("listbox")
+    expect(listbox).toBeVisible()
+    expect(textarea).toHaveAttribute("aria-controls", listbox.id)
+    expect(textarea).toHaveAttribute(
+      "aria-activedescendant",
+      getAllByHook("chat-command-option")[0].id,
     )
+    expect(textarea).not.toHaveAttribute("aria-expanded")
     expect(
       getAllByHook("chat-command-option").map((option) => option.textContent),
     ).toEqual([
@@ -55,6 +60,8 @@ describe("slash commands", () => {
 
     // Then
     expect(queryByHook("chat-command-menu")).not.toBeInTheDocument()
+    expect(textarea).not.toHaveAttribute("aria-controls")
+    expect(textarea).not.toHaveAttribute("aria-activedescendant")
   })
 
   it("opens the model picker for /model, and picks the model it names", async () => {

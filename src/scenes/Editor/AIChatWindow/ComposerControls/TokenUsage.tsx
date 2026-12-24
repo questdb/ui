@@ -36,6 +36,7 @@ export const TokenUsage = ({ usage }: { usage: TokenUsageCounts }) => {
     >
       <Root
         tabIndex={0}
+        role="img"
         aria-label={`${input} input and ${output} output tokens for completed answers`}
         data-hook="chat-token-usage"
       >
