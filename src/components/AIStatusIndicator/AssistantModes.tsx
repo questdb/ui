@@ -118,6 +118,18 @@ const hasEnded = (op: StatusEntry) =>
 export const isOpenTool = (op: StatusEntry) =>
   op.args?.callId !== undefined && !hasEnded(op)
 
+// Only a tool call reports its own end: any other step ends when the next one
+// starts. Splitting a history into blocks hides the next step, so apply this
+// first.
+export const endPrecedingSteps = (
+  history: OperationHistory,
+): OperationHistory =>
+  history.map((op, index) =>
+    index === history.length - 1 || op.endedAt !== undefined || isOpenTool(op)
+      ? op
+      : { ...op, endedAt: history[index + 1].timestamp },
+  )
+
 export const hasFailedStep = (section: OperationSection) =>
   section.operations.some((op) => op.args?.failed !== undefined)
 
@@ -144,8 +156,6 @@ const getSectionState = (
   type: AIOperationStatus,
   operations: OperationHistory,
   turn: {
-    // The section's last step is the turn's latest.
-    isLatest: boolean
     status?: AIOperationStatus | null
     isLive?: boolean
     interrupted?: boolean
@@ -154,11 +164,12 @@ const getSectionState = (
 ): SectionState => {
   if (type === AIOperationStatus.Aborted) return "cancelled"
   const latest = operations[operations.length - 1]
-  const hasOpenTool = operations.some(isOpenTool)
-  // A step that is not a tool call ends when the next one starts.
-  const isLatestOpen = turn.isLatest && !hasEnded(latest)
+  const openSteps = operations.filter((op) => !hasEnded(op))
   const isRunning = turn.isLive && !turn.interrupted
-  if (isRunning && (hasOpenTool || (isLatestOpen && type === turn.status)))
+  if (
+    isRunning &&
+    openSteps.some((op) => isOpenTool(op) || type === turn.status)
+  )
     return "active"
 
   // A step that starts after another one ended supersedes it, as a retry
@@ -168,7 +179,7 @@ const getSectionState = (
       (op) => op === latest || (op.endedAt ?? op.timestamp) > latest.timestamp,
     )
     .map((op) => op.args)
-  const isUnfinished = hasOpenTool || isLatestOpen
+  const isUnfinished = openSteps.length > 0
   if (
     (turn.failed && isUnfinished) ||
     outcomes.some((args) => args?.failed !== undefined)
@@ -193,7 +204,7 @@ export const buildOperationSections = (
   turnFailed = false,
 ): OperationSection[] => {
   const groups: OperationHistory[] = []
-  for (const op of operationHistory) {
+  for (const op of endPrecedingSteps(operationHistory)) {
     // A saved step can lack its type: an earlier build saved a failed call
     // to a tool named after an Object member, like "constructor", with the
     // inherited function as its type, which saving dropped.
@@ -209,7 +220,6 @@ export const buildOperationSections = (
       id: `section-${index}-${type}`,
       type,
       state: getSectionState(type, operations, {
-        isLatest: index === groups.length - 1,
         status: currentStatus,
         isLive,
         interrupted,

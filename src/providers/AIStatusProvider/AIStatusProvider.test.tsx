@@ -13,7 +13,17 @@ import { createNotebookFreshness } from "../../utils/notebooks/notebookFreshness
 import { questClient } from "../../utils/questdb/queryClient"
 import { DEFAULT_GRANTED } from "../../utils/tools/permissions"
 import { MCP_META_TOOL_NAMES } from "../../utils/tools/tools"
-import { LocalAgentChannel } from "../../utils/localAgent/localAgentChannel"
+import {
+  LocalAgentChannel,
+  registerLocalAgentChannel,
+  unregisterLocalAgentChannel,
+} from "../../utils/localAgent/localAgentChannel"
+import type {
+  AgentInboundMessage,
+  AgentOutboundMessage,
+  AgentUpdate,
+} from "../../utils/localAgent/protocol"
+import { runLocalAgentTurn } from "../../utils/localAgent/runLocalAgentTurn"
 import { LocalAgentContext } from "../../utils/localAgent/LocalAgentContext"
 import type { MCPBridgeClient } from "../../utils/mcp/MCPBridgeClient"
 import {
@@ -399,6 +409,99 @@ describe("AIStatusProvider", () => {
         status().currentOperation,
       )
       expect(getSectionDuration(inspection, reply)).toBe("6ms")
+    },
+  )
+
+  it.each([
+    { label: "tool lookup", id: "lookup", title: "tool_search 'x'" },
+    { label: "review", id: "guardian_assessment:1", title: "Review" },
+    {
+      label: "query the user declined in the agent",
+      id: "query",
+      title: "mcp.questdb_console.run_query",
+      error: "User declined",
+    },
+  ])(
+    "stops showing a $label once it ends, while a command still runs",
+    async ({ id, title, error = null }) => {
+      // Given an agent that runs a command
+      const status = renderStatus()
+      let deliver: (message: AgentOutboundMessage) => void = () => undefined
+      let turnId = ""
+      const client = {
+        on: (_event: string, handler: typeof deliver) => {
+          deliver = handler
+          return () => undefined
+        },
+        canSendAgentMessage: () => true,
+        sendAgentMessage: (message: AgentInboundMessage) => {
+          if (message.type === "agent_prompt") turnId = message.turnId
+          return true
+        },
+      } as unknown as MCPBridgeClient
+      const channel = new LocalAgentChannel(client, {
+        info: { id: "test", label: "Sample agent", cwd: "/tmp" },
+        onNotebookRead: () => undefined,
+      })
+      registerLocalAgentChannel(channel)
+      const turn = runLocalAgentTurn({
+        channel,
+        conversationId: "sample-chat",
+        userMessage: "Build it",
+        notebookRead: null,
+        setStatus: (type, args) => status().setStatus(type, args),
+        streaming: { onTextChunk: () => undefined },
+      })
+      const report = (update: AgentUpdate) =>
+        act(() =>
+          deliver({
+            v: EXPECTED_MCP_VERSION,
+            type: "agent_update",
+            conversationId: "sample-chat",
+            turnId,
+            update,
+          }),
+        )
+      const start = (toolCallId: string, title: string, toolKind: string) =>
+        report({
+          kind: "tool_call",
+          toolCallId,
+          title,
+          name: null,
+          toolKind,
+          status: "in_progress",
+          content: null,
+        })
+      const shown = () =>
+        buildOperationSections(
+          status().currentOperation,
+          status().status,
+          true,
+        ).map(({ type, state }) => [type, state])
+      try {
+        start("command", "make build", "execute")
+        const running = [[AIOperationStatus.UsingAgentTools, "active"]]
+        expect(shown()).toEqual(running)
+
+        // When the other call starts and ends
+        start(id, title, "other")
+        expect(shown()).toHaveLength(2)
+        report({
+          kind: "tool_call_update",
+          toolCallId: id,
+          title: null,
+          status: error ? "failed" : "completed",
+          error,
+          content: null,
+        })
+
+        // Then only the command shows, still running
+        expect(shown()).toEqual(running)
+      } finally {
+        unregisterLocalAgentChannel(channel)
+        channel.dispose()
+        await act(() => turn)
+      }
     },
   )
 

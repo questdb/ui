@@ -203,10 +203,13 @@ describe("runLocalAgentTurn", () => {
       const callId = setStatus.mock.calls[2]?.[1]?.callId
       expect(callId).toBeTypeOf("string")
       expect(setStatus.mock.calls).toEqual([
-        [AIOperationStatus.RunningQuery, { transient: true }],
-        [AIOperationStatus.ReviewingToolCall, { transient: true }],
+        [AIOperationStatus.RunningQuery, { transient: true, callId: "t1" }],
+        [
+          AIOperationStatus.ReviewingToolCall,
+          { transient: true, callId: "guardian_assessment:1" },
+        ],
         [AIOperationStatus.RunningQuery, { content: "SELECT 1", callId }],
-        [AIOperationStatus.LoadingTools, { transient: true }],
+        [AIOperationStatus.LoadingTools, { transient: true, callId: "t2" }],
         [
           AIOperationStatus.UsingAgentTools,
           { name: "pwd", toolKind: "execute", callId: "t3" },
@@ -688,8 +691,8 @@ describe("runLocalAgentTurn", () => {
     expect(callId1).toBeTypeOf("string")
     expect(callId2).toBeTypeOf("string")
     const beforeQ2Completes = [
-      [AIOperationStatus.RunningQuery, { transient: true }],
-      [AIOperationStatus.RunningQuery, { transient: true }],
+      [AIOperationStatus.RunningQuery, { transient: true, callId: "q1" }],
+      [AIOperationStatus.RunningQuery, { transient: true, callId: "q2" }],
       [
         AIOperationStatus.RunningQuery,
         { content: "SELECT 1", callId: callId1 },
@@ -701,6 +704,10 @@ describe("runLocalAgentTurn", () => {
       [
         AIOperationStatus.RunningQuery,
         { content: "SELECT 1", callId: callId1, ended: true },
+      ],
+      [
+        AIOperationStatus.RunningQuery,
+        { transient: true, callId: "q1", ended: true },
       ],
     ]
     expect(setStatus.mock.calls).toEqual(beforeQ2Completes)
@@ -731,6 +738,10 @@ describe("runLocalAgentTurn", () => {
       [
         AIOperationStatus.RunningQuery,
         { content: "SELECT 2", callId: callId2, ended: true },
+      ],
+      [
+        AIOperationStatus.RunningQuery,
+        { transient: true, callId: "q2", ended: true },
       ],
       [AIOperationStatus.GeneratingResponse, { transient: true }],
       [null],

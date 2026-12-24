@@ -4,6 +4,7 @@ import styled, { keyframes } from "styled-components"
 import { CopyButton } from "../../../components"
 import {
   buildOperationSections,
+  endPrecedingSteps,
   isOpenTool,
 } from "../../../components/AIStatusIndicator/AssistantModes"
 import { AssistantModesCompact } from "../../../components/AIStatusIndicator/AssistantModesCompact"
@@ -138,8 +139,8 @@ export const AssistantMessageContent = memo<AssistantMessageContentProps>(
       [fullHistory, status, isLiveOperation, interrupted],
     )
     const { operationHistory, endTimestamp, timeline } = useMemo(() => {
-      const filteredHistory = fullHistory.filter(
-        (op) => op.type !== AIOperationStatus.Aborted,
+      const filteredHistory = endPrecedingSteps(
+        fullHistory.filter((op) => op.type !== AIOperationStatus.Aborted),
       )
       const end =
         fullHistory.length > 0
@@ -226,16 +227,17 @@ export const AssistantMessageContent = memo<AssistantMessageContentProps>(
           {timeline.map((item, index) => {
             const isLast = index === timeline.length - 1
             if (item.type === "operations") {
-              // A tool can still be running, or have been cut off, in a block
-              // that later text or records follow.
-              const hasOpenTool = item.operations.some(isOpenTool)
-              const holdsTurnEnd = index === lastOperationsIndex || hasOpenTool
+              // A tool can have been cut off in a block that later text or
+              // records follow.
+              const holdsTurnEnd =
+                index === lastOperationsIndex ||
+                item.operations.some(isOpenTool)
               return (
                 <OperationHistoryContainer key={`ops-${item.timestamp}`}>
                   <AssistantModesCompact
                     operationHistory={item.operations}
-                    status={isLast ? status : null}
-                    isLive={isLiveOperation && (isLast || hasOpenTool)}
+                    status={status}
+                    isLive={isLiveOperation}
                     interrupted={interrupted && holdsTurnEnd}
                     turnFailed={turnFailed && holdsTurnEnd}
                     onScrollNeeded={onScrollNeeded}

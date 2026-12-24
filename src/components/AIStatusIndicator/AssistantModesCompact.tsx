@@ -18,6 +18,7 @@ import {
   type OperationHistory,
 } from "../../providers/AIStatusProvider"
 import { color } from "../../utils"
+import { maxOf } from "../../utils/values"
 import { statusInfoFocus } from "../../theme"
 import { BrainIcon } from "../SetupAIAssistant/BrainIcon"
 import {
@@ -747,17 +748,19 @@ export const AssistantModesCompact: React.FC<AssistantModesCompactProps> = ({
     [operationHistory, status, isLive, interrupted, turnFailed],
   )
 
-  const prevIsLiveRef = useRef(isLive)
+  // Once text follows the block, it no longer grows.
+  const isGrowing = isLive && !collapsed
+  const prevIsGrowingRef = useRef(isGrowing)
 
   useEffect(() => {
-    if (prevIsLiveRef.current && !isLive) {
+    if (prevIsGrowingRef.current && !isGrowing) {
       const allCollapsed: Record<string, boolean> = {}
       operationSections.forEach((section) => {
         allCollapsed[section.id] = true
       })
       setCollapsedSections(allCollapsed)
     } else if (
-      isLive &&
+      isGrowing &&
       operationSections.length > prevSectionCountRef.current
     ) {
       const newCollapsed: Record<string, boolean> = {}
@@ -774,14 +777,14 @@ export const AssistantModesCompact: React.FC<AssistantModesCompactProps> = ({
       onScrollNeeded?.()
     }
     prevSectionCountRef.current = operationSections.length
-    prevIsLiveRef.current = isLive
-  }, [operationSections, isLive, onScrollNeeded])
+    prevIsGrowingRef.current = isGrowing
+  }, [operationSections, isGrowing, onScrollNeeded])
 
   // A live step can grow without a new one, like a query that arrives after
   // its step was announced; the chat follows it as it does new steps.
   useEffect(() => {
-    if (isLive) onScrollNeeded?.()
-  }, [operationHistory, isLive, onScrollNeeded])
+    if (isGrowing) onScrollNeeded?.()
+  }, [operationHistory, isGrowing, onScrollNeeded])
 
   const handleToggleSection = (sectionId: string) => {
     setCollapsedSections((prev) => {
@@ -813,10 +816,12 @@ export const AssistantModesCompact: React.FC<AssistantModesCompactProps> = ({
   const durationText = useMemo(() => {
     if (operationHistory.length === 0) return null
     const firstTimestamp = operationHistory[0]?.timestamp
-    const lastTimestamp =
-      endTimestamp ?? operationHistory[operationHistory.length - 1]?.timestamp
-    if (!firstTimestamp || !lastTimestamp || firstTimestamp === lastTimestamp)
-      return null
+    // A tool can end after the text that follows its block started.
+    const lastTimestamp = maxOf([
+      endTimestamp ?? 0,
+      ...operationHistory.map((op) => op.endedAt ?? op.timestamp),
+    ])
+    if (!firstTimestamp || !lastTimestamp) return null
     return formatDurationMs(lastTimestamp - firstTimestamp)
   }, [operationHistory, endTimestamp])
 

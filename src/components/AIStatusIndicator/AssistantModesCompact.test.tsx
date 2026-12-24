@@ -446,13 +446,18 @@ describe("AssistantModesCompact", () => {
     content: "Meanwhile",
   }
 
+  type State = "running" | "failed" | "open" | "done"
+
   it.each<{
     label: string
     history: OperationHistory
     turn: "live" | "completed" | "failed"
-    state: "running" | "failed" | "open" | "done"
+    step?: string
+    state: State
     icon?: string
     duration?: string
+    // The header of a block that text follows, where it differs.
+    header?: { state: State; title: string }
   }>([
     {
       label: "running while a parallel call that succeeded was started later",
@@ -510,9 +515,57 @@ describe("AssistantModesCompact", () => {
       state: "failed",
       icon: "Failed",
     },
+    {
+      label: "completed when the turn fails in the text after its thoughts",
+      history: [{ type: AIOperationStatus.Thinking, timestamp: 10 }, text],
+      turn: "failed",
+      step: "thinking",
+      state: "done",
+      icon: "Completed",
+      duration: "(10ms)",
+      header: { state: "failed", title: "Worked for 10ms" },
+    },
+    {
+      label: "running while the agent works on its plan after some text",
+      history: [
+        {
+          type: AIOperationStatus.Planning,
+          args: {
+            plan: [{ content: "Read the schema", status: "in_progress" }],
+            callId: "plan",
+          },
+          timestamp: 10,
+          endedAt: 10,
+        },
+        text,
+        tool("a", 30),
+      ],
+      turn: "live",
+      step: "plan",
+      state: "running",
+      header: { state: "done", title: "Worked for 10ms" },
+    },
+    {
+      label:
+        "completed, in a block as long as its tool that outlasted the text",
+      history: [tool("a", 10, 40), text],
+      turn: "completed",
+      state: "done",
+      icon: "Completed",
+      duration: "(30ms)",
+      header: { state: "done", title: "Worked for 30ms" },
+    },
   ])(
     "shows a section as $label, in the chat and in the activity list",
-    ({ history, turn, state, icon, duration }) => {
+    ({
+      history,
+      turn,
+      step = "using-agent-tools",
+      state,
+      icon,
+      duration,
+      header,
+    }) => {
       // Given
       vi.useFakeTimers()
       const isLive = turn === "live"
@@ -551,11 +604,11 @@ describe("AssistantModesCompact", () => {
       })
 
       // Then both name the same state and time, and only one spinner shows
-      const [chat, list] = Array.from(
-        document.querySelectorAll<HTMLElement>(
-          '[data-hook="assistant-mode-using-agent-tools"]',
-        ),
+      const sections = document.querySelectorAll<HTMLElement>(
+        `[data-hook="assistant-mode-${step}"]`,
       )
+      const chat = sections[0]
+      const list = sections[sections.length - 1]
       expect(chat.querySelector("[data-state]")).toHaveAttribute(
         "data-state",
         state,
@@ -570,9 +623,14 @@ describe("AssistantModesCompact", () => {
         null,
       )
       const summary = document.querySelector(
-        '[data-hook="assistant-mode-processing-collapsed"] [data-state]',
+        '[data-hook="assistant-mode-processing-collapsed"]',
       )
-      if (summary) expect(summary).toHaveAttribute("data-state", state)
+      if (summary)
+        expect(summary.querySelector("[data-state]")).toHaveAttribute(
+          "data-state",
+          header?.state ?? state,
+        )
+      if (header) expect(summary).toHaveTextContent(header.title)
     },
   )
 })

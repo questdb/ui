@@ -106,8 +106,9 @@ export type StatusArgs = {
   diffs?: ToolDiff[]
   // An agent's to-do list, as it last sent it.
   plan?: PlanEntry[]
-  // A transient status shows only while it is the latest one: the next
-  // status replaces it instead of following it in the history.
+  // A transient status shows only while it is the latest one and its call
+  // runs: the next status replaces it instead of following it in the
+  // history, and ending it removes it.
   transient?: boolean
   // Each of these ends the corresponding tool step. A cancelled step
   // describes the interruption, not an execution error.
@@ -169,7 +170,7 @@ const updateStep = (
   history: OperationHistory,
   status: AIOperationStatus,
   details: StatusArgs,
-  update: (entry: StatusEntry) => StatusEntry,
+  update: (entry: StatusEntry) => StatusEntry | null,
 ): OperationHistory | null => {
   const sameDetails =
     details.callId === undefined ? JSON.stringify(details) : undefined
@@ -183,10 +184,14 @@ const updateStep = (
   if (index === -1) return null
   const updated = update(history[index])
   if (updated === history[index]) return history
-  return history.map((entry, i) => (i === index ? updated : entry))
+  return history.flatMap((entry, i) => (i === index ? (updated ?? []) : entry))
 }
 
-const endStep = (entry: StatusEntry, outcome?: StatusArgs): StatusEntry => {
+const endStep = (
+  entry: StatusEntry,
+  outcome?: StatusArgs,
+): StatusEntry | null => {
+  if (entry.args?.transient) return null
   if (entry.endedAt !== undefined) return entry
   return {
     ...entry,
