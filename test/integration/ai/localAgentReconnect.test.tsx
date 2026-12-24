@@ -1274,12 +1274,19 @@ const queueThenReplace = async (agent: typeof mockAgent) => {
   return { conversationId, replacement }
 }
 
-it("sends a queued message to the same agent after a full reconnect", async () => {
+it("holds a queued follow-up after a full reconnect fails Turn 1 and sends it to the same agent on confirmation", async () => {
   // Given a follow-up queued while the agent answers
   // When the connection is replaced and the same agent comes back
   const { conversationId, replacement } = await queueThenReplace(mockAgent)
 
-  // Then the follow-up goes to the new connection, in its chat
+  // Then Turn 1 stays retryable and the follow-up waits for explicit confirmation
+  await waitFor(() => expect(getByHook("retry-button")).toBeEnabled())
+  expect(replacement.prompts()).toHaveLength(0)
+  expect(getByHook("chat-queued-message")).toHaveTextContent(
+    "Previous reply failed.",
+  )
+  await userEvent.click(screen.getByRole("button", { name: "Send now" }))
+
   await waitFor(() => expect(replacement.prompts()).toHaveLength(1))
   expect(replacement.prompts()[0].conversationId).toBe(conversationId)
   const sent = replacement.prompts()[0].prompt[0]
@@ -1290,7 +1297,7 @@ it("sends a queued message to the same agent after a full reconnect", async () =
   expect(fetch).not.toHaveBeenCalled()
 })
 
-it("sends a queued message to the agent that connects instead", async () => {
+it("holds a queued follow-up when another agent replaces the connection and names it before sending", async () => {
   // Given a follow-up queued while the agent answers
   // When the connection is replaced and another agent comes
   const { replacement } = await queueThenReplace({
@@ -1299,14 +1306,23 @@ it("sends a queued message to the agent that connects instead", async () => {
     cwd: "/tmp/other",
   })
 
-  // Then the follow-up goes to it
+  // Then Turn 1 stays retryable and the held follow-up names the replacement agent
+  await waitFor(() => expect(getByHook("retry-button")).toBeEnabled())
+  expect(getByHook("retry-button")).toHaveAccessibleName(
+    "Retry with Other local agent",
+  )
+  expect(replacement.prompts()).toHaveLength(0)
+  await userEvent.click(
+    screen.getByRole("button", { name: "Send with Other local agent" }),
+  )
+
   await waitFor(() => expect(replacement.prompts()).toHaveLength(1))
   expect(promptText(replacement.prompts()[0])).toContain("Keep this follow-up.")
   expect(queryByHook("chat-queued-message")).not.toBeInTheDocument()
   expect(fetch).not.toHaveBeenCalled()
 })
 
-it("sends a queued message to the API model when the agent goes away", async () => {
+it("holds a queued follow-up when the agent disconnects and confirms before sending via API", async () => {
   // Given a follow-up queued while the agent answers
   const { first } = await openNotebookChat()
   await sendMessage("Show a sample query.")
@@ -1321,8 +1337,21 @@ it("sends a queued message to the API model when the agent goes away", async () 
     screen.getByRole("button", { name: "Disconnect fake bridge" }),
   )
 
-  // Then the configured API model answers the follow-up
+  // Then Turn 1 stays retryable and nothing posts to the external API until confirmed
+  await waitFor(() => expect(getByHook("retry-button")).toBeEnabled())
+  expect(getByHook("retry-button")).toHaveAccessibleName(
+    "Retry with GPT 5 Mini via API",
+  )
+  expect(server.requests).toHaveLength(0)
+  expect(getByHook("chat-queued-message")).toHaveTextContent(
+    "Previous reply failed and your agent is offline.",
+  )
+
+  await userEvent.click(
+    screen.getByRole("button", { name: "Send with GPT 5 Mini via API" }),
+  )
   await screen.findByText("The API model answered.")
+  expect(server.requests).toHaveLength(1)
   expect(JSON.stringify(server.requests[0].body.input)).toContain(
     "Keep this follow-up.",
   )
@@ -2259,5 +2288,230 @@ it.each([
     expect(JSON.stringify(server.requests[1].body.input)).not.toContain(
       "Session-derived summary.",
     )
+  },
+)
+
+it.each(["open", "closed"] as const)(
+  "holds an idle message queued while reconnecting when reconnect exhausts with the drawer %s",
+  async (drawerState) => {
+    // Given an idle prompt sent while the composer shows "Waiting for Mock local agent."
+    const server = chatServer("openai", [
+      fixtures.createFinalResponse("openai", "Confirmed API reply."),
+    ])
+    const { reconnect } = await openNotebookChat()
+    let waiting = reconnect()
+    await sendMessage("Analyze internal_salaries table.")
+    expect(getByHook("chat-queued-message")).toHaveTextContent(
+      "Waiting for Mock local agent.",
+    )
+    if (drawerState === "closed") {
+      await userEvent.click(getByHook("chat-window-close"))
+      expect(queryByHook("ai-chat-window")).not.toBeInTheDocument()
+    }
+
+    // When reconnect attempts exhaust with no user action
+    for (let attempt = 1; attempt <= MAX_RECONNECT_ATTEMPTS; attempt++) {
+      act(() => {
+        waiting.close(1006)
+      })
+      if (attempt < MAX_RECONNECT_ATTEMPTS) {
+        act(() => {
+          document.dispatchEvent(new Event("visibilitychange"))
+        })
+        const next = sockets.at(-1)!
+        act(() => next.open())
+        waiting = next
+      }
+    }
+    expect(getLocalAgentChannel()).toBeNull()
+
+    // Then nothing posts silently to the external API
+    await act(async () => {
+      await Promise.resolve()
+    })
+    expect(server.requests).toHaveLength(0)
+
+    if (drawerState === "closed") {
+      await userEvent.click(
+        screen.getByRole("button", { name: "Open sample chat" }),
+      )
+      await waitFor(() =>
+        expect(getByHook("chat-queued-message")).toBeVisible(),
+      )
+    }
+    expect(getByHook("chat-queued-message")).toHaveTextContent(
+      "Your agent is offline.",
+    )
+    const confirm = screen.getByRole("button", {
+      name: "Send with GPT 5 Mini via API",
+    })
+    expect(confirm).toBeEnabled()
+
+    // And confirming sends the message to the named API model
+    await userEvent.click(confirm)
+    await screen.findByText("Confirmed API reply.")
+    expect(server.requests).toHaveLength(1)
+    expect(JSON.stringify(server.requests[0].body.input)).toContain(
+      "Analyze internal_salaries table.",
+    )
+    expect(queryByHook("chat-queued-message")).not.toBeInTheDocument()
+  },
+)
+
+it("holds a queued follow-up when a connected local-agent turn fails so Turn 1 stays retryable", async () => {
+  // Given a running local-agent turn and a queued follow-up
+  const { first } = await openNotebookChat()
+  await sendMessage("Build the baseline query.")
+  await waitFor(() => expect(first.prompts()).toHaveLength(1))
+  await sendMessage("Now plot it as a bar chart.")
+  expect(getByHook("chat-queued-message-text")).toHaveTextContent(
+    "Now plot it as a bar chart.",
+  )
+
+  // When Turn 1 settles with an agent error
+  act(() => {
+    answer(first, "", {
+      outcome: "failed",
+      error: "Upstream model rate limit exceeded.",
+    })
+  })
+
+  // Then Turn 2 does not auto-dispatch and Turn 1 keeps its Retry button
+  await waitFor(() => expect(getByHook("retry-button")).toBeEnabled())
+  expect(first.prompts()).toHaveLength(1)
+  expect(getByHook("chat-queued-message")).toHaveTextContent(
+    "Previous reply failed.",
+  )
+  await userEvent.click(screen.getByRole("button", { name: "Send now" }))
+  await waitFor(() => expect(first.prompts()).toHaveLength(2))
+  expect(promptText(first.prompts()[1])).toContain(
+    "Now plot it as a bar chart.",
+  )
+  act(() => answer(first, "Plotted."))
+  await screen.findByText("Plotted.")
+})
+
+it("auto-dispatches a queued follow-up after reconnect when WebSocket drops transiently during beginTurn", async () => {
+  // Given a saved local-agent chat whose follow-up pauses inside session.beginTurn
+  const { first, reconnect } = await openNotebookChat()
+  await sendMessage("First saved question.")
+  await waitFor(() => expect(first.prompts()).toHaveLength(1))
+  act(() => answer(first, "First saved answer."))
+  await screen.findByText("First saved answer.")
+  await waitFor(() => expect(getByHook("chat-window-history")).toBeEnabled())
+
+  const openGate = gate()
+  const originalOpenSnapshot =
+    aiConversationStore.openSnapshot.bind(aiConversationStore)
+  const openSpy = vi
+    .spyOn(aiConversationStore, "openSnapshot")
+    .mockImplementationOnce(async (id, current) => {
+      await openGate.promise
+      return originalOpenSnapshot(id, current)
+    })
+
+  const followUp = "Follow-up sent right before disconnect."
+  try {
+    // When the WebSocket enters reconnecting while beginTurn awaits openSnapshot
+    await sendMessage(followUp)
+    await waitFor(() => expect(openSpy).toHaveBeenCalledTimes(1))
+    const second = reconnect()
+    await openGate.release()
+
+    // Then the entry waits for the agent instead of becoming held by Stop
+    await waitFor(() =>
+      expect(getByHook("chat-queued-message")).toHaveTextContent(
+        "Waiting for Mock local agent.",
+      ),
+    )
+    expect(getByHook("chat-queued-message")).not.toHaveTextContent(
+      "Queued message held",
+    )
+
+    // And once the socket reconnects, it auto-dispatches cleanly
+    act(() => ack(second, true))
+    await waitFor(() => expect(second.prompts()).toHaveLength(1))
+    expect(promptText(second.prompts()[0])).toContain(followUp)
+    expect(queryByHook("chat-queued-message")).not.toBeInTheDocument()
+    act(() => answer(second, "Reconnected answer."))
+    await screen.findByText("Reconnected answer.")
+  } finally {
+    await openGate.release()
+  }
+})
+
+it.each(["context preparation", "beginTurn"] as const)(
+  "completes Retry when a late post-Stop delivery mark arrives during %s",
+  async (window) => {
+    // Given a local-agent turn stopped before the first agent_update
+    const { first } = await openNotebookChat()
+    await sendMessage("Count trades")
+    await waitFor(() => expect(first.prompts()).toHaveLength(1))
+    const { conversationId, turnId } = first.prompts()[0]
+    await userEvent.click(getByHook("chat-stop-button"))
+    await waitFor(() => expect(getByHook("retry-button")).toBeEnabled())
+    await waitFor(async () => {
+      const saved = await aiConversationStore.getMessages(conversationId)
+      expect(
+        saved.some((m) => m.error === "Operation has been cancelled"),
+      ).toBe(true)
+    })
+
+    const pause = gate()
+    const entered = gate()
+    if (window === "context preparation") {
+      const originalBuild = notebookSnapshot.buildSnapshot
+      vi.spyOn(notebookSnapshot, "buildSnapshot").mockImplementationOnce(
+        async (...args) => {
+          const result = await originalBuild(...args)
+          void entered.release()
+          await pause.promise
+          return result
+        },
+      )
+    } else {
+      const originalOpen =
+        aiConversationStore.openSnapshot.bind(aiConversationStore)
+      vi.spyOn(aiConversationStore, "openSnapshot").mockImplementationOnce(
+        async (...args) => {
+          const result = await originalOpen(...args)
+          void entered.release()
+          await pause.promise
+          return result
+        },
+      )
+    }
+
+    try {
+      // When Retry pauses and a late delivery mark arrives from the stopped turn
+      await userEvent.click(getByHook("retry-button"))
+      await entered.promise
+      act(() => {
+        first.receive({
+          v,
+          type: "agent_turn_end",
+          conversationId,
+          turnId,
+          result: {
+            outcome: "completed",
+            stopReason: "cancelled",
+            usage: null,
+          },
+        })
+      })
+      await pause.release()
+
+      // Then Retry succeeds without a false cross-tab conflict toast
+      await waitFor(() => expect(first.prompts()).toHaveLength(2))
+      expect(
+        screen.queryByText(
+          "This conversation changed in another tab. Check the latest messages before retrying.",
+        ),
+      ).not.toBeInTheDocument()
+      act(() => answer(first, "Retried count."))
+      await screen.findByText("Retried count.")
+    } finally {
+      await pause.release()
+    }
   },
 )

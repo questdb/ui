@@ -823,3 +823,58 @@ it("stopping another chat does not cancel a queue waiting on a completed answer"
     await snapshot.release()
   }
 })
+
+it("holds a queued follow-up when the active API turn fails so Turn 1 stays retryable", async () => {
+  // Given a running API turn and a queued follow-up
+  const first = gate()
+  const server = chatServer("openai", [
+    async () => {
+      await first.promise
+      return {
+        statusCode: 401,
+        body: {
+          type: "error",
+          error: { type: "authentication_error", message: "Invalid API key" },
+        },
+      }
+    },
+    fixtures.createFinalResponse("openai", "Retried Turn 1."),
+    fixtures.createFinalResponse("openai", "Follow-up answer."),
+  ])
+  renderChat()
+  await openChat()
+  await sendMessage("Create a filtered query for BTC-USD.")
+  await waitFor(() => expect(server.requests).toHaveLength(1))
+  await sendMessage("Now group those results by 1h.")
+  expect(getByHook("chat-queued-message-text")).toHaveTextContent(
+    "Now group those results by 1h.",
+  )
+
+  // When Turn 1 fails with an API error
+  vi.setSystemTime(Date.now() + 3000)
+  await first.release()
+
+  // Then Turn 2 is held instead of auto-dispatching, preserving Turn 1's Retry button
+  await waitFor(() => expect(getByHook("retry-button")).toBeEnabled())
+  expect(server.requests).toHaveLength(1)
+  expect(getByHook("chat-queued-message")).toHaveTextContent(
+    "Previous reply failed.",
+  )
+  expect(screen.getByRole("button", { name: "Send now" })).toBeEnabled()
+
+  // And retrying Turn 1 succeeds before the user explicitly confirms Turn 2
+  vi.setSystemTime(Date.now() + 3000)
+  await userEvent.click(getByHook("retry-button"))
+  await screen.findByText("Retried Turn 1.")
+  expect(server.requests).toHaveLength(2)
+  expect(getByHook("chat-queued-message-text")).toHaveTextContent(
+    "Now group those results by 1h.",
+  )
+
+  vi.setSystemTime(Date.now() + 3000)
+  await userEvent.click(screen.getByRole("button", { name: "Send now" }))
+  await screen.findByText("Follow-up answer.")
+  expect(server.requests).toHaveLength(3)
+  expect(lastRequestText(server)).toContain("Now group those results by 1h.")
+  expect(queryByHook("chat-queued-message")).not.toBeInTheDocument()
+})

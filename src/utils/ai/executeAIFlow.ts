@@ -265,6 +265,8 @@ export type AIFlowResult = {
   cachedMessageId?: string
   error?: string
   sql?: string
+  waitingForTransport?: boolean
+  agentDisconnected?: boolean
 }
 
 // What a model reads for a tool call its answer made before the user
@@ -653,13 +655,18 @@ export async function executeAIFlow(
       error: "This command only works when your agent is selected.",
     }
   }
-  const dispatchError = () => {
+  const dispatchFailure = (): AIFlowResult | null => {
     if (abortSignal?.aborted || config.canDispatch?.() === false)
-      return "The request is no longer active."
-    return localAgentDispatchError(settings.model, localAgentChannel)
+      return { success: false, error: "The request is no longer active." }
+    const error = localAgentDispatchError(settings.model, localAgentChannel)
+    if (!error) return null
+    if (isCurrentLocalAgentChannel(localAgentChannel)) {
+      return { success: false, error, waitingForTransport: true }
+    }
+    return { success: false, error, agentDisconnected: true }
   }
-  const initialError = dispatchError()
-  if (initialError) return { success: false, error: initialError }
+  const initialFailure = dispatchFailure()
+  if (initialFailure) return initialFailure
 
   const canRead = hasLiveReadForModel(
     config.aiAssistantSettings,
@@ -714,10 +721,10 @@ export async function executeAIFlow(
     const { lastUserMessage, lastAssistantMessage } =
       await callbacks.getLastRoundMessages(conversationId)
 
-    const preparedError = dispatchError()
-    if (preparedError) {
+    const preparedFailure = dispatchFailure()
+    if (preparedFailure) {
       capturedDigest?.finish(false)
-      return { success: false, error: preparedError }
+      return preparedFailure
     }
 
     if (

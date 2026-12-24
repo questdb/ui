@@ -67,7 +67,12 @@ export class ConversationSession {
   private localAgentAccess: LocalAgentAccessMeta
   private persistedLocalAgentAccess: LocalAgentAccessMeta
   private savingLocalAgentAccess: LocalAgentAccessMeta = {}
+  private _contentRevision = 0
   owner = Symbol()
+
+  get contentRevision() {
+    return this._contentRevision
+  }
 
   revokeDispatch() {
     this.owner = Symbol()
@@ -145,7 +150,10 @@ export class ConversationSession {
     turn?.abort()
   }
 
-  edit(update: (messages: ConversationMessage[]) => ConversationMessage[]) {
+  edit(
+    update: (messages: ConversationMessage[]) => ConversationMessage[],
+    options?: { metadataOnly?: boolean },
+  ) {
     if (this.deleted) return
     const next = update(this.messages)
     if (next === this.messages) return
@@ -154,6 +162,7 @@ export class ConversationSession {
       next,
     ])
     this.messages = next
+    if (!options?.metadataOnly) this._contentRevision += 1
     this.publish(next)
   }
 
@@ -257,7 +266,13 @@ export class ConversationSession {
         return latest.meta
       })
       if (!meta || !owns()) return null
-      return { meta, messages: this.messages, owns, release }
+      return {
+        meta,
+        messages: this.messages,
+        contentRevision: this.contentRevision,
+        owns,
+        release,
+      }
     } catch (error) {
       release()
       console.error("Failed to refresh conversation:", error)

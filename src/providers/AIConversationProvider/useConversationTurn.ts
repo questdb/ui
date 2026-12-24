@@ -82,14 +82,14 @@ export const useConversationTurn = () => {
       const canDispatch = () =>
         turn.owns() &&
         getChatDispatchState(id)?.session === session &&
-        session.messages === turn.messages &&
+        session.contentRevision === turn.contentRevision &&
         !isOperationBlocking() &&
         abortSignal === getOperationSignal() &&
         config.canDispatch?.() !== false
       const { replaceOnRetry, onUserMessageAccepted } = options
       // Retry replaces a specific tail. Never delete or replay a different
       // tail just because it occupies the same positions after a refresh.
-      if (replaceOnRetry && turn.messages !== active.messages) {
+      if (replaceOnRetry && turn.contentRevision !== active.contentRevision) {
         toast.error(
           "This conversation changed in another tab. Check the latest messages before retrying.",
         )

@@ -70,6 +70,7 @@ type AIConversationContextType = {
   getChatDispatchState: (id: ConversationId) => {
     owner: symbol
     messages: ConversationMessage[]
+    contentRevision: number
     session: ConversationSession
     draft?: ConversationMeta
   } | null
@@ -379,6 +380,7 @@ export const AIConversationProvider: React.FC<{
       owner: session.owner,
       session,
       messages: session.messages,
+      contentRevision: session.contentRevision,
       draft: draft?.hasMessages ? undefined : draft,
     }
   }, [])
@@ -728,7 +730,7 @@ export const AIConversationProvider: React.FC<{
       const session = sessionRef.current
       if (session?.id === conversationId) {
         const before = session.messages
-        session.edit(mark)
+        session.edit(mark, { metadataOnly: true })
         if (
           persistIfIdle &&
           session.messages !== before &&

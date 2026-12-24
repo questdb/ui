@@ -49,7 +49,6 @@ import {
   normalizeQueryText,
 } from "../Monaco/utils"
 import { trimSemicolonForDisplay } from "../../../providers/AIConversationProvider/utils"
-import { captureChatDispatch } from "../../../providers/AIConversationProvider/chatDispatch"
 import {
   isBlockingAIStatus,
   useAIStatus,
@@ -99,7 +98,10 @@ import { getBufferActionSeq } from "../../../utils/notebooks/notebookAIBridge"
 import { notebookGeneration } from "../../../utils/notebooks/notebookFreshness"
 import { getAllModelOptions } from "../../../utils/ai/settings"
 import { buildSnapshot } from "../../../utils/ai/notebookSnapshot"
-import type { NotebookFlowContext } from "../../../utils/ai/executeAIFlow"
+import type {
+  AIFlowResult,
+  NotebookFlowContext,
+} from "../../../utils/ai/executeAIFlow"
 import { buildWorkspaceInfo } from "../../../utils/ai/workspaceInfo"
 import { QueryInNotification } from "../Monaco/query-in-notification"
 import { useQueryExecutionState } from "../../../hooks/useQueryExecutionState"
@@ -291,6 +293,7 @@ const AIChatWindow: React.FC = () => {
   } = useAIConversation()
   const {
     status: aiStatus,
+    operationFailed,
     isOperationBlocking,
     getOperationSignal,
     canUse,
@@ -582,6 +585,48 @@ const AIChatWindow: React.FC = () => {
     }
   }
 
+  const lastBlockingSignalRef = useRef<AbortSignal | null>(null)
+  const failedSignalsRef = useRef(new WeakSet<AbortSignal>())
+  const settledFailedSignal =
+    !isBlockingAIStatus(aiStatus) && operationFailed
+      ? lastBlockingSignalRef.current
+      : null
+  const isFailedTurnSignal = (signal: AbortSignal | undefined) =>
+    signal !== undefined &&
+    (signal === settledFailedSignal || failedSignalsRef.current.has(signal))
+
+  useLayoutEffect(() => {
+    if (isBlockingAIStatus(aiStatus)) {
+      lastBlockingSignalRef.current = getOperationSignal()
+      return
+    }
+    const failedSignal = operationFailed ? lastBlockingSignalRef.current : null
+    if (failedSignal) {
+      failedSignalsRef.current.add(failedSignal)
+    }
+    lastBlockingSignalRef.current = null
+    if (!failedSignal) return
+    setChatQueue((current) => {
+      let changed = false
+      const next: ChatQueue = {}
+      for (const [id, entry] of Object.entries(current)) {
+        if (
+          !entry.saving &&
+          !entry.holdReason &&
+          !entry.heldByStop &&
+          entry.waitingFor === failedSignal
+        ) {
+          const { waitingFor: _waitingFor, ...rest } = entry
+          next[id] = { ...rest, holdReason: "failed" }
+          changed = true
+        } else {
+          next[id] = entry
+        }
+      }
+      return changed ? next : current
+    })
+  }, [aiStatus, operationFailed, getOperationSignal, setChatQueue])
+
   const canDispatchQueued = (id: string, entry: QueuedEntry) =>
     canUse &&
     !isLoadingMessages &&
@@ -591,7 +636,10 @@ const AIChatWindow: React.FC = () => {
     !getOperationSignal().aborted &&
     !entry.saving &&
     !entry.heldByStop &&
+    !entry.holdReason &&
+    !isFailedTurnSignal(entry.waitingFor) &&
     !wasQueueCancelled(entry) &&
+    !(entry.queuedForLocalAgent && currentModel !== LOCAL_AGENT_MODEL) &&
     (currentModel !== LOCAL_AGENT_MODEL ||
       hasReadyLocalAgent(localAgentChannel)) &&
     queueBlockedReason(
@@ -637,6 +685,7 @@ const AIChatWindow: React.FC = () => {
       if (hasUnactionedDiff) void closePreviewBuffer()
 
       let accepted = false
+      let turnResult: AIFlowResult | undefined
       preparingQueued.current.add(id)
       void runTurn(
         {
@@ -668,6 +717,9 @@ const AIChatWindow: React.FC = () => {
           },
         },
       )
+        .then((result) => {
+          turnResult = result
+        })
         .catch((error) => {
           console.error("Failed to complete chat request", error)
           toast.error("Could not complete the AI request.")
@@ -675,10 +727,20 @@ const AIChatWindow: React.FC = () => {
         .finally(() => {
           if (accepted) return
           preparingQueued.current.delete(id)
-          // A refused message keeps Edit and Remove, and is not sent again.
+          const transientLocalAgent =
+            turnResult?.waitingForTransport === true ||
+            turnResult?.agentDisconnected === true
+          // A transient transport drop or disconnect restores the entry so
+          // reconnect can dispatch it (or agent_offline can ask before API
+          // fallback). Any other refusal keeps Edit and Remove without looping.
           setChatQueue((current) =>
             current[id] === submission
-              ? { ...current, [id]: { ...entry, heldByStop: true } }
+              ? {
+                  ...current,
+                  [id]: transientLocalAgent
+                    ? entry
+                    : { ...entry, heldByStop: true, holdReason: "stopped" },
+                }
               : current,
           )
           // If the entry changed while waiting, reconsider the queue.
@@ -1024,7 +1086,13 @@ const AIChatWindow: React.FC = () => {
     const attempt = Symbol()
     latestRetry.current = attempt
     const abortSignal = getOperationSignal()
-    const ownsChat = captureChatDispatch(getChatDispatchState, conversationId)
+    const ownsChat = () => {
+      const current = getChatDispatchState(conversationId)
+      return (
+        current?.owner === active.owner &&
+        current.contentRevision === active.contentRevision
+      )
+    }
     const stillOwnsRetry = () => {
       const selection = retrySelection.current
       const currentAgent = channel?.getSnapshot() ?? null

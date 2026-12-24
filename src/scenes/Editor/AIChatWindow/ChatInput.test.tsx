@@ -74,6 +74,7 @@ const fakeChannel = (
 const renderInput = (
   initial: LocalAgentChannel | null = null,
   onCommandNote?: React.ComponentProps<typeof ChatInput>["onCommandNote"],
+  extraProps?: Partial<React.ComponentProps<typeof ChatInput>>,
 ) => {
   let submitted: ChatQueue = {}
   const Input = ({
@@ -101,6 +102,7 @@ const renderInput = (
           }}
           onCommandNote={onCommandNote}
           onContextClick={vi.fn()}
+          {...extraProps}
         />
       </LocalAgentContext.Provider>
     )
@@ -844,3 +846,96 @@ it.each(["model", "effort"] as const)(
     expect(view.submitted()).toBeUndefined()
   },
 )
+
+it("lays out context badge and image attachments in flex-column flow above the textarea", async () => {
+  // Given an image-capable agent with query context and multiple attached images
+  configure(null, LOCAL_AGENT_MODEL)
+  renderInput(fakeChannel("agent"), undefined, {
+    contextSQL: "SELECT * FROM trades",
+  })
+  await userEvent.upload(
+    getHook("chat-attach-image-input"),
+    Array.from(
+      { length: 4 },
+      (_, index) =>
+        new File([`chart-${index}`], `chart-${index}.png`, {
+          type: "image/png",
+        }),
+    ),
+  )
+  await screen.findByRole("img", { name: "Attachment 4" })
+
+  // When inspecting the composer layout elements
+  const textarea = getHook("chat-input-textarea")
+  const contextContainer = getHook("chat-context-badge").parentElement!
+  const attachmentsContainer = getHook("chat-image-attachments").parentElement!
+  const wrapper = textarea.parentElement!
+
+  // Then badge and attachments sit in normal flex-column flow above the borderless textarea
+  expect(attachmentsContainer.parentElement).toBe(wrapper)
+  expect(contextContainer.parentElement).toBe(wrapper)
+  expect(
+    contextContainer.compareDocumentPosition(attachmentsContainer) &
+      Node.DOCUMENT_POSITION_FOLLOWING,
+  ).toBeTruthy()
+  expect(
+    attachmentsContainer.compareDocumentPosition(textarea) &
+      Node.DOCUMENT_POSITION_FOLLOWING,
+  ).toBeTruthy()
+
+  const wrapperStyle = window.getComputedStyle(wrapper)
+  const contextStyle = window.getComputedStyle(contextContainer)
+  const attachmentsStyle = window.getComputedStyle(attachmentsContainer)
+  const textareaStyle = window.getComputedStyle(textarea)
+  expect(wrapperStyle.display).toBe("flex")
+  expect(wrapperStyle.flexDirection).toBe("column")
+  expect(contextStyle.position).not.toBe("absolute")
+  expect(attachmentsStyle.position).not.toBe("absolute")
+  expect(textareaStyle.paddingTop).toBe("0.8rem")
+  expect(textareaStyle.borderTopWidth).toBe("0px")
+})
+
+it("requires explicit confirmation before sending an agent-queued message to a fallback API model", async () => {
+  // Given a plain-text message queued while the local agent was selected
+  configure(null, LOCAL_AGENT_MODEL)
+  const view = renderInput(null)
+  await userEvent.type(
+    getHook("chat-input-textarea"),
+    "Analyze internal salaries{Enter}",
+  )
+  expect(view.submitted()).toMatchObject({
+    text: "Analyze internal salaries",
+    queuedForLocalAgent: true,
+  })
+
+  // When the agent goes offline and an API model becomes the fallback
+  configure(null, "openai:gpt-5-mini", {
+    aiAssistantSettings: {
+      providers: {
+        openai: {
+          apiKey: "mock",
+          enabledModels: ["openai:gpt-5-mini"],
+          grantSchemaAccess: false,
+        },
+      },
+    },
+  })
+  view.rerender(null)
+
+  // Then the queued message names the fallback destination and waits for confirmation
+  expect(getHook("chat-queued-message")).toHaveTextContent(
+    "Your agent is offline. Send with GPT 5 Mini via API, edit, or remove this message.",
+  )
+  const confirm = screen.getByRole("button", {
+    name: "Send with GPT 5 Mini via API",
+  })
+  expect(confirm).toBeEnabled()
+  expect(confirm).not.toHaveTextContent("↵")
+
+  // And confirming clears the local-agent lock so the message can dispatch via API
+  await userEvent.click(confirm)
+  expect(view.submitted()).toMatchObject({
+    text: "Analyze internal salaries",
+    queuedForLocalAgent: false,
+  })
+})

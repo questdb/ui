@@ -309,6 +309,38 @@ describe("markHistorySeen", () => {
     )
     logError.mockRestore()
   })
+
+  it("keeps contentRevision unchanged for delivery marks while advancing it on content edits", async () => {
+    // Given an open chat with a stopped assistant anchor
+    store.messages.set("A", [message("a1"), anchor])
+    await openChats("A")
+    const before = actions.getChatDispatchState("A")!
+
+    // When internal delivery metadata annotations update the anchor
+    await act(async () => {
+      await actions.markHistorySeen("A", "a2", "session-a")
+      await actions.markDelivered("A", "a2")
+    })
+
+    // Then the transcript holds both marks without bumping contentRevision
+    const afterMark = actions.getChatDispatchState("A")!
+    expect(afterMark.contentRevision).toBe(before.contentRevision)
+    expect(afterMark.messages[1]).toEqual({
+      ...marked,
+      localAgentDelivered: true,
+    })
+
+    // And persisting stores both marks while a real content edit bumps contentRevision
+    await act(() => actions.persistMessages("A"))
+    expect(store.saveMessages.mock.lastCall?.[1]).toEqual([
+      message("a1"),
+      { ...marked, localAgentDelivered: true },
+    ])
+    act(() => actions.addMessage(message("a3")))
+    expect(actions.getChatDispatchState("A")?.contentRevision).toBe(
+      before.contentRevision + 1,
+    )
+  })
 })
 
 describe("updateMessage previousSQL provenance", () => {

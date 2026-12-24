@@ -75,6 +75,7 @@ import type { PickerRequest } from "./ComposerControls"
 import { ComposerControls } from "./ComposerControls"
 import type { TokenUsageCounts } from "./ComposerControls/TokenUsage"
 import { QueuedMessage } from "./QueuedMessage"
+import { getAllModelOptions } from "../../../utils/ai/settings"
 import { ctrlCmd } from "../../../utils/platform"
 import { isImeKeyEvent } from "../../../utils/isImeKeyEvent"
 
@@ -114,35 +115,62 @@ const AttachError = styled.p`
 `
 
 // Attached images sit inside the message box, above the text.
-const ComposerAttachments = styled.div<{ $top: string }>`
-  position: absolute;
-  top: ${({ $top }) => $top};
-  left: 1.2rem;
-  right: 1.2rem;
-  z-index: 1;
-  pointer-events: none;
+const ComposerAttachments = styled.div<{ $withContext: boolean }>`
+  padding: ${({ $withContext }) =>
+    $withContext ? "0.8rem 1.2rem 0" : "1.2rem 1.2rem 0"};
 `
 
 const ATTACHMENT_SIZE = 4.8
 
-const InputWrapper = styled(Box)`
+const InputWrapper = styled.div<{ $disabled?: boolean }>`
   display: flex;
+  flex-direction: column;
+  align-items: stretch;
   position: relative;
   width: 100%;
   overflow: hidden;
+  border: 1px solid ${({ theme }) => theme.color.borderDefault};
+  border-radius: 0.6rem;
+  background: ${({ theme, $disabled }) =>
+    $disabled ? theme.color.surfaceRaised : theme.color.surfaceInput};
+  opacity: ${({ $disabled }) => ($disabled ? 0.6 : 1)};
+
+  &:focus-within {
+    border-color: ${({ theme, $disabled }) =>
+      $disabled ? theme.color.borderDefault : theme.color.contentAccent};
+  }
 `
 
 const StyledTextArea = styled(TextArea).attrs({ $tone: "accent" })<{
   $paddingTop: string
   $paddingRight: string
+  $hasHeader: boolean
 }>`
-  flex: 1;
-  min-height: 8rem;
+  flex: 0 0 auto;
+  width: 100%;
+  height: auto;
+  min-height: ${({ $hasHeader }) => ($hasHeader ? "4.8rem" : "8rem")};
   max-height: 30rem;
+  overflow-y: auto;
   line-height: 1.3;
+  border: 0;
+  border-radius: 0;
+  background: transparent;
   padding: ${({ $paddingTop, $paddingRight }) =>
     `${$paddingTop} ${$paddingRight} 1.2rem 1.2rem`};
   resize: none;
+
+  &:focus,
+  &:focus-visible {
+    border-color: transparent;
+    background: transparent;
+  }
+
+  &:disabled {
+    border-color: transparent;
+    background: transparent;
+    opacity: 1;
+  }
 `
 
 const SendButton = styled(IconButton)`
@@ -161,15 +189,20 @@ const AttachButton = styled(IconButton)<{ $alongsideStop: boolean }>`
   bottom: 0.8rem;
 `
 
+export type QueueHoldReason = "stopped" | "failed" | "agent_offline"
+
 // A submitted message waiting for the answer to end or for context preparation.
 export type QueuedEntry = {
   text: string
   images: AgentPromptImage[]
   agentCommand: boolean
+  queuedForLocalAgent?: boolean
+  queuedForAgentSessionId?: string
   saving?: boolean
   // The agent it goes to, known once it is being saved.
   channel?: ReturnType<typeof useLocalAgentChannel>
   heldByStop?: boolean
+  holdReason?: QueueHoldReason
   preparationFailed?: boolean
   waitingFor?: AbortSignal
 }
@@ -194,13 +227,10 @@ export const wasQueueCancelled = (entry: QueuedEntry) =>
   entry.waitingFor.reason !== STEERED_ABORT_REASON
 
 const ContextBadgeContainer = styled.div`
-  position: absolute;
-  padding: 0.8rem;
-  top: 2px;
-  border-radius: 0.6rem;
-  left: 1px;
-  width: calc(100% - 0.2rem);
-  display: inline-flex;
+  display: flex;
+  align-items: center;
+  padding: 0.8rem 0.8rem 0;
+  width: 100%;
 `
 
 const ContextBadge = styled(Button).attrs<{ $warn?: boolean }>((props) => ({
@@ -339,6 +369,7 @@ const ConversationInput = forwardRef<ChatInputHandle, ChatInputProps>(
       steerOperation,
       unavailableReason,
       currentModel,
+      aiAssistantSettings,
     } = useAIStatus()
 
     const isAIInProgress = isBlockingAIStatus(aiStatus)
@@ -385,12 +416,27 @@ const ConversationInput = forwardRef<ChatInputHandle, ChatInputProps>(
       [setQueue],
     )
 
+    const fallbackModelLabel = useMemo(() => {
+      if (!currentModel || currentModel === LOCAL_AGENT_MODEL) return null
+      const option = getAllModelOptions(aiAssistantSettings).find(
+        (candidate) => candidate.value === currentModel,
+      )
+      return option?.label ?? currentModel
+    }, [aiAssistantSettings, currentModel])
+
     const queueBlocked = queued && queueBlockedReason(queued, selectedAgent)
     const waitingForBridge =
       currentModel === LOCAL_AGENT_MODEL && !localAgentTransportReady
-    const queueHeld =
+    const agentOfflineFallback = Boolean(
+      queued?.queuedForLocalAgent && currentModel !== LOCAL_AGENT_MODEL,
+    )
+    const heldByStop = Boolean(
       queued?.heldByStop ||
-      (queued?.agentCommand === true && wasQueueCancelled(queued))
+        queued?.holdReason === "stopped" ||
+        (queued?.agentCommand === true && wasQueueCancelled(queued)),
+    )
+    const heldByFailure = queued?.holdReason === "failed"
+    const queueHeld = heldByStop || heldByFailure || agentOfflineFallback
     const agentCommands = composerModel.usesAgent
       ? (localAgent?.commands ?? [])
       : null
@@ -574,10 +620,16 @@ const ConversationInput = forwardRef<ChatInputHandle, ChatInputProps>(
       const submitted = setQueue((current) => {
         const previous = current[conversationId]
         if (previous?.saving) return current
+        const previousHeld =
+          Boolean(previous?.heldByStop) ||
+          Boolean(previous?.holdReason) ||
+          Boolean(
+            previous?.queuedForLocalAgent && currentModel !== LOCAL_AGENT_MODEL,
+          )
         if (
           previous &&
           !previous.agentCommand &&
-          (previous.heldByStop || queueBlockedReason(previous, selectedAgent))
+          (previousHeld || queueBlockedReason(previous, selectedAgent))
         ) {
           error = "Edit or remove the queued message before sending."
           return current
@@ -585,7 +637,7 @@ const ConversationInput = forwardRef<ChatInputHandle, ChatInputProps>(
         if (previous && (agentCommand || previous.agentCommand)) {
           error =
             previous.agentCommand &&
-            (previous.heldByStop ||
+            (previousHeld ||
               wasQueueCancelled(previous) ||
               queueBlockedReason(previous, selectedAgent))
               ? "Agent commands must send separately. Edit or remove the held command first."
@@ -596,6 +648,7 @@ const ConversationInput = forwardRef<ChatInputHandle, ChatInputProps>(
           error = `A message takes up to ${MAX_IMAGES} images. Remove an image or wait for the queued message to send.`
           return current
         }
+        const usesLocalAgent = currentModel === LOCAL_AGENT_MODEL
         return {
           ...current,
           [conversationId]: previous
@@ -608,6 +661,11 @@ const ConversationInput = forwardRef<ChatInputHandle, ChatInputProps>(
                 text,
                 images,
                 agentCommand,
+                queuedForLocalAgent: usesLocalAgent,
+                ...(usesLocalAgent &&
+                  localAgentChannel && {
+                    queuedForAgentSessionId: localAgentChannel.sessionId,
+                  }),
                 waitingFor: isAIInProgress ? getOperationSignal() : undefined,
               },
         }
@@ -799,8 +857,17 @@ const ConversationInput = forwardRef<ChatInputHandle, ChatInputProps>(
       ) {
         // Keep both messages until the user chooses Edit or Remove.
         setQueue((current) =>
-          current[conversationId] === queued && !queued.heldByStop
-            ? { ...current, [conversationId]: { ...queued, heldByStop: true } }
+          current[conversationId] === queued &&
+          !queued.heldByStop &&
+          !queued.holdReason
+            ? {
+                ...current,
+                [conversationId]: {
+                  ...queued,
+                  heldByStop: true,
+                  holdReason: "stopped",
+                },
+              }
             : current,
         )
       } else {
@@ -809,13 +876,48 @@ const ConversationInput = forwardRef<ChatInputHandle, ChatInputProps>(
       abortOperation()
     }
 
+    // Explicitly confirms sending a held queued message to the active destination.
+    const confirmSendQueued = () => {
+      if (!conversationId || !queued) return
+      if (
+        disabled ||
+        readingAttachment.current ||
+        queueBlocked ||
+        waitingForBridge
+      )
+        return
+      setQueue((current) => {
+        if (current[conversationId] !== queued) return current
+        const {
+          heldByStop: _heldByStop,
+          holdReason: _holdReason,
+          waitingFor: _waitingFor,
+          preparationFailed: _preparationFailed,
+          ...rest
+        } = queued
+        const usesLocalAgent = currentModel === LOCAL_AGENT_MODEL
+        return {
+          ...current,
+          [conversationId]: {
+            ...rest,
+            queuedForLocalAgent: usesLocalAgent,
+            queuedForAgentSessionId: usesLocalAgent
+              ? localAgentChannel?.sessionId
+              : undefined,
+          },
+        }
+      })
+    }
+
     // The shortcut can create the queue. Use the same readiness checks for
     // both controls, sampling the live transport and image read on activation.
     const canSteer = (reading: boolean, transportReady: boolean) =>
       !disabled &&
       !queueBlocked &&
       !reading &&
-      (!queued || (!queued.heldByStop && !wasQueueCancelled(queued))) &&
+      !agentOfflineFallback &&
+      (!queued ||
+        (!heldByStop && !heldByFailure && !wasQueueCancelled(queued))) &&
       (currentModel !== LOCAL_AGENT_MODEL || transportReady)
     const sendQueuedNow = () => {
       if (
@@ -827,12 +929,38 @@ const ConversationInput = forwardRef<ChatInputHandle, ChatInputProps>(
         steerOperation()
     }
 
-    const onSendNow = isAIInProgress && !queueHeld ? sendQueuedNow : undefined
-    const sendNowDisabled = !canSteer(
-      isReadingAttachment,
-      localAgentTransportReady,
-    )
+    const canConfirmQueued =
+      !isAIInProgress &&
+      !disabled &&
+      !queueBlocked &&
+      !waitingForBridge &&
+      !heldByStop &&
+      (agentOfflineFallback || heldByFailure)
+    const confirmSendLabel =
+      agentOfflineFallback && fallbackModelLabel
+        ? `Send with ${fallbackModelLabel} via API`
+        : currentModel === LOCAL_AGENT_MODEL &&
+            localAgentChannel &&
+            queued?.queuedForAgentSessionId &&
+            localAgentChannel.sessionId !== queued.queuedForAgentSessionId
+          ? `Send with ${localAgentChannel.info.label}`
+          : "Send now"
+    const confirmSendTitle =
+      agentOfflineFallback && fallbackModelLabel
+        ? `Send this queued message with ${fallbackModelLabel} via API`
+        : "Send this queued message"
+
+    const onSendNow =
+      isAIInProgress && !heldByStop && !heldByFailure
+        ? sendQueuedNow
+        : canConfirmQueued
+          ? confirmSendQueued
+          : undefined
+    const sendNowDisabled = isAIInProgress
+      ? !canSteer(isReadingAttachment, localAgentTransportReady)
+      : disabled || isReadingAttachment
     const showDraftShortcut =
+      isAIInProgress &&
       hasDraft &&
       onSendNow &&
       !sendNowDisabled &&
@@ -840,6 +968,32 @@ const ConversationInput = forwardRef<ChatInputHandle, ChatInputProps>(
       !queueEditHint &&
       draftCommand?.command.source !== "console" &&
       (attachments.length === 0 || acceptsImages)
+    const queueBlockedText = (() => {
+      if (!queued) return undefined
+      if (queueEditHint) return queueEditHint
+      if (heldByStop) {
+        return `${queued.agentCommand ? "Command" : "Queued message"} held. Choose Edit to restore it, or remove it.`
+      }
+      if (queueBlocked) return queueBlocked
+      if (agentOfflineFallback) {
+        const destination =
+          !disabled && fallbackModelLabel
+            ? `Send with ${fallbackModelLabel} via API, edit, or remove this message.`
+            : "Reconnect your agent, edit, or remove this message."
+        return heldByFailure
+          ? `Previous reply failed and your agent is offline. ${destination}`
+          : `Your agent is offline. ${destination}`
+      }
+      if (heldByFailure) {
+        return waitingForBridge
+          ? `Previous reply failed. Waiting for ${localAgentChannel?.info.label ?? "your agent"}.`
+          : "Previous reply failed. Queued message held so you can retry, or send, edit, or remove it."
+      }
+      if (waitingForBridge) {
+        return `Waiting for ${localAgentChannel?.info.label ?? "your agent"}.`
+      }
+      return undefined
+    })()
     const combinedSendHintId = useId()
     const combinedSendHint =
       queued && showDraftShortcut
@@ -856,8 +1010,8 @@ const ConversationInput = forwardRef<ChatInputHandle, ChatInputProps>(
       (pending) => pending.conversationId === conversationId,
     )
 
-    const attachmentTop = hasContext ? 4.4 : 1.2
-    const paddingTop = `${attachmentTop + (attachments.length > 0 ? ATTACHMENT_SIZE + 0.8 : 0)}rem`
+    const hasHeader = hasContext || attachments.length > 0
+    const paddingTop = hasHeader ? "0.8rem" : "1.2rem"
     const paddingRight = `${4.5 + (acceptsImages ? 4 : 0) + (showBoth ? 4 : 0)}rem`
     useLayoutEffect(() => {
       // The same draft can need more room after an attachment or a context change.
@@ -865,7 +1019,15 @@ const ConversationInput = forwardRef<ChatInputHandle, ChatInputProps>(
       if (!textarea) return
       textarea.style.height = "auto"
       textarea.style.height = `${textarea.scrollHeight}px`
-    }, [input, isAIInProgress, paddingTop, paddingRight, question])
+    }, [
+      input,
+      isAIInProgress,
+      hasContext,
+      attachments.length,
+      paddingTop,
+      paddingRight,
+      question,
+    ])
 
     const handleQuestionAnswer = (
       answers: Record<string, string | string[]> | null,
@@ -915,16 +1077,11 @@ const ConversationInput = forwardRef<ChatInputHandle, ChatInputProps>(
             imageCount={queued.images.length}
             removeOnly={Boolean(question)}
             onSendNow={onSendNow}
+            sendNowLabel={canConfirmQueued ? confirmSendLabel : undefined}
+            sendNowTitle={canConfirmQueued ? confirmSendTitle : undefined}
             sendNowDisabled={sendNowDisabled}
-            showShortcut={!hasDraft && !sendNowDisabled}
-            blockedReason={
-              queueEditHint ??
-              (queueHeld
-                ? `${queued.agentCommand ? "Command" : "Queued message"} held. Choose Edit to restore it, or remove it.`
-                : waitingForBridge
-                  ? `Waiting for ${localAgentChannel?.info.label ?? "your agent"}.`
-                  : (queueBlocked ?? undefined))
-            }
+            showShortcut={isAIInProgress && !hasDraft && !sendNowDisabled}
+            blockedReason={queueBlockedText}
             editDisabled={Boolean(queueEditHint)}
             onEdit={editQueued}
             onRemove={() => conversationId && unqueue(conversationId, queued)}
@@ -988,7 +1145,7 @@ const ConversationInput = forwardRef<ChatInputHandle, ChatInputProps>(
               {!menuOpen && awaitedArgument && (
                 <CommandArgumentHint command={awaitedArgument} />
               )}
-              <InputWrapper>
+              <InputWrapper $disabled={disabled}>
                 {hasContext && (
                   <ContextBadgeContainer>
                     <ContextBadge
@@ -1026,7 +1183,7 @@ const ConversationInput = forwardRef<ChatInputHandle, ChatInputProps>(
                   </ContextBadgeContainer>
                 )}
                 {attachments.length > 0 && (
-                  <ComposerAttachments $top={`${attachmentTop}rem`}>
+                  <ComposerAttachments $withContext={hasContext}>
                     <ImageAttachments
                       images={attachments}
                       size={ATTACHMENT_SIZE}
@@ -1077,6 +1234,7 @@ const ConversationInput = forwardRef<ChatInputHandle, ChatInputProps>(
                   }
                   disabled={disabled}
                   rows={1}
+                  $hasHeader={hasHeader}
                   $paddingTop={paddingTop}
                   $paddingRight={paddingRight}
                   data-drawer-owns-escape={hasAttachmentDraft ? "" : undefined}
