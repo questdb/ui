@@ -53,22 +53,16 @@ export type PendingReconsentState = {
   connection: number
 }
 
-export type HandshakeState =
-  | "pending"
-  | "accepted_mcp"
-  | "accepted_chat"
-  | "awaiting_reconsent"
-  | "rejected"
-
 export type HeldReconsent = {
   connection: number
   ack: HelloAckMessage
   agent: AgentInfo
 }
 
+// What the console consented to. Whether the current connection may carry the
+// session is MCPBridgeClient.sessionAccepted.
 export type HandshakeConsentState = {
   contract: ConsentContract
-  handshakeState: HandshakeState
   connection: number
   heldReconsent: HeldReconsent | null
 }
@@ -143,29 +137,9 @@ export const createHandshakeConsentState = (
   initialContract: ConsentContract,
 ): HandshakeConsentState => ({
   contract: { ...initialContract },
-  handshakeState: "pending",
   connection: 0,
   heldReconsent: null,
 })
-
-export const applyConnectionStatusChange = (
-  state: HandshakeConsentState,
-  status: MCPBridgeClientStatus,
-): { state: HandshakeConsentState; clearedReconsent: boolean } => {
-  if (status === "connected") {
-    return { state, clearedReconsent: false }
-  }
-  const clearedReconsent = state.handshakeState === "awaiting_reconsent"
-  return {
-    clearedReconsent,
-    state: {
-      ...state,
-      heldReconsent: clearedReconsent ? null : state.heldReconsent,
-      handshakeState:
-        state.handshakeState === "rejected" ? "rejected" : "pending",
-    },
-  }
-}
 
 export const applyHelloAck = (
   prev: HandshakeConsentState,
@@ -185,7 +159,6 @@ export const applyHelloAck = (
           ...prev,
           connection,
           heldReconsent: null,
-          handshakeState: "rejected",
         },
       }
     case "require_reconsent":
@@ -197,7 +170,6 @@ export const applyHelloAck = (
           ...prev,
           connection,
           heldReconsent: { connection, ack, agent: decision.agent },
-          handshakeState: "awaiting_reconsent",
         },
       }
     case "accept_chat": {
@@ -212,7 +184,6 @@ export const applyHelloAck = (
           contract: decision.nextContract,
           connection,
           heldReconsent: null,
-          handshakeState: "accepted_chat",
         },
       }
     }
@@ -225,7 +196,6 @@ export const applyHelloAck = (
           ...prev,
           connection,
           heldReconsent: null,
-          handshakeState: "accepted_mcp",
         },
       }
     }
@@ -235,17 +205,9 @@ export const applyHelloAck = (
 export const confirmHeldReconsent = (
   prev: HandshakeConsentState,
   expectedConnection: number,
-  isConnected: boolean,
 ): ConfirmReconsentResult | null => {
   const { heldReconsent } = prev
-  if (
-    !heldReconsent ||
-    heldReconsent.connection !== expectedConnection ||
-    prev.handshakeState !== "awaiting_reconsent" ||
-    !isConnected
-  ) {
-    return null
-  }
+  if (heldReconsent?.connection !== expectedConnection) return null
   const { ack, agent } = heldReconsent
   const nextContract: ConfirmedChatContract = {
     mode: "chat",
@@ -260,21 +222,8 @@ export const confirmHeldReconsent = (
       ...prev,
       contract: nextContract,
       heldReconsent: null,
-      handshakeState: "accepted_chat",
     },
   }
-}
-
-export const handshakeToolCallRejection = (
-  handshakeState: HandshakeState,
-): string | null => {
-  if (handshakeState === "awaiting_reconsent") {
-    return RECONSENT_REQUIRED_CALL_RESULT
-  }
-  if (handshakeState !== "accepted_mcp" && handshakeState !== "accepted_chat") {
-    return HANDSHAKE_NOT_READY_CALL_RESULT
-  }
-  return null
 }
 
 // While re-consent is pending, show the acknowledged agent metadata verbatim

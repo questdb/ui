@@ -580,6 +580,25 @@ it("keeps a prepared prompt queued until the replacement socket acknowledges hel
   }
 })
 
+it("ignores what an agent reports on a new connection until its hello is accepted", async () => {
+  // Given a ready agent whose bridge reconnects
+  const { channel, reconnect } = await openNotebookChat()
+  const second = reconnect()
+  const before = channel!.getSnapshot()
+
+  // When a status arrives ahead of the hello acknowledgement
+  act(() => reportReady(second, { model: "early" }))
+
+  // Then it changes nothing, and the same status counts once hello is accepted
+  expect(channel!.getSnapshot()).toBe(before)
+  act(() => {
+    ack(second, true)
+    reportReady(second, { model: "accepted" })
+  })
+  expect(getLocalAgentChannel()).toBe(channel)
+  expect(channel!.getSnapshot().config?.model?.current).toBe("accepted")
+})
+
 it.each(["initial model only", "later model change"])(
   "sends a startup prompt once the agent is ready: %s",
   async (transition) => {

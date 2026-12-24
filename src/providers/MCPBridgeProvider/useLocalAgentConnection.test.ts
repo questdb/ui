@@ -62,32 +62,28 @@ const attachBridge = () => {
     label: "Local agent",
     cwd: "/tmp/workspace",
   }
+  // As MCPBridgeProvider does once it accepts the announced agent.
   const reconnect = (agent = defaultAgent, resumed?: boolean) =>
     act(() => {
       online = true
-      const ack: Partial<HelloAckMessage> = {
+      const ack: HelloAckMessage = {
+        v: EXPECTED_MCP_VERSION,
+        type: "hello_ack",
+        sessionId: "s1",
+        heartbeatIntervalMs: 5000,
+        seenToolCount: 0,
         agent,
         ...(resumed !== undefined && { resumed }),
       }
-      listeners.get("helloAck")?.(ack)
+      attachment.acceptHelloAck(ack)
     })
   reconnect()
   return {
     ...hook,
     initial,
     reconnect,
-    confirm: (agent = defaultAgent) =>
-      act(() => {
-        online = true
-        attachment.acceptHelloAck({
-          v: EXPECTED_MCP_VERSION,
-          type: "hello_ack",
-          sessionId: "s1",
-          heartbeatIntervalMs: 5000,
-          seenToolCount: 0,
-          agent,
-        })
-      }),
+    // As MCPBridgeProvider does while the user decides on another agent.
+    hold: () => act(attachment.clear),
     sent,
     detach: () => act(attachment.detach),
     pause: () => {
@@ -245,50 +241,6 @@ it("stops the turn a channel left running when its bridge comes back after the c
   }
 })
 
-it.each([
-  {
-    change: "workspace",
-    nextAgent: { id: "agent", label: "Local agent", cwd: "/tmp/other" },
-  },
-  {
-    change: "agent id",
-    nextAgent: {
-      id: "other-agent",
-      label: "Other agent",
-      cwd: "/tmp/workspace",
-    },
-  },
-])(
-  "holds channel activation on reconnect when $change changes and replays buffered status once confirmed",
-  ({ nextAgent }) => {
-    const bridge = attachBridge()
-    try {
-      // Given an active local agent channel
-      expect(bridge.result.current.channel?.info.cwd).toBe("/tmp/workspace")
-      bridge.pause()
-
-      // When reconnect announces a different workspace or agent id and sends agent_status while held
-      bridge.reconnect(nextAgent)
-      expect(bridge.result.current.channel).toBeNull()
-      bridge.receive({
-        v: EXPECTED_MCP_VERSION,
-        type: "agent_status",
-        state: "ready",
-        config: null,
-        error: null,
-      })
-      expect(bridge.result.current.channel).toBeNull()
-
-      // Then explicit confirmation activates the new channel with the buffered ready status
-      bridge.confirm(nextAgent)
-      expect(bridge.result.current.channel?.info).toEqual(nextAgent)
-      expect(bridge.result.current.channel?.getSnapshot().state).toBe("ready")
-    } finally {
-      bridge.detach()
-    }
-  },
-)
-
 it("does not reactivate or carry over left turns when reconnect after give-up changes workspace", () => {
   const bridge = attachBridge()
   try {
@@ -308,11 +260,11 @@ it("does not reactivate or carry over left turns when reconnect after give-up ch
       label: "Local agent",
       cwd: "/tmp/other-workspace",
     }
-    bridge.reconnect(otherWorkspace)
+    bridge.hold()
 
     // Then no channel is activated until confirmed, and old turns are not cancelled on the new workspace
     expect(bridge.result.current.channel).toBeNull()
-    bridge.confirm(otherWorkspace)
+    bridge.reconnect(otherWorkspace)
     expect(bridge.result.current.channel?.info).toEqual(otherWorkspace)
     expect(
       bridge.sent.filter((frame) => frame.type === "agent_cancel"),

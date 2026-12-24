@@ -1,7 +1,4 @@
-import {
-  diagnosticForAgent,
-  READ_DETAILS_WITHHELD,
-} from "../../utils/tools/agentReadPolicy"
+import { diagnosticForAgent } from "../../utils/tools/agentReadPolicy"
 import React, {
   createContext,
   useCallback,
@@ -24,11 +21,16 @@ import {
   EXPECTED_MCP_VERSION,
   type BridgeVersionMismatch,
 } from "../../utils/mcp/protocolVersion"
-import type { ToolCallMessage } from "../../utils/mcp/types"
+import type {
+  HelloAckMessage,
+  ToolCallMessage,
+  ToolResultPayload,
+} from "../../utils/mcp/types"
 import {
   PERMISSIONS_REVOKED_REASON,
   TOOL_DEADLINE_REASON,
 } from "../../utils/tools/toolStatus"
+import type { AgentInfo } from "../../utils/localAgent/protocol"
 import {
   type PendingPairAgent,
   clearLegacyLocalStorage,
@@ -80,17 +82,18 @@ import { DEFAULT_AGENT_LABEL } from "../../utils/mcp/pairValidation"
 import { setAgentEditAuthor } from "../../utils/notebooks/agentActivity"
 import {
   CHAT_MODE_NOT_CONFIRMED_ERROR,
+  HANDSHAKE_NOT_READY_CALL_RESULT,
+  RECONSENT_REQUIRED_CALL_RESULT,
+  type ConfirmedChatContract,
   type ConsentContract,
   type HelloAckDecision,
   type PendingConsentState,
   type PendingReconsentState,
-  applyConnectionStatusChange,
   applyHelloAck,
   confirmHeldReconsent,
   contractFromAgent,
   createHandshakeConsentState,
   evaluateHelloAck,
-  handshakeToolCallRejection,
   isConfirmedActiveConsent,
   resolveConfirmedConsent,
 } from "./consentContract"
@@ -187,6 +190,20 @@ const STOPPED_TURN_CALL_RESULT =
 // The answer to a chat-mode tool call with no active turn or conversation binding.
 const NO_ACTIVE_TURN_CALL_RESULT =
   "NO_ACTIVE_TURN: tool calls in agent chat require an active turn; nothing ran."
+
+const PERMISSION_REVOKED_CALL_RESULT =
+  "PERMISSION_REVOKED: the user revoked permissions mid-call. Re-check current permissions before retrying."
+
+const errorResult = (text: string): ToolResultPayload => ({
+  content: [{ type: "text", text }],
+  isError: true,
+})
+
+// A call lives until its answer has left or something ends it: Stop, the
+// agent's cancel, its deadline, or the end of its session. An ended call
+// answers nothing. A lowered permission stops only its work, and the live call
+// then answers that instead.
+type InflightCall = { life: AbortController; work: AbortController }
 
 type ActiveConnection = {
   client: MCPBridgeClient
@@ -321,7 +338,7 @@ export const MCPBridgeProvider: React.FC<{ children: React.ReactNode }> = ({
     validateSql,
   }
 
-  const inflightAbortersRef = useRef(new Map<string, AbortController>())
+  const inflightCallsRef = useRef(new Map<string, InflightCall>())
 
   const clientRef = useRef<MCPBridgeClient | null>(null)
   const activeConnectionRef = useRef<ActiveConnection | null>(null)
@@ -357,28 +374,24 @@ export const MCPBridgeProvider: React.FC<{ children: React.ReactNode }> = ({
       permissions: permissionsRef.current,
     })
     clientRef.current = client
-    const localAgent = attachLocalAgent(client, { deferHelloAck: true })
+    const localAgent = attachLocalAgent(client)
 
     let handshake = createHandshakeConsentState(nextContractRef.current)
     let editAuthor: string | undefined
 
-    const abortInflightToolCalls = () => {
-      for (const a of Array.from(inflightAbortersRef.current.values())) {
-        a.abort()
+    const endInflightCalls = () => {
+      for (const { life } of Array.from(inflightCallsRef.current.values())) {
+        life.abort()
       }
-      inflightAbortersRef.current.clear()
+      inflightCallsRef.current.clear()
     }
 
-    const confirmReconsent = (expectedConnection: number): boolean => {
-      const confirmed = confirmHeldReconsent(
-        handshake,
-        expectedConnection,
-        client.status === "connected",
-      )
-      if (!confirmed) return false
-      handshake = confirmed.state
-      nextContractRef.current = confirmed.nextContract
-      const { ack, agent } = confirmed
+    const acceptChat = (
+      ack: HelloAckMessage,
+      agent: AgentInfo,
+      nextContract: ConfirmedChatContract,
+    ) => {
+      nextContractRef.current = nextContract
       editAuthor = agent.label
       setLastError(null)
       const persistedAgent = markPendingPairConsented({
@@ -389,11 +402,18 @@ export const MCPBridgeProvider: React.FC<{ children: React.ReactNode }> = ({
       })
       setMcpClientName(null)
       setPairedAgent(persistedAgent ?? agent)
-      localAgent.acceptHelloAck(ack)
+      client.acceptSession(() => localAgent.acceptHelloAck(ack))
       if (opensAgentChatOnPairRef.current) {
         opensAgentChatOnPairRef.current = false
         emitLocalAgentPairedViaLink()
       }
+    }
+
+    const confirmReconsent = (expectedConnection: number): boolean => {
+      const confirmed = confirmHeldReconsent(handshake, expectedConnection)
+      if (!confirmed) return false
+      handshake = confirmed.state
+      acceptChat(confirmed.ack, confirmed.agent, confirmed.nextContract)
       return true
     }
 
@@ -407,9 +427,8 @@ export const MCPBridgeProvider: React.FC<{ children: React.ReactNode }> = ({
         attemptSawActiveRef.current = false
         setConsentInFlight(false)
       }
-      const next = applyConnectionStatusChange(handshake, s)
-      handshake = next.state
-      if (next.clearedReconsent) {
+      if (s !== "connected" && handshake.heldReconsent) {
+        handshake = { ...handshake, heldReconsent: null }
         setPendingReconsent(null)
       }
       setStatus(s)
@@ -429,7 +448,7 @@ export const MCPBridgeProvider: React.FC<{ children: React.ReactNode }> = ({
         editAuthor = undefined
         opensAgentChatOnPairRef.current = false
         attemptSawActiveRef.current = false
-        abortInflightToolCalls()
+        endInflightCalls()
         localAgent.clear()
         setPendingReconsent(null)
         setConsentInFlight(false)
@@ -447,8 +466,8 @@ export const MCPBridgeProvider: React.FC<{ children: React.ReactNode }> = ({
       if (transition.kind === "require_reconsent") {
         editAuthor = undefined
         attemptSawActiveRef.current = false
-        abortInflightToolCalls()
-        localAgent.holdForReconsent()
+        endInflightCalls()
+        localAgent.clear()
         setConsentInFlight(false)
         setConsentSucceeded(false)
         setLastError(null)
@@ -471,21 +490,7 @@ export const MCPBridgeProvider: React.FC<{ children: React.ReactNode }> = ({
       setLastError(null)
 
       if (transition.kind === "accept_chat") {
-        nextContractRef.current = transition.nextContract
-        const persistedAgent = markPendingPairConsented({
-          url,
-          token,
-          agent: transition.agent,
-          mcpClient: undefined,
-        })
-        setMcpClientName(null)
-        setPairedAgent(persistedAgent ?? transition.agent)
-        editAuthor = transition.agent.label
-        localAgent.acceptHelloAck(ack)
-        if (opensAgentChatOnPairRef.current) {
-          opensAgentChatOnPairRef.current = false
-          emitLocalAgentPairedViaLink()
-        }
+        acceptChat(ack, transition.agent, transition.nextContract)
       } else {
         markPendingPairConsented({
           url,
@@ -496,7 +501,7 @@ export const MCPBridgeProvider: React.FC<{ children: React.ReactNode }> = ({
         setMcpClientName(transition.clientName ?? null)
         setPairedAgent(null)
         editAuthor = mcpClientOf(transition.clientName)?.label
-        localAgent.clear()
+        client.acceptSession(localAgent.clear)
         opensAgentChatOnPairRef.current = false
       }
 
@@ -520,108 +525,63 @@ export const MCPBridgeProvider: React.FC<{ children: React.ReactNode }> = ({
       }
       const startedAt = Date.now()
       const requestConnection = handshake.connection
-      const handshakeRejection = handshakeToolCallRejection(
-        handshake.handshakeState,
-      )
-      if (handshakeRejection) {
-        void client.sendToolResult({
-          v: EXPECTED_MCP_VERSION,
-          type: "tool_result",
-          requestId: call.requestId,
-          content: [{ type: "text", text: handshakeRejection }],
-          isError: true,
+      const trackCall = (report: Record<string, unknown>) => {
+        if (!toolEvent) return
+        void trackEvent(toolEvent, {
+          ...notebookTelemetry,
+          ...report,
+          durationMs: Date.now() - startedAt,
         })
-        if (toolEvent) {
-          void trackEvent(toolEvent, {
-            ...notebookTelemetry,
-            outcome: "denied",
-            durationMs: Date.now() - startedAt,
-          })
-        }
+      }
+      const refuse = (text: string, outcome: "denied" | "aborted") => {
+        client.refuseToolCall(call.requestId, text)
+        trackCall({ outcome })
+      }
+      if (!client.sessionAccepted) {
+        refuse(
+          handshake.heldReconsent
+            ? RECONSENT_REQUIRED_CALL_RESULT
+            : HANDSHAKE_NOT_READY_CALL_RESULT,
+          "denied",
+        )
         return
       }
       const { conversationId } = call
-      const channel = getLocalAgentChannel()
-      const inChatMode =
-        handshake.handshakeState === "accepted_chat" ||
-        Boolean(channel?.isAttachedTo(client))
       const turn =
         conversationId === undefined
           ? undefined
-          : channel?.captureToolRequest(client, conversationId)
+          : getLocalAgentChannel()?.captureToolRequest(client, conversationId)
       // A stopped turn's call never runs: a tool that ignores the aborted
       // signal would still act, and what it reads would count as told.
       if (turn?.stopped) {
-        void client.sendToolResult({
-          v: EXPECTED_MCP_VERSION,
-          type: "tool_result",
-          requestId: call.requestId,
-          content: [{ type: "text", text: STOPPED_TURN_CALL_RESULT }],
-          isError: true,
-        })
-        if (toolEvent) {
-          void trackEvent(toolEvent, {
-            ...notebookTelemetry,
-            outcome: "aborted",
-            durationMs: Date.now() - startedAt,
-          })
-        }
+        refuse(STOPPED_TURN_CALL_RESULT, "aborted")
         return
       }
       // In chat mode, fail closed on any tool call without a live turn or
       // conversation binding so Stop and per-turn permission ceilings always hold.
-      if (inChatMode && !turn) {
-        void client.sendToolResult({
-          v: EXPECTED_MCP_VERSION,
-          type: "tool_result",
-          requestId: call.requestId,
-          content: [{ type: "text", text: NO_ACTIVE_TURN_CALL_RESULT }],
-          isError: true,
-        })
-        if (toolEvent) {
-          void trackEvent(toolEvent, {
-            ...notebookTelemetry,
-            outcome: "denied",
-            durationMs: Date.now() - startedAt,
-          })
-        }
+      if (handshake.contract.mode === "chat" && !turn) {
+        refuse(NO_ACTIVE_TURN_CALL_RESULT, "denied")
         return
       }
-      const aborter = new AbortController()
+      const life = new AbortController()
+      const work = new AbortController()
+      life.signal.addEventListener("abort", () =>
+        work.abort(life.signal.reason),
+      )
       if (editAuthor && editAuthor !== DEFAULT_AGENT_LABEL) {
-        setAgentEditAuthor(aborter.signal, editAuthor)
+        setAgentEditAuthor(work.signal, editAuthor)
       }
-      inflightAbortersRef.current.set(call.requestId, aborter)
+      inflightCallsRef.current.set(call.requestId, { life, work })
       const deadlineTimer =
         typeof call.deadlineMs === "number" && call.deadlineMs > 0
           ? window.setTimeout(
-              () => aborter.abort(TOOL_DEADLINE_REASON),
+              () => life.abort(TOOL_DEADLINE_REASON),
               call.deadlineMs,
             )
           : null
-      const sendRevokedErrorIfNeeded = (): boolean => {
-        if (!aborter.signal.aborted) return false
-        // The bridge does not know of a revocation: answer the call, so that
-        // the agent does not wait until its deadline.
-        if (aborter.signal.reason === PERMISSIONS_REVOKED_REASON) {
-          void client.sendToolResult({
-            v: EXPECTED_MCP_VERSION,
-            type: "tool_result",
-            requestId: call.requestId,
-            content: [
-              {
-                type: "text",
-                text: "PERMISSION_REVOKED: the user revoked permissions mid-call. Re-check current permissions before retrying.",
-              },
-            ],
-            isError: true,
-          })
-        }
-        return true
-      }
       const turnSignal = turn?.signal
-      const abortWithTurn = () => aborter.abort(turnSignal?.reason)
-      turnSignal?.addEventListener("abort", abortWithTurn, { once: true })
+      const endWithTurn = () => life.abort(turnSignal?.reason)
+      turnSignal?.addEventListener("abort", endWithTurn, { once: true })
       const { modelToolsClientFor, ...dispatchCtx } = dispatchCtxRef.current
       // A grant applies to the next prompt. A revocation applies immediately.
       // Write implies Read, so a restricted turn cannot acquire either.
@@ -656,7 +616,7 @@ export const MCPBridgeProvider: React.FC<{ children: React.ReactNode }> = ({
             setStatus: turn?.setStatus,
             onSuggestedQuery: turn?.onSuggestedQuery,
           }),
-          signal: aborter.signal,
+          signal: work.signal,
         },
         {
           permissionsNotice: permissionsNoticeRef.current.of(
@@ -668,95 +628,55 @@ export const MCPBridgeProvider: React.FC<{ children: React.ReactNode }> = ({
             handshake.connection === requestConnection,
         },
       )
-      void (async () => {
-        try {
-          const result = await dispatchMCPTool(call, toldOnSend.ctx)
-          if (sendRevokedErrorIfNeeded()) {
-            if (toolEvent) {
-              void trackEvent(toolEvent, {
-                ...notebookTelemetry,
-                outcome: "aborted",
-                durationMs: Date.now() - startedAt,
-              })
-            }
-            return
-          }
-          if (toolEvent) {
-            void trackEvent(toolEvent, {
-              ...notebookTelemetry,
-              ...classifyToolResult(result),
-              durationMs: Date.now() - startedAt,
-              ...(call.name === "apply_notebook_state"
-                ? applyNotebookStateLayoutMode(call.arguments)
-                : {}),
-            })
-          }
-          const readRevoked =
-            readAtStart && !dispatchCtxRef.current.getPermissions().read
-          const sent = await client.sendToolResult(
-            {
-              v: EXPECTED_MCP_VERSION,
-              type: "tool_result",
-              requestId: call.requestId,
-              content: readRevoked
-                ? [{ type: "text", text: READ_DETAILS_WITHHELD }]
-                : result.content,
-              isError: readRevoked || (result.isError ?? false),
-            },
-            aborter.signal,
-          )
-          if (!sent) {
-            sendRevokedErrorIfNeeded()
-            return
-          }
-          toldOnSend.settle(!readRevoked)
-        } catch (err) {
-          if (sendRevokedErrorIfNeeded()) {
-            if (toolEvent) {
-              void trackEvent(toolEvent, {
-                ...notebookTelemetry,
-                outcome: "aborted",
-                durationMs: Date.now() - startedAt,
-              })
-            }
-            return
-          }
-          if (toolEvent) {
-            void trackEvent(toolEvent, {
-              ...notebookTelemetry,
-              outcome: "dispatch_error",
-              durationMs: Date.now() - startedAt,
-            })
-          }
-          const message =
-            err instanceof Error ? err.message : "tool dispatch failed"
-          void client.sendToolResult({
+      const send = (result: ToolResultPayload, signal: AbortSignal) =>
+        client.sendToolResult(
+          {
             v: EXPECTED_MCP_VERSION,
             type: "tool_result",
             requestId: call.requestId,
-            content: [
-              {
-                type: "text",
-                text: diagnosticForAgent(
-                  readAtStart && dispatchCtxRef.current.getPermissions().read,
-                  `dispatch_error: ${message}`,
-                ),
-              },
-            ],
-            isError: true,
-          })
-        } finally {
-          toldOnSend.settle(false)
-          turnSignal?.removeEventListener("abort", abortWithTurn)
-          if (deadlineTimer !== null) window.clearTimeout(deadlineTimer)
-          inflightAbortersRef.current.delete(call.requestId)
+            content: result.content,
+            isError: result.isError ?? false,
+          },
+          signal,
+        )
+      const runAndAnswer = async () => {
+        let result: ToolResultPayload
+        let report: Record<string, unknown>
+        try {
+          result = await dispatchMCPTool(call, toldOnSend.ctx)
+          report = {
+            ...classifyToolResult(result),
+            ...(call.name === "apply_notebook_state"
+              ? applyNotebookStateLayoutMode(call.arguments)
+              : {}),
+          }
+        } catch (err) {
+          const message =
+            err instanceof Error ? err.message : "tool dispatch failed"
+          result = errorResult(
+            diagnosticForAgent(readAtStart, `dispatch_error: ${message}`),
+          )
+          report = { outcome: "dispatch_error" }
         }
-      })()
+        trackCall(work.signal.aborted ? { outcome: "aborted" } : report)
+        if (await send(result, work.signal)) {
+          toldOnSend.settle(true)
+        } else if (work.signal.reason === PERMISSIONS_REVOKED_REASON) {
+          // The bridge does not know of a revocation: answer the call, so that
+          // the agent does not wait until its deadline.
+          await send(errorResult(PERMISSION_REVOKED_CALL_RESULT), life.signal)
+        }
+      }
+      void runAndAnswer().finally(() => {
+        toldOnSend.settle(false)
+        turnSignal?.removeEventListener("abort", endWithTurn)
+        if (deadlineTimer !== null) window.clearTimeout(deadlineTimer)
+        inflightCallsRef.current.delete(call.requestId)
+      })
     })
 
     const offCancel = client.on("cancel", (msg) => {
-      const aborter = inflightAbortersRef.current.get(msg.requestId)
-      if (aborter) aborter.abort()
+      inflightCallsRef.current.get(msg.requestId)?.life.abort()
     })
 
     client.connect()
@@ -771,7 +691,7 @@ export const MCPBridgeProvider: React.FC<{ children: React.ReactNode }> = ({
       offHelloAck()
       offToolCall()
       offCancel()
-      abortInflightToolCalls()
+      endInflightCalls()
       // Disconnect before detaching localAgent so active turns emit
       // agent_cancel while the WebSocket is still open.
       client.disconnect()
@@ -827,8 +747,8 @@ export const MCPBridgeProvider: React.FC<{ children: React.ReactNode }> = ({
     // Calls already past the dispatcher gate keep running; abort them so a
     // revoked write doesn't complete and feed a stale success to the agent.
     if (isDowngrade) {
-      for (const aborter of Array.from(inflightAbortersRef.current.values())) {
-        aborter.abort(PERMISSIONS_REVOKED_REASON)
+      for (const { work } of Array.from(inflightCallsRef.current.values())) {
+        work.abort(PERMISSIONS_REVOKED_REASON)
       }
     }
   }, [])

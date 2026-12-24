@@ -306,7 +306,7 @@ const connectLocalAgent = async (
 
 const openBridge = (
   socket: MemorySocket,
-  { resumed = false, terminal = false } = {},
+  { resumed = false, terminal = false, cwd = "/tmp/mock" } = {},
 ) =>
   act(() => {
     socket.open()
@@ -322,7 +322,7 @@ const openBridge = (
             agent: {
               id: "mock-local",
               label: "Mock local agent",
-              cwd: "/tmp/mock",
+              cwd,
             },
           }),
     })
@@ -1377,6 +1377,97 @@ it.each(["Stop while reading", "Stop while queued", "replayed result"])(
     act(() => resumed.receive(toolCall("retry", "UPDATED")))
     await waitFor(() => expect(resultOf(resumed, "retry")?.isError).toBe(false))
     expect(await savedCell()).toBe("UPDATED")
+  },
+)
+
+const DELIVERED = {
+  "a result": /Sample notebook/,
+  "a thrown error": /^dispatch_error: storage read failed$/,
+  "a revoked result": /^PERMISSION_REVOKED: /,
+} as const
+
+it.each(
+  (Object.keys(DELIVERED) as Array<keyof typeof DELIVERED>).flatMap((outcome) =>
+    (["nothing", "Read revoked", "Stop", "another workspace"] as const).map(
+      (change) => ({ outcome, change }),
+    ),
+  ),
+)(
+  "sends $outcome that waits for a reconnect only while its call is live ($change)",
+  async ({ outcome, change }) => {
+    // Given a call whose answer is ready while the bridge reconnects
+    await db.buffers.clear()
+    await db.buffers.add({
+      id: 1,
+      label: "Sample notebook",
+      value: "",
+      position: 0,
+      notebookViewState: {
+        cells: [{ id: "c", position: 0, value: "SELECT 1" }],
+      },
+    })
+    await bufferStore.setActiveId(1)
+    const socket = await connectLocalAgent(true)
+    const turn = startStoppableTurn(socket)
+    const hold = gate()
+    const { getById } = bufferStore
+    vi.spyOn(bufferStore, "getById").mockImplementation((id) =>
+      getById(id).then(async (row) => {
+        await hold.promise
+        if (outcome === "a thrown error") throw new Error("storage read failed")
+        return row
+      }),
+    )
+    act(() => {
+      socket.receive(callOf("get_workspace_state", "waiting", {}))
+      socket.close(1006)
+    })
+    const dispatched = vi.mocked(dispatchMCPTool).mock.results.at(-1)
+      ?.value as ReturnType<typeof dispatchMCPTool>
+    await act(async () => {
+      await hold.release()
+      await dispatched.catch(() => undefined)
+    })
+    const revokeRead = () =>
+      userEvent.click(screen.getByRole("button", { name: "Revoke read" }))
+    if (outcome === "a revoked result") await revokeRead()
+
+    // When something ends or limits the call before the bridge is back
+    if (change === "Read revoked") await revokeRead()
+    if (change === "Stop") act(() => turn.stop())
+    act(() => {
+      document.dispatchEvent(new Event("visibilitychange"))
+    })
+    const next = sockets[1]
+    const changesWorkspace = change === "another workspace"
+    openBridge(next, {
+      resumed: !changesWorkspace,
+      ...(changesWorkspace && { cwd: "/tmp/other" }),
+    })
+    await act(flush)
+
+    // Then only the answer the call may still give reaches the agent, and
+    // confirming another workspace releases nothing of the earlier session
+    const answers = () =>
+      next.frames
+        .filter((f) => f.type === "tool_result")
+        .map((f) => (f.content as Array<{ text: string }>)[0].text)
+    const expected =
+      change === "Stop" || changesWorkspace
+        ? []
+        : [
+            expect.stringMatching(
+              DELIVERED[
+                change === "Read revoked" ? "a revoked result" : outcome
+              ],
+            ),
+          ]
+    expect(answers()).toEqual(expected)
+    if (changesWorkspace) {
+      await confirmAgentReconsent()
+      expect(getLocalAgentChannel()?.info.cwd).toBe("/tmp/other")
+      expect(answers()).toEqual([])
+    }
   },
 )
 

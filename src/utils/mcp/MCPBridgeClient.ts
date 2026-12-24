@@ -128,6 +128,10 @@ export class MCPBridgeClient {
   private permissions: Permissions
   private sessionId: string | null
   private ws: WebSocket | null = null
+  // The socket whose hello_ack the console accepted. It alone carries session
+  // frames either way, so a new socket or a new hello_ack starts unaccepted.
+  private acceptedSocket: WebSocket | null = null
+  private heldAgentStatus: AgentOutboundMessage | null = null
   private _status: MCPBridgeClientStatus = "disconnected"
   private _latencyMs: number | null = null
   private listeners = new Map<
@@ -235,30 +239,56 @@ export class MCPBridgeClient {
     this.setStatus("disconnected")
   }
 
-  // Queueing is not a write. Keep the request cancellable until hello_ack
-  // resumes its turn, or the connection is abandoned.
+  get sessionAccepted(): boolean {
+    return this.ws !== null && this.ws === this.acceptedSocket
+  }
+
+  // A helloAck listener, or the user's later consent, lets the session start.
+  // `activate` prepares its consumers before anything held reaches them.
+  acceptSession(activate: () => void): void {
+    this.acceptedSocket = this.ws
+    activate()
+    if (!this.sessionAccepted) return
+    const status = this.heldAgentStatus
+    this.heldAgentStatus = null
+    if (status) this.emit("agentMessage", status)
+    for (const finish of this.pendingResults) finish(true)
+  }
+
+  // Queueing is not a write: the result waits for an accepted session, and
+  // `signal` must cancel it for as long as it waits.
   async sendToolResult(
     msg: ToolResultMessage,
-    signal?: AbortSignal,
+    signal: AbortSignal,
   ): Promise<boolean> {
-    if (signal?.aborted || this._status === "disconnected") return false
+    if (signal.aborted || this._status === "disconnected") return false
     if (this.canSendAgentMessage()) return this.send(msg)
     return new Promise((resolve) => {
       const cancel = () => finish(false)
       const finish = (connected: boolean) => {
         this.pendingResults.delete(finish)
-        signal?.removeEventListener("abort", cancel)
+        signal.removeEventListener("abort", cancel)
         resolve(connected && this.send(msg))
       }
       this.pendingResults.add(finish)
-      signal?.addEventListener("abort", cancel, { once: true })
+      signal.addEventListener("abort", cancel, { once: true })
     })
   }
 
+  // Tells the agent only that its call did not run, so it needs no accepted
+  // session and never waits for one.
+  refuseToolCall(requestId: string, text: string): void {
+    this.send({
+      v: EXPECTED_MCP_VERSION,
+      type: "tool_result",
+      requestId,
+      content: [{ type: "text", text }],
+      isError: true,
+    } satisfies ToolResultMessage)
+  }
+
   canSendAgentMessage(): boolean {
-    return (
-      this._status === "connected" && this.ws?.readyState === WebSocket.OPEN
-    )
+    return this.sessionAccepted && this.ws?.readyState === WebSocket.OPEN
   }
 
   sendAgentMessage(msg: AgentInboundMessage): boolean {
@@ -375,7 +405,11 @@ export class MCPBridgeClient {
     // No strict `v` equality: `v` carries bridge semver; same-major drift
     // is tolerated, major mismatches arrive as close code 4004.
     if (isAgentOutboundMessage(parsed)) {
-      this.emit("agentMessage", parsed)
+      if (this.sessionAccepted) this.emit("agentMessage", parsed)
+      else if (this._status === "connected" && parsed.type === "agent_status") {
+        // The agent need not repeat a status sent while the user decides.
+        this.heldAgentStatus = parsed
+      }
       return
     }
     switch (parsed.type) {
@@ -386,6 +420,7 @@ export class MCPBridgeClient {
         this.emit("toolCall", parsed)
         return
       case "cancel":
+        // Only stops work, and the bridge may send it before hello_ack.
         this.emit("cancel", parsed)
         return
       case "ping":
@@ -451,6 +486,8 @@ export class MCPBridgeClient {
 
   private handleHelloAck(msg: HelloAckMessage): void {
     const socket = this.ws
+    this.acceptedSocket = null
+    this.heldAgentStatus = null
     this.clearHelloTimer()
     this.sessionId = msg.sessionId
     if (!this.everHadSession) {
@@ -468,14 +505,11 @@ export class MCPBridgeClient {
       "versionMismatch",
       isBridgeVersionMismatch(normalized.v) ? "minor" : null,
     )
-    this.setStatus("connected")
     this.emit("helloAck", normalized)
-    for (const finish of this.pendingResults) finish(true)
-    if (this.ws === socket) {
-      this.startHeartbeat(
-        normalized.heartbeatIntervalMs ?? HEARTBEAT_INTERVAL_MS,
-      )
-    }
+    // A listener can refuse the session by disconnecting.
+    if (this.ws !== socket) return
+    this.setStatus("connected")
+    this.startHeartbeat(normalized.heartbeatIntervalMs ?? HEARTBEAT_INTERVAL_MS)
   }
 
   private handlePong(msg: PongMessage): void {

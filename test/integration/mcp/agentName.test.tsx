@@ -546,6 +546,13 @@ describe("post-handshake agent consent contract", () => {
       // When a reconnect hello_ack changes the workspace or agent id
       act(() => {
         win.__mcpFakeWS.helloAck({ agent: nextAgent })
+        win.__mcpFakeWS.receive({
+          v: EXPECTED_MCP_VERSION,
+          type: "agent_status",
+          state: "ready",
+          config: null,
+          error: null,
+        })
         win.__mcpFakeWS.toolCall(
           "create_notebook",
           { label: "Blocked" },
@@ -578,8 +585,9 @@ describe("post-handshake agent consent contract", () => {
       // When the user confirms re-consent
       await userEvent.click(getHook("mcp-pair-consent-connect"))
 
-      // Then the channel, storage, and contract update so matching reconnects work seamlessly
+      // Then the channel, its status sent while held, storage, and contract update so matching reconnects work seamlessly
       expect(getLocalAgentChannel()?.info).toEqual(nextAgent)
+      expect(getLocalAgentChannel()?.getSnapshot().state).toBe("ready")
       expect(readPendingPair()).toMatchObject({
         consented: true,
         agent: nextAgent,

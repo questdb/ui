@@ -293,7 +293,8 @@ export class LocalAgentChannel {
   getSnapshot = (): LocalAgentSnapshot => this.snapshot
 
   // Transport readiness is separate from agent state and channel identity.
-  // The bridge publishes connected only after the hello acknowledgement.
+  // The client publishes connected only after the console judged the hello
+  // acknowledgement.
   isTransportReady = (): boolean =>
     !this.disposed && this.client.canSendAgentMessage()
 
@@ -445,9 +446,7 @@ export class LocalAgentChannel {
   }
 
   // Resolves once a prompt can be written, the user stops it, or the channel
-  // is released. The status turns connected just before the hello
-  // acknowledgement resumes or replaces this channel, so the check runs
-  // after that.
+  // is released.
   private transportReady(signal: AbortSignal | undefined): Promise<void> {
     if (this.isTransportReady() || this.disposed || signal?.aborted) {
       return Promise.resolve()
@@ -459,18 +458,12 @@ export class LocalAgentChannel {
         this.transportWaits.delete(done)
         resolve()
       }
-      const offStatus = this.client.on("status", () =>
-        queueMicrotask(() => {
-          if (this.isTransportReady()) done()
-        }),
-      )
+      const offStatus = this.client.on("status", () => {
+        if (this.isTransportReady()) done()
+      })
       signal?.addEventListener("abort", done, { once: true })
       this.transportWaits.add(done)
     })
-  }
-
-  isAttachedTo(client: MCPBridgeClient): boolean {
-    return !this.disposed && client === this.client
   }
 
   // Capture the exact turn at receipt, not when the tool eventually reports
@@ -479,7 +472,7 @@ export class LocalAgentChannel {
     client: MCPBridgeClient,
     conversationId: string,
   ): ToolRequestTurn | undefined {
-    if (!this.isAttachedTo(client)) return undefined
+    if (this.disposed || client !== this.client) return undefined
     // A request that arrives after Stop still belongs to the stopped turn
     // until the agent ends it: also once the local grace ended, and once the
     // next prompt is written.

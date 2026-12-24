@@ -93,6 +93,7 @@ const makeClient = () => {
       return lastSocket as unknown as WebSocket
     },
   })
+  client.on("helloAck", () => client.acceptSession(() => undefined))
   return {
     client,
     socket: () => {
@@ -281,13 +282,16 @@ describe("MCPBridgeClient", () => {
     handshake(client, socket(), "session-A")
     socket().dropFromServer()
     expect(client.status).toBe("reconnecting")
-    void client.sendToolResult({
-      v: EXPECTED_MCP_VERSION,
-      type: "tool_result",
-      requestId: "r1",
-      content: [{ type: "text", text: "{}" }],
-      isError: false,
-    })
+    void client.sendToolResult(
+      {
+        v: EXPECTED_MCP_VERSION,
+        type: "tool_result",
+        requestId: "r1",
+        content: [{ type: "text", text: "{}" }],
+        isError: false,
+      },
+      new AbortController().signal,
+    )
     vi.advanceTimersByTime(5000)
     // `socket()` returns the *latest* socket — the reconnect just created a
     // new one, so this is NOT the original socket from before the drop.
