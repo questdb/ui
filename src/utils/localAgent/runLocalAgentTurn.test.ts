@@ -87,6 +87,16 @@ const toolCall = (
   content: null,
 })
 
+const mcpToolCall = (
+  toolCallId: string,
+  title: string,
+  name: string | null = null,
+): Extract<AgentUpdate, { kind: "tool_call" }> => ({
+  ...toolCall(toolCallId, title),
+  name,
+  toolKind: "other",
+})
+
 const startTurn = (abortSignal?: AbortSignal) => {
   const setStatus = vi.fn<Parameters<StatusCallback>, void>()
   const streaming = {
@@ -162,7 +172,7 @@ describe("runLocalAgentTurn", () => {
 
       // When
       const { turn, setStatus } = startTurn()
-      bridge.update(toolCall("t1", title))
+      bridge.update(mcpToolCall("t1", title))
       bridge.update(toolCall("guardian_assessment:1", "Guardian Review"))
       const queryTurn = channel.captureToolRequest(
         bridge.client,
@@ -207,7 +217,7 @@ describe("runLocalAgentTurn", () => {
 
       // When
       const { turn, setStatus } = startTurn()
-      bridge.update(toolCall("t1", `mcp__questdb_console__${name}`))
+      bridge.update(mcpToolCall("t1", name, `mcp__questdb_console__${name}`))
       bridge.endTurn({
         outcome: "completed",
         stopReason: "end_turn",
@@ -219,6 +229,96 @@ describe("runLocalAgentTurn", () => {
       expect(setStatus.mock.calls).toEqual([[null]])
     },
   )
+
+  it("keeps own tool steps, diffs, and errors visible when titles mention questdb_console", async () => {
+    // Given a running turn with own edit and shell tools referencing questdb_console
+    const bridge = createFakeBridge()
+    activeChannel = connectChannel(bridge.client).channel
+    const { turn, setStatus } = startTurn()
+
+    // When the agent edits questdb_console.sql and greps for a QuestDB tool name
+    bridge.update({
+      ...toolCall("e1", "Edit questdb_console.sql"),
+      toolKind: "edit",
+      status: "in_progress",
+    })
+    bridge.update({
+      kind: "tool_call_update",
+      toolCallId: "e1",
+      title: null,
+      status: "completed",
+      error: null,
+      content: [
+        {
+          type: "diff",
+          path: "/tmp/questdb_console.sql",
+          oldText: "SELECT 1",
+          newText: "SELECT 2",
+        },
+      ],
+    })
+    bridge.update({
+      ...toolCall("c1", "grep mcp__questdb_console__run_query debug.log"),
+      status: "in_progress",
+    })
+    bridge.update({
+      kind: "tool_call_update",
+      toolCallId: "c1",
+      title: null,
+      status: "failed",
+      error: "exit status 1",
+      content: [{ type: "text", text: "no matches" }],
+    })
+    bridge.endTurn({
+      outcome: "completed",
+      stopReason: "end_turn",
+      usage: null,
+    })
+    await turn
+
+    // Then both own steps keep their diffs, output, and error with no bogus QuestDB status
+    const editStep = {
+      name: "Edit questdb_console.sql",
+      toolKind: "edit",
+      callId: "e1",
+    }
+    const editWithDiff = {
+      ...editStep,
+      diffs: [
+        {
+          path: "/tmp/questdb_console.sql",
+          oldText: "SELECT 1",
+          newText: "SELECT 2",
+        },
+      ],
+    }
+    const grepStep = {
+      name: "grep mcp__questdb_console__run_query debug.log",
+      toolKind: "execute",
+      callId: "c1",
+    }
+    const grepWithOutput = { ...grepStep, output: "no matches" }
+    expect(setStatus.mock.calls).toEqual([
+      [AIOperationStatus.UsingAgentTools, editStep],
+      [
+        AIOperationStatus.UsingAgentTools,
+        { ...editWithDiff, replaces: editStep },
+      ],
+      [AIOperationStatus.UsingAgentTools, { ...editWithDiff, ended: true }],
+      [AIOperationStatus.GeneratingResponse, { transient: true }],
+      [AIOperationStatus.UsingAgentTools, grepStep],
+      [
+        AIOperationStatus.UsingAgentTools,
+        { ...grepWithOutput, replaces: grepStep },
+      ],
+      [
+        AIOperationStatus.UsingAgentTools,
+        { ...grepWithOutput, failed: "exit status 1" },
+      ],
+      [AIOperationStatus.GeneratingResponse, { transient: true }],
+      [null],
+    ])
+  })
 
   it("marks the agent's own tool call failed with what it reported", async () => {
     // Given
@@ -539,11 +639,11 @@ describe("runLocalAgentTurn", () => {
     activeChannel = channel
     const { turn, setStatus } = startTurn()
     bridge.update({
-      ...toolCall("q1", "mcp.questdb_console.run_query"),
+      ...mcpToolCall("q1", "mcp.questdb_console.run_query"),
       status: "in_progress",
     })
     bridge.update({
-      ...toolCall("q2", "mcp.questdb_console.run_query"),
+      ...mcpToolCall("q2", "mcp.questdb_console.run_query"),
       status: "in_progress",
     })
     const query1 = channel.captureToolRequest(bridge.client, CONVERSATION_ID)

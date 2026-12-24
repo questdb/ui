@@ -1,16 +1,18 @@
 import { describe, expect, it } from "vitest"
+import sharedDefinitions from "../../consts/shared-definitions.json"
 import type { AgentUpdate } from "./protocol"
 import { classifyAgentToolCall, questdbToolName } from "./agentToolCalls"
 
 const toolCall = (
   title: string,
   name: string | null = null,
+  toolKind: string | null = "other",
 ): Extract<AgentUpdate, { kind: "tool_call" }> => ({
   kind: "tool_call",
   toolCallId: "call-1",
   title,
   name,
-  toolKind: "other",
+  toolKind,
   status: "pending",
   content: null,
 })
@@ -69,4 +71,105 @@ describe("classifyAgentToolCall", () => {
       "lookup",
     )
   })
+
+  it.each([
+    "execute",
+    "read",
+    "edit",
+    "delete",
+    "move",
+    "search",
+    "fetch",
+  ] as const)(
+    "keeps %s local action tool calls as own even when title or name mentions questdb_console or MCP",
+    (toolKind) => {
+      // Given
+      const calls = [
+        toolCall("Get tables", "mcp__questdb_console__get_tables", toolKind),
+        toolCall("mcp.questdb_console.run_query", null, toolKind),
+        toolCall("Run mcp_questdb_console_2650da13_run_query", null, toolKind),
+        toolCall("MCP: tool", null, toolKind),
+      ]
+
+      // When
+      const kinds = calls.map(classifyAgentToolCall)
+      const names = calls.map(questdbToolName)
+
+      // Then
+      expect(kinds).toEqual(["own", "own", "own", "own"])
+      expect(names).toEqual([null, null, null, null])
+    },
+  )
+
+  it.each([
+    {
+      label: "shell command reading a questdb_console log",
+      call: toolCall("cat questdb_console.log"),
+    },
+    {
+      label: "file read of a questdb_console config",
+      call: toolCall("Read questdb_console_config.json", null, null),
+    },
+    {
+      label: "file edit of a questdb_console SQL file",
+      call: toolCall("Edit questdb_console.sql"),
+    },
+    {
+      label: "grep mentioning a QuestDB MCP tool name",
+      call: toolCall("grep mcp__questdb_console__run_query debug.log"),
+    },
+    {
+      label: "anchored title with unknown questdb_console suffix",
+      call: toolCall("questdb_console_backup"),
+    },
+    {
+      label: "anchored Codex title with unknown tool name",
+      call: toolCall("mcp.questdb_console.constructor"),
+    },
+    {
+      label: "Antigravity title with unknown tool name",
+      call: toolCall("Run mcp_questdb_console_2650da13_not_a_tool"),
+    },
+    {
+      label: "non-QuestDB structured name with QuestDB-like title",
+      call: toolCall("mcp.questdb_console.run_query", "Bash"),
+    },
+    {
+      label: "non-QuestDB structured name with Cursor-like title",
+      call: toolCall("MCP: tool", "Bash"),
+    },
+    {
+      label: "non-QuestDB structured name without mcp prefix",
+      call: toolCall("Backup", "questdb_console_backup"),
+    },
+  ])("classifies $label as own", ({ call }) => {
+    // When
+    const kind = classifyAgentToolCall(call)
+    const name = questdbToolName(call)
+
+    // Then
+    expect(kind).toBe("own")
+    expect(name).toBeNull()
+  })
+
+  it.each(sharedDefinitions.map(({ name }) => name))(
+    "classifies known console tool %s across agent MCP formats",
+    (tool) => {
+      // Given
+      const calls = [
+        toolCall(tool, `mcp__questdb_console__${tool}`, "other"),
+        toolCall(`mcp.questdb_console.${tool}`, null, null),
+        toolCall(`questdb_console_${tool}`, null, "other"),
+        toolCall(`Run mcp_questdb_console_2650da13_${tool}`, null, null),
+      ]
+
+      // When
+      const kinds = calls.map(classifyAgentToolCall)
+      const names = calls.map(questdbToolName)
+
+      // Then
+      expect(kinds).toEqual(["questdb", "questdb", "questdb", "questdb"])
+      expect(names).toEqual([tool, tool, tool, tool])
+    },
+  )
 })
