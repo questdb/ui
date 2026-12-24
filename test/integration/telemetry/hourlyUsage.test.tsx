@@ -18,6 +18,13 @@ import { QuestProvider } from "../../../src/providers/QuestProvider"
 import { stop } from "../../../src/modules/ConsoleEventTracker"
 import type { StoreAction, StoreShape } from "../../../src/types"
 
+// The Console event sender polls IndexedDB every 5 seconds: 4,320 times over
+// the simulated hours. serverSettings.test.tsx covers it.
+vi.mock("../../../src/modules/ConsoleEventTracker/sendPipeline", () => ({
+  startPipeline: vi.fn(),
+  stopPipeline: vi.fn(),
+}))
+
 const HOUR = 3_600_000
 const stopEpics = new Subject<void>()
 
