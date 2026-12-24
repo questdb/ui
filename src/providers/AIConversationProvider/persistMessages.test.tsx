@@ -53,11 +53,13 @@ const message = (id: string): ConversationMessage => ({
 
 let actions!: ReturnType<typeof useAIConversationActions>
 let activeConversationId: string | null = null
+let conversationMetas = new Map<string, ConversationMeta>()
 let shownMessages: ConversationMessage[] = []
 const Probe = () => {
   actions = useAIConversationActions()
-  activeConversationId =
-    useAIConversation().chatWindowState.activeConversationId
+  const chat = useAIConversation()
+  activeConversationId = chat.chatWindowState.activeConversationId
+  conversationMetas = chat.conversationMetas
   shownMessages = useActiveConversationMessages()
   return null
 }
@@ -172,7 +174,9 @@ describe("persistMessages", () => {
       vi.spyOn(console, "error").mockImplementation(() => {})
 
       // When the user leaves chat A
-      await act(open)
+      await act(async () => {
+        await open()
+      })
 
       // Then the other chat opens and the user knows the reply was lost
       expect(activeConversationId).not.toBe("A")
@@ -368,5 +372,129 @@ describe("updateMessage previousSQL provenance", () => {
     expect(persisted?.previousSQL).toBe(priorSQL)
     expect(persisted?.previousSQLReadAccess).toBe(queryKeyReadAccess)
     expect(persisted?.previousSQLSchemaAccess).toBe(queryKeySchemaAccess)
+  })
+})
+
+describe("openChatWindow draft cleanup", () => {
+  const deferred = <T,>() => {
+    let resolve!: (value: T) => void
+    const promise = new Promise<T>((r) => {
+      resolve = r
+    })
+    return { promise, resolve }
+  }
+
+  it.each([
+    {
+      name: "openBlankChatWindow",
+      trigger: () => actions.openBlankChatWindow(),
+    },
+    {
+      name: "openOrCreateBlankChatWindow",
+      trigger: () => actions.openOrCreateBlankChatWindow(),
+    },
+    {
+      name: "openNotebookChat",
+      trigger: () => actions.openNotebookChat(1),
+    },
+    {
+      name: "handleGlyphClick",
+      trigger: () =>
+        actions.handleGlyphClick({
+          bufferId: 1,
+          queryKey: createQueryKey("SELECT 1", 0),
+        }),
+    },
+    {
+      name: "createConversation and openChatWindow",
+      trigger: async () => {
+        const draft = actions.createConversation({ tableId: 7 })
+        const opened = await actions.openChatWindow(draft.id)
+        expect(opened).toBe(false)
+      },
+    },
+  ])(
+    "does not strand an empty draft when $name runs while the active session is busy",
+    async ({ trigger }) => {
+      // Given an open chat whose turn is awaiting its storage snapshot
+      store.messages.set("A", [message("a1")])
+      const snapshotGate = deferred<{
+        meta: { id: string }
+        messages: unknown[]
+      }>()
+      vi.spyOn(aiConversationStore, "openSnapshot").mockReturnValueOnce(
+        snapshotGate.promise as ReturnType<
+          typeof aiConversationStore.openSnapshot
+        >,
+      )
+      renderComponent(
+        <Provider store={createStore(rootReducer, undefined)}>
+          <AIConversationProvider>
+            <Probe />
+          </AIConversationProvider>
+        </Provider>,
+      )
+      await act(() => actions.openChatWindow("A"))
+      const session = actions.getChatDispatchState("A")!.session
+      const turnPromise = session.beginTurn(() => {})
+      expect(session.busy).toBe(true)
+
+      // When a caller tries to create and open another chat while A is busy
+      await act(async () => {
+        await trigger()
+      })
+
+      // Then chat A stays active and no zero-message draft is stranded
+      expect(activeConversationId).toBe("A")
+      expect(conversationMetas.size).toBe(0)
+
+      snapshotGate.resolve({ meta: { id: "A" }, messages: [message("a1")] })
+      const turn = await turnPromise
+      turn?.release()
+      expect(conversationMetas.size).toBe(0)
+    },
+  )
+
+  it("discards a competing draft without dropping the draft currently being opened", async () => {
+    // Given chat A with an unsaved edit whose outgoing save pauses on switch
+    store.messages.set("A", [message("a1")])
+    const saveGate = deferred<unknown[]>()
+    store.saveMessages.mockReturnValueOnce(saveGate.promise)
+    renderComponent(
+      <Provider store={createStore(rootReducer, undefined)}>
+        <AIConversationProvider>
+          <Probe />
+        </AIConversationProvider>
+      </Provider>,
+    )
+    await act(() => actions.openChatWindow("A"))
+    act(() => actions.addMessage(message("a2")))
+
+    // When switching to draft1 pauses, a duplicate open of draft1 and a competing draft both fail
+    let draft1Id = ""
+    let opening!: Promise<boolean>
+    act(() => {
+      const draft1 = actions.createConversation({ tableId: 1 })
+      draft1Id = draft1.id
+      opening = actions.openChatWindow(draft1.id)
+    })
+    let duplicateOpened = true
+    let competingOpened = true
+    await act(async () => {
+      duplicateOpened = await actions.openChatWindow(draft1Id)
+      const competing = actions.createConversation({ tableId: 2 })
+      competingOpened = await actions.openChatWindow(competing.id)
+      await actions.openBlankChatWindow()
+    })
+    expect(duplicateOpened).toBe(false)
+    expect(competingOpened).toBe(false)
+
+    // Then once A finishes saving, only draft1 opens and no competing draft remains
+    await act(async () => {
+      saveGate.resolve([message("a1"), message("a2")])
+      expect(await opening).toBe(true)
+    })
+    expect(activeConversationId).toBe(draft1Id)
+    expect(Array.from(conversationMetas.keys())).toEqual([draft1Id])
   })
 })

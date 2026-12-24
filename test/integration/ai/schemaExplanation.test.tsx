@@ -6,12 +6,18 @@ import {
   getByHook,
   getAllByHook,
   queryByHook,
+  seedChat,
+  openChat,
+  sendMessage,
+  gate,
 } from "./support/chatHarness"
 import { describe, expect, it, vi } from "vitest"
 import React from "react"
 import userEvent from "@testing-library/user-event"
 import { Button } from "../../../src/components/Button"
 import { useAIQuickActions } from "../../../src/hooks/useAIQuickActions"
+import { useAIConversation } from "../../../src/providers/AIConversationProvider"
+import { aiConversationStore } from "../../../src/store/aiConversations"
 import { act, fireEvent, screen, waitFor } from "@testing-library/react"
 import {
   raw,
@@ -179,5 +185,75 @@ it.each(["Explain schema", "Ask AI about the warning"])(
     expect(server.requests).toHaveLength(1)
     expect(getAllByHook("chat-message-user")).toHaveLength(1)
     expect(getAllByHook("chat-message-assistant")).toHaveLength(1)
+  },
+)
+
+it.each(["Explain schema", "Ask AI about the warning"])(
+  "does not strand a draft or send a prompt when %s cannot open during a busy turn",
+  async (action) => {
+    // Given an open chat whose turn is paused in openSnapshot (session.busy, not blocking status)
+    const existing = await seedChat("Active chat")
+    const server = chatServer("openai", [
+      fixtures.createFinalResponse("openai", "Reply for active chat."),
+    ])
+    server.other = (request) => {
+      const url = new URL(request.url)
+      if (url.pathname.endsWith(".md"))
+        return new Response("## Detect suspended tables\nResume the WAL.")
+      const query = url.searchParams.get("query") ?? ""
+      if (query.startsWith("tables()")) return Response.json(raw([table()]))
+      if (query.startsWith("SHOW CREATE"))
+        return Response.json(
+          raw([{ ddl: "CREATE TABLE trades (price DOUBLE);" }]),
+        )
+      throw new Error(`Unexpected request: ${url}`)
+    }
+    let chat!: ReturnType<typeof useAIConversation>
+    let quickActions!: ReturnType<typeof useAIQuickActions>
+    const Capture = () => {
+      chat = useAIConversation()
+      quickActions = useAIQuickActions()
+      return null
+    }
+    renderChat("openai", <Capture />)
+    await openChat()
+    await screen.findByText("Question about Active chat")
+
+    const snapshotGate = gate()
+    const realOpenSnapshot =
+      aiConversationStore.openSnapshot.bind(aiConversationStore)
+    let snapshotStarted!: () => void
+    const snapshotEntered = new Promise<void>((resolve) => {
+      snapshotStarted = resolve
+    })
+    const openSnapshotSpy = vi
+      .spyOn(aiConversationStore, "openSnapshot")
+      .mockImplementationOnce(async (...args) => {
+        snapshotStarted()
+        await snapshotGate.promise
+        return realOpenSnapshot(...args)
+      })
+
+    try {
+      await sendMessage("Follow up")
+      await snapshotEntered
+
+      // When the table quick action runs while active chat's session is busy
+      await act(() =>
+        action === "Explain schema"
+          ? quickActions.handleExplainSchema(1, "trades", "table")
+          : quickActions.handleAskAIForHealthIssue(1, "trades", suspended),
+      )
+      expect(chat.chatWindowState.activeConversationId).toBe(existing.id)
+      expect(Array.from(chat.conversationMetas.keys())).toEqual([existing.id])
+    } finally {
+      openSnapshotSpy.mockRestore()
+      await snapshotGate.release()
+    }
+
+    // Then the active chat completes alone with no stranded draft and no second prompt
+    await screen.findByText("Reply for active chat.")
+    expect(Array.from(chat.conversationMetas.keys())).toEqual([existing.id])
+    expect(server.requests).toHaveLength(1)
   },
 )

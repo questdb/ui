@@ -121,7 +121,7 @@ type AIConversationContextType = {
   openChatWindow: (
     conversationId: ConversationId,
     options?: { loadMessages?: boolean },
-  ) => Promise<void>
+  ) => Promise<boolean>
   openOrCreateBlankChatWindow: () => Promise<void>
   openBlankChatWindow: () => Promise<void>
   closeChatWindow: () => void
@@ -361,7 +361,7 @@ export const AIConversationProvider: React.FC<{
     dispatch,
   ])
 
-  const isOpeningChatWindowRef = useRef(false)
+  const openingConversationIdRef = useRef<ConversationId | null>(null)
   const pendingSubmissions = useRef(new Set<ConversationId>())
   const setHasPendingSubmission = useCallback(
     (id: ConversationId, pending: boolean) => {
@@ -372,7 +372,8 @@ export const AIConversationProvider: React.FC<{
   )
   const getChatDispatchState = useCallback((id: ConversationId) => {
     const session = sessionRef.current
-    if (isOpeningChatWindowRef.current || session?.id !== id) return null
+    if (openingConversationIdRef.current !== null || session?.id !== id)
+      return null
     const draft = draftsRef.current.get(id)
     return {
       owner: session.owner,
@@ -732,7 +733,7 @@ export const AIConversationProvider: React.FC<{
           persistIfIdle &&
           session.messages !== before &&
           !session.busy &&
-          !isOpeningChatWindowRef.current
+          openingConversationIdRef.current === null
         ) {
           void session.commit(false)
         }
@@ -825,6 +826,7 @@ export const AIConversationProvider: React.FC<{
       if (draftsRef.current.has(session.id)) {
         setDraft(session.id)
         userActionDigestsRef.current.delete(session.id)
+        renamedChatsRef.current.delete(session.id)
       } else {
         void aiConversationStore
           .discardLegacyDraft(session.id)
@@ -836,31 +838,56 @@ export const AIConversationProvider: React.FC<{
     [setDraft],
   )
 
+  const discardUnopenedDraft = useCallback(
+    (conversationId: ConversationId) => {
+      const draft = draftsRef.current.get(conversationId)
+      if (
+        !draft ||
+        draft.hasMessages ||
+        sessionRef.current?.id === conversationId ||
+        openingConversationIdRef.current === conversationId ||
+        pendingSubmissions.current.has(conversationId)
+      )
+        return
+      setDraft(conversationId)
+      userActionDigestsRef.current.delete(conversationId)
+      renamedChatsRef.current.delete(conversationId)
+    },
+    [setDraft],
+  )
+
   const openChatWindow = useCallback(
     async (
       conversationId: ConversationId,
       options?: { loadMessages?: boolean },
-    ) => {
+    ): Promise<boolean> => {
       const loadMessages = options?.loadMessages ?? true
 
-      if (isOpeningChatWindowRef.current) return
+      if (openingConversationIdRef.current !== null) {
+        discardUnopenedDraft(conversationId)
+        return false
+      }
       const previous = sessionRef.current
       const prevId = previous?.id
-      if (previous?.busy && prevId !== conversationId) return
+      if (previous?.busy && prevId !== conversationId) {
+        discardUnopenedDraft(conversationId)
+        return false
+      }
       if (
         prevId === conversationId &&
         !chatWindowState.isHistoryOpen &&
         activeSidebar?.type === "aiChat"
       )
-        return
+        return true
 
-      isOpeningChatWindowRef.current = true
+      openingConversationIdRef.current = conversationId
       if (prevId !== conversationId) {
         // Revoke dispatch ownership before the outgoing transcript is saved.
         previous?.revokeDispatch()
         setIsLoadingMessages(true)
       }
 
+      let opened = false
       try {
         const switching = previous && prevId !== conversationId
         let saved = switching ? await previous.commit(false) : null
@@ -882,7 +909,7 @@ export const AIConversationProvider: React.FC<{
             // A chat can always be left: a failed save has told the user, and
             // what it could not store goes with the session.
             while (previous.dirty && saved !== "storageError") {
-              if (sessionRef.current?.id !== previous.id) return
+              if (sessionRef.current?.id !== previous.id) return false
               saved = await previous.commit(false)
             }
             discardEmptyDraft(previous)
@@ -903,8 +930,11 @@ export const AIConversationProvider: React.FC<{
         }))
         dispatch(actions.console.pushSidebarHistory({ type: "aiChat" }))
         void trackEvent(ConsoleEvent.AI_CHAT_OPEN)
+        opened = true
+        return true
       } finally {
-        isOpeningChatWindowRef.current = false
+        openingConversationIdRef.current = null
+        if (!opened) discardUnopenedDraft(conversationId)
         setIsLoadingMessages(false)
       }
     },
@@ -912,8 +942,22 @@ export const AIConversationProvider: React.FC<{
       activeSidebar,
       chatWindowState,
       discardEmptyDraft,
+      discardUnopenedDraft,
+      dispatch,
       showConversationMessages,
     ],
+  )
+
+  const openNewConversation = useCallback(
+    async (options: Parameters<typeof createConversation>[0]) => {
+      if (openingConversationIdRef.current !== null || sessionRef.current?.busy)
+        return null
+      const created = createConversation(options)
+      if (!(await openChatWindow(created.id, { loadMessages: false })))
+        return null
+      return created
+    },
+    [createConversation, openChatWindow],
   )
 
   const closeChatWindow = useCallback(() => {
@@ -941,16 +985,16 @@ export const AIConversationProvider: React.FC<{
         await openChatWindow(existing.id)
         return
       }
-      const newConversation = createConversation({
+      await openNewConversation({
         bufferId: options.bufferId,
         queryKey: options.queryKey,
       })
-      await openChatWindow(newConversation.id)
     },
     [
       closeChatWindow,
       findConversationByQuery,
-      createConversation,
+      openChatWindow,
+      openNewConversation,
       activeConversationId,
       activeSidebar,
     ],
@@ -979,30 +1023,30 @@ export const AIConversationProvider: React.FC<{
       return
     }
 
-    const blankConversation = createConversation({})
-    await openChatWindow(blankConversation.id)
+    await openNewConversation({})
   }, [
     chatWindowState.activeConversationId,
     conversationMetas,
     conversationMetasArray,
     openChatWindow,
-    createConversation,
+    openNewConversation,
   ])
 
   const openBlankChatWindow = useCallback(async () => {
-    const blankConversation = createConversation({})
-    await openChatWindow(blankConversation.id, { loadMessages: false })
-  }, [createConversation, openChatWindow])
+    await openNewConversation({})
+  }, [openNewConversation])
 
   const openNotebookChat = useCallback(
     async (notebookBufferId: number): Promise<void> => {
       const existing = findNotebookChat(notebookBufferId)
-      if (existing) return openChatWindow(existing.id)
+      if (existing) {
+        await openChatWindow(existing.id)
+        return
+      }
 
-      const created = createConversation({ notebookBufferId })
-      await openChatWindow(created.id, { loadMessages: false })
+      await openNewConversation({ notebookBufferId })
     },
-    [findNotebookChat, createConversation, openChatWindow],
+    [findNotebookChat, openChatWindow, openNewConversation],
   )
 
   const openHistoryView = useCallback(() => {

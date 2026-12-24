@@ -129,7 +129,7 @@ export const useAIQuickActions = () => {
     const existingConversation = findConversationByTableId(id)
 
     if (existingConversation) {
-      await openChatWindow(existingConversation.id)
+      if (!(await openChatWindow(existingConversation.id))) return
       if (!canContinue(abortSignal)) return
 
       const result = await runTurn(
@@ -164,10 +164,9 @@ export const useAIQuickActions = () => {
     const conversation = createConversation({
       tableId: id,
     })
-    if (!canContinue(abortSignal)) return
 
     void updateConversationName(conversation.id, `${name} schema explanation`)
-    await openChatWindow(conversation.id)
+    if (!(await openChatWindow(conversation.id))) return
     if (!canContinue(abortSignal)) return
 
     void runTurn(
@@ -253,7 +252,7 @@ export const useAIQuickActions = () => {
     const existingConversation = findConversationByTableId(tableId)
 
     if (existingConversation) {
-      await openChatWindow(existingConversation.id)
+      if (!(await openChatWindow(existingConversation.id))) return
       if (!canContinue(abortSignal)) return
 
       const result = await runTurn(
@@ -293,13 +292,12 @@ export const useAIQuickActions = () => {
     const conversation = createConversation({
       tableId,
     })
-    if (!canContinue(abortSignal)) return
 
     void updateConversationName(
       conversation.id,
       `${tableName}: ${issue.message}`,
     )
-    await openChatWindow(conversation.id)
+    if (!(await openChatWindow(conversation.id))) return
     if (!canContinue(abortSignal)) return
 
     void runTurn(
