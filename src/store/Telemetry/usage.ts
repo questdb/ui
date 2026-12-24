@@ -2,19 +2,6 @@ import { TelemetryTable } from "../../consts"
 import { Type, type Client } from "../../utils/questdb"
 import { TELEMETRY_QUERY_OPTIONS } from "../../utils/telemetryQueries"
 
-// TelemetryReader uses the configured system table prefix, not always "sys.".
-export const readWalTable = async (quest: Pick<Client, "query">) => {
-  const result = await quest.query<{ value: string }>(
-    "SELECT value FROM (SHOW PARAMETERS) WHERE property_path = 'cairo.system.table.prefix'",
-    TELEMETRY_QUERY_OPTIONS,
-  )
-  const prefix = result.type === Type.DQL ? result.data[0]?.value : undefined
-  // QuestDB table names cannot contain a double quote.
-  if (typeof prefix !== "string" || prefix.includes('"'))
-    throw new Error("Invalid telemetry table prefix")
-  return `${prefix}telemetry_wal`
-}
-
 // Match TelemetryReader.buildUsageSql. In place of Core's timestamp binds,
 // use Long.MIN_VALUE + 1 for missing history and the instance's UTC clock.
 const usageQuery = (walTable: string, since?: string) => {

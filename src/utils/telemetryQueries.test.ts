@@ -1,10 +1,12 @@
 import "../test/stubBrowserGlobals"
+import { parameterResponse } from "../test/serverParameters"
 import { afterEach, describe, expect, it, vi } from "vitest"
 import { authSessionState } from "../modules/OAuth2/authSessionState"
 import type { AuthPayload } from "../modules/OAuth2/types"
 import { Client } from "./questdb/client"
+import { getCopyEnabled, getServerParameters } from "./questdb/serverParameters"
 import {
-  queryTelemetryConfig,
+  readTelemetryConfig,
   TELEMETRY_STARTUP_QUERY_OPTIONS,
 } from "./telemetryQueries"
 
@@ -15,6 +17,21 @@ const token = (expiresIn = 300_000): AuthPayload => ({
   expires_at: new Date(Date.now() + expiresIn).toISOString(),
 })
 
+const isParameterQuery = (input: string) =>
+  new URL(input, location.href).searchParams
+    .get("query")
+    ?.includes("SHOW PARAMETERS")
+
+const configResponse = () =>
+  Response.json({
+    columns: [
+      { name: "id", type: "STRING" },
+      { name: "enabled", type: "BOOLEAN" },
+    ],
+    dataset: [["instance", true]],
+    count: 1,
+  })
+
 afterEach(() => {
   authSessionState.endSession()
   vi.restoreAllMocks()
@@ -22,30 +39,109 @@ afterEach(() => {
 })
 
 describe("telemetry config queries", () => {
-  it("uses the non-interactive options shared by startup and settings saves", async () => {
+  it("shares only concurrent parameter reads from the same login", async () => {
+    // Given two callers at startup and a response that arrives after logout
+    const client = new Client()
+    const query = vi.spyOn(client, "query")
+    let copyAvailable = true
+    vi.stubGlobal("fetch", () =>
+      Promise.resolve(
+        copyAvailable
+          ? parameterResponse()
+          : Response.json({
+              columns: [{ name: "property_path" }, { name: "value" }],
+              dataset: [["cairo.sql.copy.root", "null"]],
+              count: 1,
+            }),
+      ),
+    )
+
+    // When
+    const first = getServerParameters(client, { background: true })
+    expect(getServerParameters(client, { background: true })).toBe(first)
+    authSessionState.endSession()
+    const next = getServerParameters(client, { background: true })
+    const csv = getCopyEnabled(client)
+
+    // Then
+    expect(next).not.toBe(first)
+    await Promise.allSettled([first, next])
+    expect(await csv).toBe(true)
+    expect(query).toHaveBeenCalledTimes(2)
+    copyAvailable = false
+    expect((await next).copyEnabled).toBe(true)
+    // The import panel can mount after the startup check has already completed.
+    expect(await getCopyEnabled(client)).toBe(true)
+    expect(query).toHaveBeenCalledTimes(2)
+    expect(
+      (await getServerParameters(client, { background: true })).copyEnabled,
+    ).toBe(false)
+    expect(await getCopyEnabled(client)).toBe(false)
+    expect(query).toHaveBeenCalledTimes(3)
+  })
+
+  it("keeps both reads in the background and accepts case-insensitive server flags", async () => {
+    // Given an enabled installation with QDB_TELEMETRY_DISABLE_COMPLETELY=FALSE
     authSessionState.setAuthPayload(token())
     const client = new Client()
     const query = vi.spyOn(client, "query")
-    let finish!: (response: Response) => void
-    vi.stubGlobal(
-      "fetch",
-      vi.fn(
-        () =>
-          new Promise<Response>((resolve) => {
-            finish = resolve
-          }),
-      ),
+    const params = Promise.withResolvers<Response>()
+    vi.stubGlobal("fetch", (input: string) =>
+      isParameterQuery(input)
+        ? params.promise
+        : Promise.resolve(configResponse()),
     )
-    const pending = queryTelemetryConfig(client)
-    await vi.waitFor(() => expect(fetch).toHaveBeenCalledOnce())
-    expect(query).toHaveBeenCalledWith("telemetry_config limit -1", {
-      refreshAuth: false,
-      background: true,
-    })
+
+    // When
+    const pending = readTelemetryConfig(client)
+    const options = { refreshAuth: false, background: true }
+    expect(query).toHaveBeenCalledWith("telemetry_config limit -1", options)
+    expect(query).toHaveBeenCalledWith(
+      expect.stringContaining("SHOW PARAMETERS"),
+      options,
+    )
     expect(client.hasActiveRequests()).toBe(false)
     expect(client.hasSentRequests()).toBe(false)
-    finish(new Response(JSON.stringify({ columns: [], dataset: [], count: 0 })))
-    await expect(pending).resolves.toMatchObject({ type: "dql", count: 0 })
+    params.resolve(parameterResponse("FALSE", "other."))
+
+    // Then
+    await expect(pending).resolves.toEqual({
+      config: { id: "instance", enabled: true },
+      walTable: "other.telemetry_wal",
+    })
+  })
+
+  it.each(
+    [
+      [],
+      ["true"],
+      ["false", "true"],
+      ["false", "false"],
+      [null],
+      ["invalid"],
+    ].map((values) => [values] as const),
+  )("does not authorize telemetry from %j", async (values) => {
+    // Given a stale enabled row and no unambiguous permission
+    const client = {
+      query: vi.fn().mockImplementation((sql: string) => {
+        const data = sql.includes("SHOW PARAMETERS")
+          ? values.map((value) => ({
+              property_path: "telemetry.disable.completely",
+              value,
+            }))
+          : [{ id: "persisted-id", enabled: true }]
+        return Promise.resolve({ type: "dql", data, count: data.length })
+      }),
+    }
+    // When
+    const result = readTelemetryConfig(client)
+    // Then an explicit opt-out stops the loop; a failed read can be retried.
+    if (values.length === 1 && values[0] === "true")
+      await expect(result).resolves.toBeUndefined()
+    else
+      await expect(result).rejects.toThrow(
+        "Cannot verify telemetry configuration",
+      )
   })
 
   it.each(["near expiry", "rejected bearer"])(
@@ -63,12 +159,12 @@ describe("telemetry config queries", () => {
         "fetch",
         vi.fn(() => Promise.resolve(new Response("", { status: 401 }))),
       )
-      await expect(queryTelemetryConfig(client)).rejects.toMatchObject({
+      await expect(readTelemetryConfig(client)).rejects.toMatchObject({
         authRefreshUnavailable: true,
         requestNotSent: true,
       })
       expect(refresh).not.toHaveBeenCalled()
-      expect(fetch).toHaveBeenCalledTimes(scenario === "near expiry" ? 0 : 1)
+      expect(fetch).toHaveBeenCalledTimes(scenario === "near expiry" ? 0 : 2)
       expect(session.isCurrent()).toBe(true)
       expect(authSessionState.getAuthPayload()).toBe(payload)
       expect(authSessionState.hasRefreshFailed()).toBe(false)
@@ -96,29 +192,32 @@ describe("telemetry config queries", () => {
       client.refreshTokenMethod = refresh
       vi.stubGlobal(
         "fetch",
-        vi.fn(() =>
+        vi.fn((input: string) =>
           Promise.resolve(
-            new Response(
-              JSON.stringify({ columns: [], dataset: [], count: 0 }),
-            ),
+            isParameterQuery(input) ? parameterResponse() : configResponse(),
           ),
         ),
       )
 
-      // When the console reads the telemetry config at startup
-      const response = queryTelemetryConfig(
+      // When the console reads both parts of the config at startup
+      const response = readTelemetryConfig(
         client,
         TELEMETRY_STARTUP_QUERY_OPTIONS,
       )
 
-      // Then the read is sent, renewing the token first if it is due, instead
-      // of leaving Metrics unavailable for the rest of the login
-      await expect(response).resolves.toMatchObject({ type: "dql" })
-      expect(fetch).toHaveBeenCalledOnce()
-      expect(vi.mocked(fetch).mock.calls[0][1]?.headers).toMatchObject({
-        Authorization:
-          scenario === "near expiry" ? "Bearer renewed" : "Bearer idle-session",
+      // Then both requests share a single renewal if it is due.
+      await expect(response).resolves.toMatchObject({
+        config: { enabled: true },
+        walTable: "sys.telemetry_wal",
       })
+      expect(fetch).toHaveBeenCalledTimes(2)
+      for (const [, init] of vi.mocked(fetch).mock.calls)
+        expect(init?.headers).toMatchObject({
+          Authorization:
+            scenario === "near expiry"
+              ? "Bearer renewed"
+              : "Bearer idle-session",
+        })
       expect(refresh).toHaveBeenCalledTimes(scenario === "near expiry" ? 1 : 0)
       expect(client.hasActiveRequests()).toBe(false)
     },

@@ -10,6 +10,7 @@ import { Subject } from "rxjs"
 import { takeUntil } from "rxjs/operators"
 import { ThemeProvider } from "styled-components"
 import { darkTheme } from "../../../src/theme"
+import { parameterResponse } from "../../../src/test/serverParameters"
 import rootReducer from "../../../src/store/reducers"
 import rootEpic from "../../../src/store/epics"
 import { SettingsProvider } from "../../../src/providers/SettingsProvider"
@@ -73,7 +74,8 @@ describe("Hourly usage telemetry", () => {
       ]
       let enabled = true
       let disabledReads = 0
-      let prefixReads = 0
+      let currentPrefix = prefix
+      const parameterReads: string[] = []
       const uploads: unknown[] = []
       let checks = 0
       let reports = 0
@@ -109,12 +111,9 @@ describe("Hourly usage telemetry", () => {
             [["instance-id", enabled]],
           )
         }
-        if (
-          sql ===
-          "SELECT value FROM (SHOW PARAMETERS) WHERE property_path = 'cairo.system.table.prefix'"
-        ) {
-          prefixReads++
-          return dql(["value:STRING"], [[prefix]])
+        if (sql?.includes("SHOW PARAMETERS")) {
+          parameterReads.push(sql)
+          return parameterResponse(false, currentPrefix)
         }
         if (sql?.includes("FROM telemetry")) {
           windows.push(sql)
@@ -151,6 +150,8 @@ describe("Hourly usage telemetry", () => {
       })
       expect(uploads).toEqual(batches.slice(0, 1))
       expect(reports).toBe(2) // metadata and usage
+      // A restart changes the prefix, but the previous table is still readable.
+      currentPrefix = "after."
       for (let hour = 1; hour <= 3; hour++) {
         await act(async () => {
           await vi.advanceTimersByTimeAsync(HOUR)
@@ -166,18 +167,23 @@ describe("Hourly usage telemetry", () => {
       expect(disabledReads).toBe(1)
       expect(uploads).toEqual(batches)
       expect(checks).toBe(4)
-      expect(prefixReads).toBe(1)
+      expect(new Set(parameterReads)).toEqual(
+        new Set([
+          "SELECT property_path, value FROM (SHOW PARAMETERS) WHERE property_path IN ('cairo.sql.copy.root', 'cairo.system.table.prefix', 'telemetry.disable.completely')",
+        ]),
+      )
       expect(reports).toBe(5)
       expect(store.getState().telemetry).not.toHaveProperty("remoteConfig")
       expect(windows).toHaveLength(4)
       windows.forEach((sql, i) => {
+        const walPrefix = i === 0 ? prefix : "after."
         const since = `2026-12-10T${10 + i}:00:00.000Z`
         const interval = `created >= '${since}' AND created < timestamp_floor('h', now())`
         // All three metrics share one WAL scan. Only the raw branch repeats the interval.
         expect(sql.split(interval)).toHaveLength(3)
-        expect(sql.split(`FROM "${prefix}telemetry_wal"`)).toHaveLength(2)
+        expect(sql.split(`FROM "${walPrefix}telemetry_wal"`)).toHaveLength(2)
         expect(sql).toContain(
-          `FROM "${prefix}telemetry_wal" WHERE ${interval} AND rowCount > 0`,
+          `FROM "${walPrefix}telemetry_wal" WHERE ${interval} AND rowCount > 0`,
         )
         expect(sql).toContain(
           "ceil(sum(rowCount) / 1000.0) AS r, count() AS c, max(latency) / 1000.0 AS l",

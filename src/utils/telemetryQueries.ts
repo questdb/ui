@@ -1,8 +1,8 @@
 import { TelemetryTable } from "../consts"
 import type { TelemetryConfigShape } from "../store/Telemetry/types"
-import { Type } from "./questdb"
+import { Type, type Options } from "./questdb/types"
+import { getServerParameters } from "./questdb/serverParameters"
 import type { Client } from "./questdb/client"
-import type { Options } from "./questdb/types"
 
 // Housekeeping must not renew an idle login or count as user execution.
 export const TELEMETRY_QUERY_OPTIONS = {
@@ -30,18 +30,37 @@ export const reportTelemetryDelivered = (quest: Pick<Client, "queryRaw">) => {
     .catch(() => {})
 }
 
-// Shared by startup telemetry and the instance-settings save path.
-export const queryTelemetryConfig = (
+// Complete shutdown stops updating telemetry_config, so even its last enabled
+// row cannot grant permission. Distinguish opt-out from a failed read (retry).
+export const readTelemetryConfig = async (
   quest: Pick<Client, "query">,
   options: Options = TELEMETRY_QUERY_OPTIONS,
-) =>
-  quest.query<TelemetryConfigShape>(
-    `${TelemetryTable.CONFIG} limit -1`,
-    options,
+) => {
+  const [result, parameters] = await Promise.all([
+    quest.query<TelemetryConfigShape>(
+      `${TelemetryTable.CONFIG} limit -1`,
+      options,
+    ),
+    getServerParameters(quest, options),
+  ])
+  const disabled = parameters.disableCompletely?.toLowerCase()
+  if (disabled === "true") return
+  if (
+    disabled !== "false" ||
+    result.type !== Type.DQL ||
+    result.count !== 1 ||
+    result.data.length !== 1 ||
+    typeof result.data[0].id !== "string" ||
+    !result.data[0].id ||
+    typeof result.data[0].enabled !== "boolean"
   )
+    throw new Error("Cannot verify telemetry configuration")
 
-// Recheck before uploading: the server may have restarted with telemetry off.
-export const readTelemetryConfig = async (quest: Pick<Client, "query">) => {
-  const result = await queryTelemetryConfig(quest)
-  return result.type === Type.DQL ? result.data[0] : undefined
+  const prefix = parameters.systemTablePrefix
+  // Keep local parameters out of the config sent to the collector.
+  const walTable =
+    typeof prefix === "string" && !prefix.includes('"')
+      ? `${prefix}telemetry_wal`
+      : undefined
+  return { config: result.data[0], walTable }
 }

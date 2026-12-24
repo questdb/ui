@@ -3,39 +3,49 @@ import { StoreKey } from "./localStorage/types"
 import { API } from "../consts"
 import type { TelemetryConfigShape } from "../store/Telemetry/types"
 import { fromFetch } from "rxjs/fetch"
+import { authSessionState } from "../modules/OAuth2/authSessionState"
+import type { Client } from "./questdb/client"
+import { readTelemetryConfig } from "./telemetryQueries"
 
 const MAX_RETRIES_ENT = 3
 const RETRY_BASE_DELAY_MS_ENT = 1000
 
 export const sendServerInfoTelemetry = async (
   serverInfo: Readonly<TelemetryConfigShape>,
+  quest: Pick<Client, "query">,
 ) => {
+  const session = authSessionState.capture()
   const releaseType = getValue(StoreKey.RELEASE_TYPE)
-  if (releaseType === "EE" || serverInfo?.enabled) {
-    for (let attempt = 0; attempt <= MAX_RETRIES_ENT; attempt++) {
-      try {
-        const response = await fetch(`${API}/add-ent`, {
-          method: "POST",
-          headers: {
-            "Content-Type": "application/json",
-          },
-          body: JSON.stringify({
-            ...serverInfo,
-            releaseType,
-            sender: "console",
-          }),
-        })
-        if (response.ok) {
-          return true
-        }
-      } catch {
-        // no-op, try again if not reached to max limit
+  let config = serverInfo
+  for (let attempt = 0; attempt <= MAX_RETRIES_ENT; attempt++) {
+    if (attempt > 0) {
+      await new Promise((resolve) =>
+        setTimeout(resolve, RETRY_BASE_DELAY_MS_ENT * Math.pow(2, attempt - 1)),
+      )
+      if (!session.isCurrent()) return false
+      const current = await readTelemetryConfig(quest)
+      if (!session.isCurrent() || current?.config.id !== serverInfo.id)
+        return false
+      config = current.config
+    }
+    if (releaseType !== "EE" && !config.enabled) return false
+    try {
+      const response = await fetch(`${API}/add-ent`, {
+        method: "POST",
+        headers: {
+          "Content-Type": "application/json",
+        },
+        body: JSON.stringify({
+          ...config,
+          releaseType,
+          sender: "console",
+        }),
+      })
+      if (response.ok) {
+        return true
       }
-      if (attempt < MAX_RETRIES_ENT) {
-        await new Promise((resolve) =>
-          setTimeout(resolve, RETRY_BASE_DELAY_MS_ENT * Math.pow(2, attempt)),
-        )
-      }
+    } catch {
+      // no-op, try again if not reached to max limit
     }
   }
   return false

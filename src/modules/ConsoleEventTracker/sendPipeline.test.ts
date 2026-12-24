@@ -1,4 +1,5 @@
 import "fake-indexeddb/auto"
+import { parameterRows } from "../../test/serverParameters"
 import { vi, describe, it, expect, beforeEach, afterEach } from "vitest"
 import type { MockInstance } from "vitest"
 import type { _internals as InternalsType } from "./sendPipeline"
@@ -82,6 +83,15 @@ const telemetryConfigResult = (enabled: boolean) => ({
   data: [{ ...mockConfig, enabled }],
 })
 
+const serverResponse =
+  (enabled: boolean, completelyOff = false) =>
+  (sql: string) =>
+    Promise.resolve(
+      sql.includes("SHOW PARAMETERS")
+        ? { type: "dql", count: 3, data: parameterRows(completelyOff) }
+        : telemetryConfigResult(enabled),
+    )
+
 const mockCheckLatestResponse = (lastUpdated: number | null) =>
   new Response(
     JSON.stringify({
@@ -113,7 +123,7 @@ beforeEach(async () => {
   fetchSpy = vi
     .spyOn(global, "fetch")
     .mockRejectedValue(new Error("unmocked fetch"))
-  mockQuery.mockResolvedValue(telemetryConfigResult(true))
+  mockQuery.mockImplementation(serverResponse(true))
 
   // Replace backoff with a no-op so tests run instantly
   originalBackoff = _internals.backoff
@@ -221,19 +231,22 @@ describe("run — happy path", () => {
 })
 
 describe("run — telemetry consent", () => {
-  it("sends nothing and stops once the server reports telemetry disabled", async () => {
-    // Given an event to send and a server restarted with telemetry off
-    await db.events.add({ created: 100, name: "query.exec" })
-    mockQuery.mockResolvedValue(telemetryConfigResult(false))
-    _internals.setConfig(mockConfig)
+  it.each([false, true])(
+    "stops before the cursor lookup on opt-out (completely=%s)",
+    async (completely) => {
+      // Given an event to send and a server restarted with telemetry off
+      await db.events.add({ created: 100, name: "query.exec" })
+      mockQuery.mockImplementation(serverResponse(completely, completely))
+      _internals.setConfig(mockConfig)
 
-    // When the pipeline runs
-    await _internals.run()
+      // When the pipeline runs
+      await _internals.run()
 
-    // Then nothing reaches the telemetry endpoint, and the pipeline stops
-    expect(fetchSpy).not.toHaveBeenCalled()
-    expect(_internals.stopped).toBe(true)
-  })
+      // Then nothing reaches the telemetry endpoint, and the pipeline stops
+      expect(fetchSpy).not.toHaveBeenCalled()
+      expect(_internals.stopped).toBe(true)
+    },
+  )
 
   it("keeps events until the consent can be read again", async () => {
     // Given an event to send while the server cannot be reached
@@ -438,7 +451,15 @@ describe("run — stopPipeline", () => {
 
     // Then only the initial attempt read the config and contacted the collector
     expect(_internals.stopped).toBe(true)
-    expect(mockQuery).toHaveBeenCalledOnce()
+    expect(mockQuery).toHaveBeenCalledTimes(2)
+    expect(mockQuery).toHaveBeenCalledWith("telemetry_config limit -1", {
+      background: true,
+      refreshAuth: false,
+    })
+    expect(mockQuery).toHaveBeenCalledWith(
+      expect.stringContaining("SHOW PARAMETERS"),
+      { background: true, refreshAuth: false },
+    )
     expect(fetchSpy).toHaveBeenCalledOnce()
   })
 

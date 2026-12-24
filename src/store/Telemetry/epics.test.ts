@@ -11,6 +11,7 @@ import {
 } from "../../types"
 import * as QuestDB from "../../utils/questdb"
 import { getServerInfo, startTelemetry } from "./epics"
+import { parameterRows } from "../../test/serverParameters"
 
 const { mockQueryRaw, mockReport, mockQuery } = vi.hoisted(() => ({
   mockQueryRaw: vi.fn<[string, unknown], Promise<unknown>>(),
@@ -51,6 +52,21 @@ const dql = (dataset: unknown[][], count = dataset.length) => ({
     { name: "origin", type: "SHORT" },
   ],
 })
+const serverResponse = (
+  sql: string,
+  disabled = false,
+  prefix = "sys.",
+  row = config,
+) =>
+  Promise.resolve(
+    sql.includes("SHOW PARAMETERS")
+      ? {
+          type: QuestDB.Type.DQL,
+          count: 3,
+          data: parameterRows(disabled, prefix),
+        }
+      : { type: QuestDB.Type.DQL, count: 1, data: [row] },
+  )
 const marker = { background: true, refreshAuth: false, telemetry: "delivered" }
 const requests: string[] = []
 const uploads: unknown[][] = []
@@ -76,6 +92,7 @@ describe("startTelemetry", () => {
     actions$.next({
       type: TelemetryAT.SET_CONFIG,
       payload: { ...config, enabled },
+      walTable: "sys.telemetry_wal",
     })
   const advance = async (ms = 0) => vi.advanceTimersByTimeAsync(ms)
   beforeEach(() => {
@@ -85,12 +102,9 @@ describe("startTelemetry", () => {
     requests.length = 0
     uploads.length = 0
     respond()
-    mockQuery.mockReset().mockImplementation((sql: string) =>
-      Promise.resolve({
-        type: QuestDB.Type.DQL,
-        data: sql.includes("SHOW PARAMETERS") ? [{ value: "sys." }] : [config],
-      }),
-    )
+    mockQuery
+      .mockReset()
+      .mockImplementation((sql: string) => serverResponse(sql))
     mockQueryRaw.mockReset().mockResolvedValue(dql([]))
     mockReport.mockReset().mockResolvedValue(dql([[1]]))
     actions$ = new Subject<StoreAction>()
@@ -255,10 +269,9 @@ describe("startTelemetry", () => {
     expect(requests).toEqual(["/add-ent", "/config", "/add"])
 
     // When
-    mockQuery.mockResolvedValue({
-      type: QuestDB.Type.DQL,
-      data: [{ ...config, enabled: false }],
-    })
+    mockQuery.mockImplementation((sql: string) =>
+      serverResponse(sql, false, "sys.", { ...config, enabled: false }),
+    )
     await advance(2 * HOUR)
 
     // Then
@@ -266,6 +279,26 @@ describe("startTelemetry", () => {
     expect(mockQueryRaw).toHaveBeenCalledTimes(1)
     expect(mockReport).toHaveBeenCalledOnce()
   })
+
+  it.each(["/add-ent", "/add"])(
+    "rechecks complete opt-out before retrying %s with stale enabled=true",
+    async (path) => {
+      // Given a failed upload with the next attempt still pending
+      respond(path)
+      mockQueryRaw.mockResolvedValueOnce(dql([[created, 1, 2]]))
+      start()
+      await advance()
+      expect(requests).toEqual(["/add-ent", "/config", "/add"])
+
+      // When the server restarts without updating telemetry_config
+      mockQuery.mockImplementation((sql: string) => serverResponse(sql, true))
+      await advance(25 * HOUR)
+
+      // Then neither retries nor new cycles contact the collector
+      expect(requests).toEqual(["/add-ent", "/config", "/add"])
+      expect(mockReport).toHaveBeenCalledOnce()
+    },
+  )
 
   it.each([
     ["same instance", 2],
@@ -276,18 +309,26 @@ describe("startTelemetry", () => {
     async (scenario, reports) => {
       // Given a pending metadata upload and no successful usage checks
       const first = Promise.withResolvers<Response>()
-      vi.stubGlobal("fetch", () => first.promise)
-      start()
+      // The first cursor request now starts alongside metadata.
       respond("/config")
+      const fetchCursor = globalThis.fetch
+      vi.stubGlobal("fetch", (url: string, init?: RequestInit) =>
+        new URL(url).pathname === "/add-ent"
+          ? first.promise
+          : fetchCursor(url, init),
+      )
+      start()
       await advance()
 
       // When Retry loads the config again before the first upload completes
+      respond("/config")
       if (scenario === "new login") {
         authSessionState.endSession()
         authSessionState.markNonSSOAuthenticated()
       }
       actions$.next({
         type: TelemetryAT.SET_CONFIG,
+        walTable: "sys.telemetry_wal",
         payload:
           scenario === "different instance"
             ? { ...config, id: "other" }
@@ -339,21 +380,24 @@ describe("startTelemetry", () => {
 
   it("skips an invalid WAL prefix and retries its lookup on the next check", async () => {
     // Given
-    mockQuery
-      .mockResolvedValueOnce({ type: QuestDB.Type.DQL, data: [config] })
-      .mockResolvedValueOnce({
-        type: QuestDB.Type.DQL,
-        data: [{ value: 'bad"' }],
-      })
-    // When
-    start()
+    actions$.next({
+      type: TelemetryAT.SET_CONFIG,
+      payload: config,
+      walTable: undefined,
+    })
     await advance()
+    // When the prefix is still invalid on the next hourly check
+    mockQuery.mockImplementation((sql: string) =>
+      serverResponse(sql, false, 'bad"'),
+    )
+    await advance(HOUR)
     // Then
     expect(mockQueryRaw).not.toHaveBeenCalled()
     expect(mockReport).toHaveBeenCalledOnce() // metadata only
+    mockQuery.mockImplementation((sql: string) => serverResponse(sql))
     await advance(HOUR)
     expect(mockQuery).toHaveBeenCalledWith(
-      "SELECT value FROM (SHOW PARAMETERS) WHERE property_path = 'cairo.system.table.prefix'",
+      expect.stringContaining("SHOW PARAMETERS"),
       { background: true, refreshAuth: false },
     )
     expect(mockQueryRaw).toHaveBeenCalledOnce()
@@ -483,10 +527,11 @@ describe("getServerInfo", () => {
     async (failure) => {
       const actions$ = new Subject<StoreAction>()
       const state$ = new StateObservable(new Subject(), {})
-      mockQuery.mockRejectedValueOnce(failure).mockResolvedValueOnce({
-        type: QuestDB.Type.DQL,
-        data: [{ id: "recovered" }],
-      })
+      mockQuery
+        .mockRejectedValueOnce(failure)
+        .mockImplementation((sql: string) =>
+          serverResponse(sql, false, "sys.", { ...config, id: "recovered" }),
+        )
       const next = vi.fn()
       const error = vi.fn()
       const sub = getServerInfo(
@@ -498,7 +543,7 @@ describe("getServerInfo", () => {
       await new Promise((resolve) => setTimeout(resolve, 0))
       actions$.next({ type: TelemetryAT.START })
       await new Promise((resolve) => setTimeout(resolve, 0))
-      expect(mockQuery).toHaveBeenCalledTimes(2)
+      expect(mockQuery).toHaveBeenCalledTimes(4)
       // The one-shot startup read may renew the session: nothing retries it.
       expect(mockQuery).toHaveBeenNthCalledWith(
         1,
@@ -506,13 +551,16 @@ describe("getServerInfo", () => {
         { background: true },
       )
       expect(mockQuery).toHaveBeenNthCalledWith(
-        2,
+        3,
         "telemetry_config limit -1",
         { background: true },
       )
       expect(error).not.toHaveBeenCalled()
       expect(next).toHaveBeenCalledWith(
-        expect.objectContaining({ payload: { id: "recovered" } }),
+        expect.objectContaining({
+          payload: { ...config, id: "recovered" },
+          walTable: "sys.telemetry_wal",
+        }),
       )
       sub.unsubscribe()
     },

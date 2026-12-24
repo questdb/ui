@@ -20,7 +20,7 @@ import { pickReadableTextColor, Preferences } from "../../utils"
 import { PopperHover, Placement } from "../"
 import { useTheme } from "styled-components"
 import {
-  queryTelemetryConfig,
+  readTelemetryConfig,
   reportTelemetryDelivered,
 } from "../../utils/telemetryQueries"
 import { sendServerInfoTelemetry } from "../../utils/telemetry"
@@ -451,16 +451,11 @@ export const Toolbar = () => {
 
         // Telemetry is best-effort and cannot turn an accepted save into a
         // failure notification (or renew an otherwise idle SSO session).
-        void queryTelemetryConfig(quest)
-          .then(async (response) => {
-            if (
-              session.isCurrent() &&
-              response.type === QuestDB.Type.DQL &&
-              response.count === 1
-            ) {
-              const sent = await sendServerInfoTelemetry(response.data[0])
-              if (sent && session.isCurrent()) reportTelemetryDelivered(quest)
-            }
+        void readTelemetryConfig(quest)
+          .then(async (current) => {
+            if (!session.isCurrent() || !current) return
+            const sent = await sendServerInfoTelemetry(current.config, quest)
+            if (sent && session.isCurrent()) reportTelemetryDelivered(quest)
           })
           .catch(() => {})
         return

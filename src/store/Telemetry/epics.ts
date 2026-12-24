@@ -23,16 +23,7 @@
  ******************************************************************************/
 
 import { Epic, ofType } from "redux-observable"
-import {
-  defer,
-  EMPTY,
-  forkJoin,
-  from,
-  merge,
-  of,
-  timer,
-  Observable,
-} from "rxjs"
+import { defer, EMPTY, from, merge, of, timer, Observable } from "rxjs"
 import {
   catchError,
   filter,
@@ -41,7 +32,6 @@ import {
   mergeMap,
   repeat,
   retry,
-  shareReplay,
   switchMap,
   takeUntil,
   takeWhile,
@@ -66,12 +56,11 @@ import {
   getTelemetryTimestamp,
 } from "../../utils/telemetry"
 import {
-  queryTelemetryConfig,
   readTelemetryConfig,
   reportTelemetryDelivered,
   TELEMETRY_STARTUP_QUERY_OPTIONS,
 } from "../../utils/telemetryQueries"
-import { readBatch, readWalTable } from "./usage"
+import { readBatch } from "./usage"
 
 const sessionEnded$ = new Observable<void>((subscriber) =>
   authSessionState.onEnd(() => subscriber.next()),
@@ -89,32 +78,30 @@ export const getServerInfo: Epic<StoreAction, TelemetryAction, StoreShape> = (
   action$.pipe(
     ofType<StoreAction, TelemetryAT.START>(TelemetryAT.START),
     switchMap(() =>
-      from(queryTelemetryConfig(quest, TELEMETRY_STARTUP_QUERY_OPTIONS)).pipe(
+      from(readTelemetryConfig(quest, TELEMETRY_STARTUP_QUERY_OPTIONS)).pipe(
         // Keep the root epic alive so a later login/START can retry.
         catchError(() => EMPTY),
         takeUntil(sessionEnded$),
       ),
     ),
-    switchMap((response) => {
-      if (response.type === QuestDB.Type.DQL && response.data[0]) {
-        return of(actions.telemetry.setConfig(response.data[0]))
-      }
-
-      return EMPTY
-    }),
+    map((current) =>
+      actions.telemetry.setConfig(current?.config, current?.walTable),
+    ),
   )
 
 class UploadError extends Error {}
 
 const sendUsage = (
   id: string,
+  walTable: string,
   { columns, dataset }: Pick<QuestDB.RawDqlResult, "columns" | "dataset">,
 ) =>
   // A restart during the query or retry backoff can change consent or identity.
   defer(() => readTelemetryConfig(quest)).pipe(
-    switchMap((config) => {
-      if (!config || config.id !== id) return EMPTY
-      if (!config.enabled) return of(false)
+    switchMap((current) => {
+      if (!current?.config.enabled) return of(false)
+      const { config } = current
+      if (config.id !== id || current.walTable !== walTable) return EMPTY
       const { version, os, package: pkg } = config
       return fromFetch<{ _: void }>(
         `${API}/add`,
@@ -154,7 +141,7 @@ const sendUsage = (
   )
 
 const sendMetadata = (config: TelemetryConfigShape) =>
-  defer(() => sendServerInfoTelemetry(config)).pipe(
+  defer(() => sendServerInfoTelemetry(config, quest)).pipe(
     tap((sent) => {
       if (sent) reportTelemetryDelivered(quest)
     }),
@@ -162,9 +149,11 @@ const sendMetadata = (config: TelemetryConfigShape) =>
     ignoreElements(),
   )
 
-const usageLoop = () => {
-  // Reuse the name only within this enabled session. Failed lookups retry next hour.
-  const walTable$ = defer(() => readWalTable(quest)).pipe(shareReplay(1))
+const usageLoop = (
+  initialConfig: TelemetryConfigShape,
+  initialWalTable?: string,
+) => {
+  let first = true
   // The server skips its daily metadata upload while this page reports
   // deliveries. metadata$ uploads metadata when this loop starts.
   let metadataSentAt = Date.now()
@@ -173,18 +162,25 @@ const usageLoop = () => {
     metadataSentAt = Date.now()
     return sendMetadata(config)
   }
-  return defer(() => readTelemetryConfig(quest)).pipe(
-    switchMap((config) => {
-      if (!config) return EMPTY
-      if (!config.enabled) return of(false)
+  return defer(() => {
+    if (!first) return readTelemetryConfig(quest)
+    first = false
+    return of({ config: initialConfig, walTable: initialWalTable })
+  }).pipe(
+    switchMap((current) => {
+      if (!current?.config.enabled) return of(false)
+      const { config, walTable } = current
+      if (!walTable) return dailyMetadata(config)
       return merge(
         dailyMetadata(config),
-        forkJoin([getTelemetryTimestamp(config), walTable$]).pipe(
-          switchMap(([since, walTable]) => readBatch(quest, walTable, since)),
+        getTelemetryTimestamp(config).pipe(
+          switchMap((since) => readBatch(quest, walTable, since)),
           switchMap((batch) => {
             // Only a verified empty check or a successful upload reports delivery.
             if (!batch) return EMPTY
-            return batch.dataset.length ? sendUsage(config.id, batch) : of(true)
+            return batch.dataset.length
+              ? sendUsage(config.id, walTable, batch)
+              : of(true)
           }),
         ),
       )
@@ -208,22 +204,27 @@ export const startTelemetry: Epic<StoreAction, TelemetryAction, StoreShape> = (
 ) => {
   const config$ = action$.pipe(
     ofType<StoreAction, TelemetryAT.SET_CONFIG>(TelemetryAT.SET_CONFIG),
-    map(({ payload }) => payload),
   )
 
   // Retry can reload the same config while an earlier metadata upload is
   // still in flight. Report both successes, but keep only one usage loop.
   const metadata$ = config$.pipe(
-    mergeMap((config) =>
-      sendMetadata(config).pipe(
-        takeUntil(sessionEnded$),
-        takeUntil(config$.pipe(filter((next) => next.id !== config.id))),
-      ),
+    mergeMap(({ payload: config }) =>
+      config
+        ? sendMetadata(config).pipe(
+            takeUntil(sessionEnded$),
+            takeUntil(
+              config$.pipe(filter((next) => next.payload?.id !== config.id)),
+            ),
+          )
+        : EMPTY,
     ),
   )
   const usage$ = config$.pipe(
-    switchMap((config) =>
-      config.enabled ? usageLoop().pipe(takeUntil(sessionEnded$)) : EMPTY,
+    switchMap(({ payload: config, walTable }) =>
+      config?.enabled
+        ? usageLoop(config, walTable).pipe(takeUntil(sessionEnded$))
+        : EMPTY,
     ),
   )
   return merge(metadata$, usage$).pipe(ignoreElements())

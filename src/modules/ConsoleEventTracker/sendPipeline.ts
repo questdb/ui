@@ -119,11 +119,14 @@ const run = async (): Promise<void> => {
     await backoff(attempt)
     if (stopped) break
 
-    const current = await readTelemetryConfig(questClient).catch(
-      () => undefined,
-    )
-    if (stopped || !current) break
-    if (!current.enabled) {
+    let current
+    try {
+      current = await readTelemetryConfig(questClient)
+    } catch {
+      break
+    }
+    if (stopped) break
+    if (!current?.config.enabled) {
       onDisabled()
       break
     }

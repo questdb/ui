@@ -47,7 +47,8 @@ export type StartAction = Readonly<{
 }>
 
 export type SetTelemetryConfigAction = Readonly<{
-  payload: TelemetryConfigShape
+  payload: TelemetryConfigShape | undefined
+  walTable?: string
   type: TelemetryAT.SET_CONFIG
 }>
 

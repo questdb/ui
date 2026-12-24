@@ -28,8 +28,12 @@ const start = (): TelemetryAction => ({
   type: TelemetryAT.START,
 })
 
-const setConfig = (payload: TelemetryConfigShape): TelemetryAction => ({
+const setConfig = (
+  payload: TelemetryConfigShape | undefined,
+  walTable?: string,
+): TelemetryAction => ({
   payload,
+  walTable,
   type: TelemetryAT.SET_CONFIG,
 })
 

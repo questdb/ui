@@ -157,7 +157,7 @@ export const schemaServer = () => {
       )
       const query = url.searchParams.get("query") ?? ""
       server.queries.push(query)
-      if (query.startsWith("(show parameters)"))
+      if (query.includes("SHOW PARAMETERS"))
         return reply(raw([{ property_path: "cairo.sql.copy.root", value: "" }]))
       else if (query.startsWith("tables()")) return reply(raw(server.tables))
       else if (query.startsWith("information_schema."))
