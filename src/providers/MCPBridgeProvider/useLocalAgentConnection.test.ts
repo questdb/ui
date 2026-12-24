@@ -2,12 +2,22 @@
 import { act, renderHook } from "@testing-library/react"
 import { expect, it, vi } from "vitest"
 import type { MCPBridgeClient } from "../../utils/mcp/MCPBridgeClient"
-import type { HelloAckMessage } from "../../utils/mcp/types"
+import { textOf, type HelloAckMessage } from "../../utils/mcp/types"
 import type {
   AgentInboundMessage,
   AgentOutboundMessage,
 } from "../../utils/localAgent/protocol"
 import { EXPECTED_MCP_VERSION } from "../../utils/mcp/protocolVersion"
+import type { ModelToolsClient } from "../../utils/ai/aiAssistant"
+import { dispatchMCPTool } from "../../utils/mcp/dispatchMCPTool"
+import {
+  createPermissionsNoticeState,
+  deferUntilSent,
+} from "../../utils/mcp/deferUntilSent"
+import {
+  notebookGeneration,
+  type NotebookFreshness,
+} from "../../utils/notebooks/notebookFreshness"
 import { withLocalAgentPreferences } from "../../utils/localAgent/localAgentSettings"
 import { DEFAULT_AI_ASSISTANT_SETTINGS } from "../LocalStorageProvider"
 import { DEFAULT_GRANTED } from "../../utils/tools/permissions"
@@ -52,10 +62,13 @@ const attachBridge = () => {
     label: "Local agent",
     cwd: "/tmp/workspace",
   }
-  const reconnect = (agent = defaultAgent) =>
+  const reconnect = (agent = defaultAgent, resumed?: boolean) =>
     act(() => {
       online = true
-      const ack: Partial<HelloAckMessage> = { agent }
+      const ack: Partial<HelloAckMessage> = {
+        agent,
+        ...(resumed !== undefined && { resumed }),
+      }
       listeners.get("helloAck")?.(ack)
     })
   reconnect()
@@ -304,6 +317,262 @@ it("does not reactivate or carry over left turns when reconnect after give-up ch
     expect(
       bridge.sent.filter((frame) => frame.type === "agent_cancel"),
     ).toEqual([])
+  } finally {
+    bridge.detach()
+  }
+})
+
+const dispatchCtxFor = (freshness: NotebookFreshness, conversationId = "c1") =>
+  deferUntilSent(
+    {
+      modelToolsClient: {} as unknown as ModelToolsClient,
+      freshness,
+      metaToolContext: {
+        getActiveBufferId: () => null,
+        getWorkspace: () => null,
+        getDigest: () => ({
+          added: new Set(),
+          deleted: new Set(),
+          edited: new Set(),
+          ran: new Map(),
+          tabChanges: [],
+        }),
+      },
+      getPermissions: () => DEFAULT_GRANTED,
+      validateSql: () =>
+        Promise.resolve({ query: "", columns: [], timestamp: 0 }),
+    },
+    {
+      permissionsNotice: createPermissionsNoticeState(DEFAULT_GRANTED).of(
+        conversationId,
+        (live) => live,
+      ),
+      userActions: { capture: () => undefined },
+      isOriginalConnection: () => true,
+    },
+  )
+
+const startDeferredRead = (
+  freshness: NotebookFreshness,
+  bufferId: number,
+  conversationId = "c1",
+) => {
+  const readAtGeneration = freshness.generation()
+  const deferred = dispatchCtxFor(freshness, conversationId)
+  deferred.ctx.freshness.recordRead(bufferId, 0, readAtGeneration)
+  return deferred
+}
+
+const blindApplyNotebookState = (
+  freshness: NotebookFreshness,
+  bufferId: number,
+  conversationId = "c1",
+) =>
+  dispatchMCPTool(
+    {
+      v: EXPECTED_MCP_VERSION,
+      type: "tool_call",
+      requestId: `r-apply-${conversationId}-${bufferId}`,
+      name: "apply_notebook_state",
+      arguments: { buffer_id: bufferId, cells: [{ value: "SELECT 999" }] },
+      deadlineMs: 15_000,
+      conversationId,
+    },
+    dispatchCtxFor(freshness, conversationId).ctx,
+  )
+
+it("resets only that conversation's freshness on needsHistory, blocks stale deferUntilSent reads, and preserves the retry turn's bound notebook read", async () => {
+  const bridge = attachBridge()
+  try {
+    // Given c1 and c2 both hold fresh baselines for buffer 2, and c1 has an in-flight read from its dead session
+    bridge.receive({
+      v: EXPECTED_MCP_VERSION,
+      type: "agent_status",
+      state: "ready",
+      config: null,
+      error: null,
+    })
+    const deadC1Freshness = bridge.result.current.freshnessFor("c1")
+    deadC1Freshness.recordRead(2, 0)
+    const inflightDeadRead = startDeferredRead(deadC1Freshness, 2)
+    bridge.result.current.freshnessFor("c2").recordRead(2, 0)
+
+    const turn2NotebookRead = {
+      bufferId: 1,
+      readSeq: 0,
+      generation: notebookGeneration(),
+    }
+    const firstAttempt = bridge.result.current.channel?.prompt({
+      conversationId: "c1",
+      text: "Update both notebooks",
+      continuesSession: true,
+      notebookRead: turn2NotebookRead,
+      onUpdate: vi.fn(),
+      onToolStatus: vi.fn(),
+    })
+    const firstPrompt = bridge.sent.at(-1)
+    if (firstPrompt?.type !== "agent_prompt") {
+      throw new Error("Expected Turn 2 prompt")
+    }
+
+    // When the bridge reports needsHistory on the live WebSocket, the dead in-flight read settles, and Turn 2 retries with its bound notebook snapshot
+    bridge.receive({
+      v: EXPECTED_MCP_VERSION,
+      type: "agent_turn_end",
+      conversationId: "c1",
+      turnId: firstPrompt.turnId,
+      result: {
+        outcome: "failed",
+        error: "The agent started a new session.",
+        needsHistory: true,
+      },
+    })
+    await expect(firstAttempt).resolves.toMatchObject({
+      outcome: "failed",
+      needsHistory: true,
+    })
+    inflightDeadRead.settle(true)
+
+    const retryTurn = bridge.result.current.channel?.prompt({
+      conversationId: "c1",
+      text: "<earlier_conversation>...</earlier_conversation>\n\nUpdate both notebooks",
+      notebookRead: turn2NotebookRead,
+      onUpdate: vi.fn(),
+      onToolStatus: vi.fn(),
+    })
+    const retryPrompt = bridge.sent.at(-1)
+    if (retryPrompt?.type !== "agent_prompt") {
+      throw new Error("Expected retried Turn 2 prompt")
+    }
+    bridge.receive({
+      v: EXPECTED_MCP_VERSION,
+      type: "agent_update",
+      conversationId: "c1",
+      turnId: retryPrompt.turnId,
+      update: { kind: "thought_chunk", text: "Working" },
+    })
+
+    // Then c1 gets a fresh baseline that rejects blind writes to buffer 2 with STATE_NOT_FETCHED, keeps Turn 2's bound buffer 1 fresh, and leaves c2 intact
+    const nextC1Freshness = bridge.result.current.freshnessFor("c1")
+    expect(nextC1Freshness).not.toBe(deadC1Freshness)
+    expect(deadC1Freshness.assertFresh(2)).toBe("not_fetched")
+    expect(nextC1Freshness.assertFresh(2)).toBe("not_fetched")
+    const blindWrite = await blindApplyNotebookState(nextC1Freshness, 2, "c1")
+    expect(blindWrite.isError).toBe(true)
+    expect(textOf(blindWrite.content[0])).toMatch(/STATE_NOT_FETCHED/)
+    expect(nextC1Freshness.assertFresh(1)).toBe("fresh")
+    expect(bridge.result.current.freshnessFor("c2").assertFresh(2)).toBe(
+      "fresh",
+    )
+
+    bridge.receive({
+      v: EXPECTED_MCP_VERSION,
+      type: "agent_turn_end",
+      conversationId: "c1",
+      turnId: retryPrompt.turnId,
+      result: { outcome: "completed", stopReason: "end_turn", usage: null },
+    })
+    await retryTurn
+  } finally {
+    bridge.detach()
+  }
+})
+
+it("resets all conversations' freshness on agent_restart, status loss, and resumed:false, while preserving freshness across resumed reconnects", async () => {
+  const bridge = attachBridge()
+  try {
+    // Given c1 and c2 both read buffer 2 on a ready connection
+    bridge.receive({
+      v: EXPECTED_MCP_VERSION,
+      type: "agent_status",
+      state: "ready",
+      config: null,
+      error: null,
+    })
+    bridge.result.current.freshnessFor("c1").recordRead(2, 0)
+    bridge.result.current.freshnessFor("c2").recordRead(2, 0)
+
+    // When a transient reconnect succeeds with resumed: true and ready status
+    bridge.pause()
+    bridge.reconnect(undefined, true)
+    bridge.receive({
+      v: EXPECTED_MCP_VERSION,
+      type: "agent_status",
+      state: "ready",
+      config: null,
+      error: null,
+    })
+
+    // Then both conversations keep their freshness baselines
+    expect(bridge.result.current.freshnessFor("c1").assertFresh(2)).toBe(
+      "fresh",
+    )
+    expect(bridge.result.current.freshnessFor("c2").assertFresh(2)).toBe(
+      "fresh",
+    )
+
+    // When channel.restart() sends agent_restart while an old read is still in flight
+    const preRestartC1 = bridge.result.current.freshnessFor("c1")
+    const inflightBeforeRestart = startDeferredRead(preRestartC1, 2)
+    act(() => {
+      bridge.result.current.channel?.restart()
+    })
+    inflightBeforeRestart.settle(true)
+
+    // Then all conversations are reset, the dead in-flight read cannot re-seed freshness, and blind writes return STATE_NOT_FETCHED
+    expect(preRestartC1.assertFresh(2)).toBe("not_fetched")
+    for (const conversationId of ["c1", "c2"]) {
+      const freshness = bridge.result.current.freshnessFor(conversationId)
+      expect(freshness.assertFresh(2)).toBe("not_fetched")
+      const blindWrite = await blindApplyNotebookState(
+        freshness,
+        2,
+        conversationId,
+      )
+      expect(blindWrite.isError).toBe(true)
+      expect(textOf(blindWrite.content[0])).toMatch(/STATE_NOT_FETCHED/)
+    }
+
+    // When both read again and the agent crashes (ready -> error), all baselines reset
+    bridge.result.current.freshnessFor("c1").recordRead(2, 0)
+    bridge.result.current.freshnessFor("c2").recordRead(2, 0)
+    bridge.receive({
+      v: EXPECTED_MCP_VERSION,
+      type: "agent_status",
+      state: "error",
+      config: null,
+      error: "Agent process exited",
+    })
+    expect(bridge.result.current.freshnessFor("c1").assertFresh(2)).toBe(
+      "not_fetched",
+    )
+    expect(bridge.result.current.freshnessFor("c2").assertFresh(2)).toBe(
+      "not_fetched",
+    )
+
+    // When both read again after recovery and reconnect announces resumed: false, in-flight reads and baselines reset
+    bridge.receive({
+      v: EXPECTED_MCP_VERSION,
+      type: "agent_status",
+      state: "ready",
+      config: null,
+      error: null,
+    })
+    const preNonResumedC1 = bridge.result.current.freshnessFor("c1")
+    preNonResumedC1.recordRead(2, 0)
+    const inflightBeforeDrop = startDeferredRead(preNonResumedC1, 2)
+    bridge.result.current.freshnessFor("c2").recordRead(2, 0)
+    bridge.pause()
+    bridge.reconnect(undefined, false)
+    inflightBeforeDrop.settle(true)
+
+    expect(preNonResumedC1.assertFresh(2)).toBe("not_fetched")
+    expect(bridge.result.current.freshnessFor("c1").assertFresh(2)).toBe(
+      "not_fetched",
+    )
+    expect(bridge.result.current.freshnessFor("c2").assertFresh(2)).toBe(
+      "not_fetched",
+    )
   } finally {
     bridge.detach()
   }

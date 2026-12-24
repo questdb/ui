@@ -50,14 +50,17 @@ const connect = (
     },
   } as unknown as MCPBridgeClient
   const onNotebookRead = vi.fn()
+  const onSessionReset = vi.fn()
   const channel = new LocalAgentChannel(client, {
     info,
     onNotebookRead,
+    onSessionReset,
   })
   return {
     channel,
     client,
     onNotebookRead,
+    onSessionReset,
     sent,
     deliver: (msg: AgentOutboundMessage) => deliver(msg),
     setConnected: (value: boolean) => {
@@ -1094,5 +1097,117 @@ describe("LocalAgentChannel questions", () => {
         skipped: false,
       },
     })
+  })
+})
+
+describe("LocalAgentChannel session reset notifications", () => {
+  const agentStatus = (
+    state: "starting" | "ready" | "error",
+    error: string | null = null,
+  ): AgentOutboundMessage => ({
+    v: EXPECTED_MCP_VERSION,
+    type: "agent_status",
+    state,
+    error,
+    config: null,
+    commands: [],
+    acceptsImages: false,
+  })
+
+  const needsHistoryEnd = (
+    conversationId: string,
+    turnId: string,
+  ): AgentOutboundMessage => ({
+    v: EXPECTED_MCP_VERSION,
+    type: "agent_turn_end",
+    conversationId,
+    turnId,
+    result: {
+      outcome: "failed",
+      error:
+        "The agent started a new session. Retry with the earlier conversation.",
+      needsHistory: true,
+    },
+  })
+
+  it("resets the conversation on needsHistory for active or stopped turns, not ordinary failures", async () => {
+    vi.useFakeTimers()
+    const { channel, sent, deliver, onSessionReset } = connect()
+    try {
+      // Given an active turn in c1, a stopped turn past grace in c2, and an active turn in c3
+      const activeC1 = startTurn(channel, undefined, "c1")
+      const p1 = sent.at(-1)
+      const stopC2 = new AbortController()
+      const stoppedC2 = startTurn(channel, stopC2.signal, "c2")
+      const p2 = sent.at(-1)
+      stopC2.abort()
+      await vi.advanceTimersByTimeAsync(5000)
+      await expect(stoppedC2.turn).resolves.toMatchObject({
+        stopReason: "cancelled",
+      })
+      const activeC3 = startTurn(channel, undefined, "c3")
+      const p3 = sent.at(-1)
+      if (
+        p1?.type !== "agent_prompt" ||
+        p2?.type !== "agent_prompt" ||
+        p3?.type !== "agent_prompt"
+      ) {
+        throw new Error("Expected three prompts")
+      }
+
+      // When c1 and c2 end with needsHistory, c3 ends with an ordinary failure, and an unknown turn reports needsHistory
+      deliver(needsHistoryEnd("c1", p1.turnId))
+      deliver(needsHistoryEnd("c2", p2.turnId))
+      deliver({
+        v: EXPECTED_MCP_VERSION,
+        type: "agent_turn_end",
+        conversationId: "c3",
+        turnId: p3.turnId,
+        result: { outcome: "failed", error: "Temporary error" },
+      })
+      deliver(needsHistoryEnd("c3", "unknown-turn"))
+      await activeC1.turn
+      await activeC3.turn
+
+      // Then only c1 and c2 trigger a per-conversation reset
+      expect(onSessionReset.mock.calls).toEqual([["c1"], ["c2"]])
+    } finally {
+      channel.dispose()
+      vi.useRealTimers()
+    }
+  })
+
+  it("resets all sessions on connected restart() and when agent_status leaves ready or enters error, not on ready-to-ready updates", () => {
+    // Given a channel starting up and reaching ready
+    const { channel, sent, deliver, setConnected, onSessionReset } = connect()
+
+    // When startup completes and ready-to-ready updates arrive (as on a resumed reconnect)
+    deliver(agentStatus("starting"))
+    deliver(agentStatus("ready"))
+    deliver(agentStatus("ready"))
+    expect(onSessionReset).not.toHaveBeenCalled()
+
+    // When the live agent restarts (ready -> starting) or crashes (ready -> error)
+    deliver(agentStatus("starting"))
+    deliver(agentStatus("ready"))
+    deliver(agentStatus("error", "Agent exited"))
+    deliver(agentStatus("error", "Agent exited"))
+    deliver(agentStatus("starting"))
+    deliver(agentStatus("ready"))
+    expect(onSessionReset.mock.calls).toEqual([[], []])
+
+    // When restart() is invoked while connected, while offline, and after dispose
+    channel.restart()
+    setConnected(false)
+    channel.restart()
+    setConnected(true)
+    channel.dispose()
+    channel.restart()
+
+    // Then only the live connected restart() sends agent_restart and triggers a global reset
+    expect(sent.filter((frame) => frame.type === "agent_restart")).toHaveLength(
+      1,
+    )
+    expect(onSessionReset.mock.calls).toEqual([[], [], []])
   })
 })

@@ -126,6 +126,10 @@ export type LocalAgentChannelOptions = {
     permission: HistoryPermission,
   ) => boolean
   onNotebookRead: (conversationId: string, read: NotebookRead) => void
+  // Invoked when the agent loses session context over a live connection:
+  // with a conversationId when that chat's session was replaced, or without
+  // one when the agent process stopped or restarted.
+  onSessionReset?: (conversationId?: string) => void
 }
 
 // The turn a tool call that names a conversation belongs to, captured when
@@ -502,13 +506,18 @@ export class LocalAgentChannel {
   }
 
   restart(): void {
+    if (this.disposed) return
     void trackEvent(ConsoleEvent.LOCAL_AGENT_RESTART, {
       agent: this.options.info.id,
     })
-    this.client.sendAgentMessage({
-      v: EXPECTED_MCP_VERSION,
-      type: "agent_restart",
-    })
+    if (
+      this.client.sendAgentMessage({
+        v: EXPECTED_MCP_VERSION,
+        type: "agent_restart",
+      })
+    ) {
+      this.options.onSessionReset?.()
+    }
   }
 
   // Null skips the question.
@@ -646,8 +655,16 @@ export class LocalAgentChannel {
   }
 
   private handleMessage(msg: AgentOutboundMessage): void {
+    if (this.disposed) return
     switch (msg.type) {
       case "agent_status": {
+        const previousState = this.snapshot.state
+        if (
+          (previousState === "ready" && msg.state !== "ready") ||
+          (previousState !== "error" && msg.state === "error")
+        ) {
+          this.options.onSessionReset?.()
+        }
         this.update({
           state: msg.state,
           error: msg.error && agentErrorForDisplay(this.info.label, msg.error),
@@ -684,6 +701,8 @@ export class LocalAgentChannel {
           !msg.result.needsHistory
         const delivered =
           msg.result.outcome === "completed" && msg.result.dispatched !== false
+        const sessionReplaced =
+          msg.result.outcome === "failed" && msg.result.needsHistory === true
         if (matchingStopped) {
           if (delivered) {
             this.pruneStoppedTurnsBefore(msg.conversationId, msg.turnId)
@@ -692,14 +711,13 @@ export class LocalAgentChannel {
           if (delivered) matchingStopped.accept()
         }
         const current = this.turnOf(msg.conversationId, msg.turnId)
-        if (
-          current &&
-          (delivered ||
-            (msg.result.outcome === "failed" && msg.result.needsHistory))
-        ) {
+        if (current && (delivered || sessionReplaced)) {
           // A newer turn completing (or a replacement session) proves no older
           // stopped turn can still be running on the bridge.
           this.stoppedTurns.delete(msg.conversationId)
+        }
+        if (sessionReplaced && (current || matchingStopped)) {
+          this.options.onSessionReset?.(msg.conversationId)
         }
         if (delivered) current?.accept()
         this.settleTurn(

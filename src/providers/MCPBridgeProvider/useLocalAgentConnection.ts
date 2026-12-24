@@ -102,6 +102,22 @@ export const useLocalAgentConnection = ({
     return created
   }, [])
 
+  // Resetting before deleting invalidates any in-flight deferUntilSent read
+  // from the dead session, while removing the map entry gives the replacement
+  // session a fresh baseline (resetAt = 0) so the retried turn's own bound
+  // notebook snapshot is still accepted.
+  const resetFreshness = useCallback((conversationId?: string) => {
+    if (conversationId !== undefined) {
+      freshnessByConversation.current.get(conversationId)?.reset()
+      freshnessByConversation.current.delete(conversationId)
+      return
+    }
+    for (const freshness of freshnessByConversation.current.values()) {
+      freshness.reset()
+    }
+    freshnessByConversation.current.clear()
+  }, [])
+
   const attachClient = useCallback(
     (
       client: MCPBridgeClient,
@@ -131,6 +147,7 @@ export const useLocalAgentConnection = ({
       }
 
       const release = () => {
+        resetFreshness()
         if (!current) return
         left = {
           agentId: current.info.id,
@@ -140,7 +157,6 @@ export const useLocalAgentConnection = ({
         unregisterLocalAgentChannel(current)
         current.dispose()
         current = null
-        freshnessByConversation.current.clear()
         setChannel(null)
       }
 
@@ -187,6 +203,7 @@ export const useLocalAgentConnection = ({
                   freshness.recordRead(bufferId, readSeq, generation)
                 }
               },
+              onSessionReset: resetFreshness,
             }),
         )
         if (
@@ -265,7 +282,7 @@ export const useLocalAgentConnection = ({
 
       return { acceptHelloAck, holdForReconsent, clear, detach }
     },
-    [freshnessFor, getPermissions, hasSavedHistory],
+    [freshnessFor, resetFreshness, getPermissions, hasSavedHistory],
   )
 
   const agentId = channel?.info.id
