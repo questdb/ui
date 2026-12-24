@@ -159,6 +159,43 @@ describe("ModelPicker", () => {
     expect(group("OpenAI")).toHaveAttribute("aria-expanded", "true")
   })
 
+  it("shows no models available when opened with no models and an empty search", async () => {
+    // Given an empty picker with no configured models or online agent
+    renderComponent(
+      <ModelPicker
+        groups={[]}
+        selectedKey={null}
+        triggerLabel="Select model"
+        triggerProvider={null}
+        agent={null}
+        agentInvite={null}
+        disabled={false}
+        onSelect={vi.fn()}
+        onRestartAgent={vi.fn()}
+      />,
+    )
+
+    // When opened with an empty or whitespace-only search
+    await userEvent.click(screen.getByRole("button", { name: /Model:/ }))
+
+    // Then it distinguishes an empty list from a filtered search
+    expect(screen.getByRole("status")).toHaveTextContent("No models available")
+    await userEvent.type(screen.getByRole("combobox"), "   ")
+    expect(screen.getByRole("status")).toHaveTextContent("No models available")
+  })
+
+  it("shows no matching models when search matches nothing", async () => {
+    // Given a picker with models
+    renderPicker()
+    await userEvent.click(screen.getByRole("button", { name: /Model:/ }))
+
+    // When searching for a model that does not exist
+    await userEvent.type(screen.getByRole("combobox"), "nonexistent")
+
+    // Then it shows the no-match notice
+    expect(screen.getByRole("status")).toHaveTextContent("No matching models")
+  })
+
   it("closes an open picker when disabled and does not reopen or accept Enter", async () => {
     const { onSelect, setDisabled } = renderPicker()
     const user = userEvent.setup()

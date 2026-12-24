@@ -489,7 +489,9 @@ export const ModelPicker = ({
           </SearchField>
           <List ref={listRef} id={listId} role="listbox" aria-label="Models">
             {shownGroups.length === 0 && (
-              <Notice role="status">No matching models</Notice>
+              <Notice role="status">
+                {query.trim() ? "No matching models" : "No models available"}
+              </Notice>
             )}
             {shownGroups.map((group) => {
               const isExpanded = expanded.has(group.key)
