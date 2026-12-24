@@ -72,15 +72,7 @@ describe("classifyAgentToolCall", () => {
     )
   })
 
-  it.each([
-    "execute",
-    "read",
-    "edit",
-    "delete",
-    "move",
-    "search",
-    "fetch",
-  ] as const)(
+  it.each(["execute", "edit", "delete", "move"] as const)(
     "keeps %s local action tool calls as own even when title or name mentions questdb_console or MCP",
     (toolKind) => {
       // Given
@@ -98,6 +90,51 @@ describe("classifyAgentToolCall", () => {
       // Then
       expect(kinds).toEqual(["own", "own", "own", "own"])
       expect(names).toEqual([null, null, null, null])
+    },
+  )
+
+  it.each(["read", "search", "fetch"] as const)(
+    "classifies QuestDB MCP tool calls tagged with %s as questdb",
+    (toolKind) => {
+      // Given
+      const calls = [
+        toolCall(
+          "questdb_console: list_cells",
+          "mcp__questdb_console__list_cells",
+          toolKind,
+        ),
+        toolCall("Get tables", "mcp__questdb_console__get_tables", toolKind),
+        toolCall("mcp.questdb_console.get_tables", null, toolKind),
+        toolCall("questdb_console_list_cells", null, toolKind),
+        toolCall(
+          "Run mcp_questdb_console_2650da13_get_workspace_state",
+          null,
+          toolKind,
+        ),
+        toolCall("MCP: tool", null, toolKind),
+      ]
+
+      // When
+      const kinds = calls.map(classifyAgentToolCall)
+      const names = calls.map(questdbToolName)
+
+      // Then
+      expect(kinds).toEqual([
+        "questdb",
+        "questdb",
+        "questdb",
+        "questdb",
+        "questdb",
+        "questdb",
+      ])
+      expect(names).toEqual([
+        "list_cells",
+        "get_tables",
+        "get_tables",
+        "list_cells",
+        "get_workspace_state",
+        null,
+      ])
     },
   )
 
@@ -141,6 +178,30 @@ describe("classifyAgentToolCall", () => {
     {
       label: "non-QuestDB structured name without mcp prefix",
       call: toolCall("Backup", "questdb_console_backup"),
+    },
+    {
+      label: "local read of a questdb_console file",
+      call: toolCall("Read /repo/questdb_console_config.json", null, "read"),
+    },
+    {
+      label: "local read tool with QuestDB-like title",
+      call: toolCall("mcp.questdb_console.get_tables", "Read", "read"),
+    },
+    {
+      label: "local search mentioning a QuestDB MCP tool name",
+      call: toolCall("Search mcp__questdb_console__list_cells", null, "search"),
+    },
+    {
+      label: "local search tool with Cursor-like title",
+      call: toolCall("MCP: tool", "Grep", "search"),
+    },
+    {
+      label: "local fetch of a questdb_console URL",
+      call: toolCall(
+        "Fetch https://example.com/questdb_console_get_tables",
+        null,
+        "fetch",
+      ),
     },
   ])("classifies $label as own", ({ call }) => {
     // When

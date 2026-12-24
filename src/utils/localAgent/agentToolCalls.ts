@@ -8,17 +8,12 @@ type AgentToolCall = Extract<AgentUpdate, { kind: "tool_call" }>
 // own: the agent's own tools, like commands and file edits.
 export type AgentToolCallKind = "questdb" | "review" | "lookup" | "own"
 
-// ACP built-in local tool kinds (commands, files, search, web fetch). MCP
-// tool calls report "other" or null, never a local action kind.
-const LOCAL_ACTION_KINDS = new Set([
-  "execute",
-  "read",
-  "edit",
-  "delete",
-  "move",
-  "search",
-  "fetch",
-])
+// ACP mutating/exec local action kinds (commands and file edits/moves/deletes).
+// Read/search/fetch are intentionally excluded because ACP adapters (e.g. Pi)
+// may tag read-only QuestDB MCP tools with those kinds; non-QuestDB read/
+// search/fetch calls stay "own" via the structured `name` and anchored `title`
+// checks below. Keep aligned with MCP `agentPermissions.ts`.
+const LOCAL_ACTION_KINDS = new Set(["execute", "edit", "delete", "move"])
 
 const KNOWN_QUESTDB_TOOLS = new Set(sharedDefinitions.map(({ name }) => name))
 
