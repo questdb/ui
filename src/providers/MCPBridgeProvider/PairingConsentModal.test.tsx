@@ -1,11 +1,31 @@
 // @vitest-environment jsdom
 import React from "react"
-import { screen } from "@testing-library/react"
+import { act, screen, waitFor, within } from "@testing-library/react"
 import userEvent from "@testing-library/user-event"
 import { describe, expect, it, vi } from "vitest"
-import { getHook, queryHook, renderComponent } from "../../test/component"
+import { Provider } from "react-redux"
+import { createStore } from "redux"
+import {
+  findHook,
+  getHook,
+  queryHook,
+  renderComponent,
+} from "../../test/component"
+import { LocalStorageProvider } from "../LocalStorageProvider"
+import { AIConversationProvider } from "../AIConversationProvider"
+import { MCPBridgeProvider } from "./index"
 import { PairingConsentModal } from "./PairingConsentModal"
 import { NEVER_SAID, wordingOf } from "../../test/wording"
+import { EXPECTED_MCP_VERSION } from "../../utils/mcp/protocolVersion"
+import rootReducer from "../../store/reducers"
+import {
+  installFakeWebSocket,
+  TEST_BRIDGE_TOKEN,
+  TEST_BRIDGE_URL,
+  type BridgeTestWindow,
+} from "../../../test/e2e/utils/mcpFakeWebSocket"
+
+const win = window as unknown as BridgeTestWindow
 
 const PERMISSIONS = { grantSchemaAccess: true, read: true, write: false }
 
@@ -164,4 +184,73 @@ describe("PairingConsentModal", () => {
     // Then
     expect(whileConnecting).not.toHaveBeenCalled()
   })
+
+  it.each([
+    {
+      kind: "custom",
+      id: "custom-924a50e9d72a4376",
+      expectsPresetCommand: false,
+    },
+    {
+      kind: "built-in preset",
+      id: "claude",
+      expectsPresetCommand: true,
+    },
+  ])(
+    "uses the confirmed $kind agentId from hello_ack on a minor version mismatch",
+    async ({ id, expectsPresetCommand }) => {
+      // Given a pairing link naming "Claude Code" without an agent id
+      const [major, minor, patch] = EXPECTED_MCP_VERSION.split(".").map(Number)
+      const driftedVersion = `${major}.${minor}.${patch + 1}`
+      const original = window.WebSocket
+      installFakeWebSocket(window)
+      const transport = window.WebSocket
+      window.WebSocket = original
+      vi.stubGlobal("WebSocket", transport)
+      history.replaceState(
+        null,
+        "",
+        `/?mcp-pair=1&mcp-ws=${encodeURIComponent(TEST_BRIDGE_URL)}&mcp-token=${TEST_BRIDGE_TOKEN}&mcp-agent=${encodeURIComponent("Claude Code")}&mcp-agent-cwd=${encodeURIComponent("/tmp/link-workspace")}`,
+      )
+      renderComponent(
+        <Provider store={createStore(rootReducer)}>
+          <LocalStorageProvider>
+            <AIConversationProvider>
+              <MCPBridgeProvider>{null}</MCPBridgeProvider>
+            </AIConversationProvider>
+          </LocalStorageProvider>
+        </Provider>,
+      )
+
+      // When the user connects and hello_ack reports a minor mismatch with the confirmed agent
+      await userEvent.click(await findHook("mcp-pair-consent-connect"))
+      await waitFor(() =>
+        expect(win.__mcpFakeWS.framesOfType("hello")).toHaveLength(1),
+      )
+      act(() =>
+        win.__mcpFakeWS.helloAck({
+          v: driftedVersion,
+          agent: {
+            id,
+            label: "Claude Code",
+            cwd: "/tmp/my-workspace",
+          },
+        }),
+      )
+
+      // Then custom agents get generic restart guidance while presets get their --agent command
+      const notice = await findHook("mcp-pair-consent-version-mismatch")
+      if (expectsPresetCommand) {
+        expect(within(notice).getByRole("code")).toHaveTextContent(
+          `npx @questdb/mcp-server-questdb@${EXPECTED_MCP_VERSION} connect http://localhost:3000 --agent claude --workspace "/tmp/my-workspace"`,
+        )
+      } else {
+        expect(notice).toHaveTextContent(
+          `This console expects ${EXPECTED_MCP_VERSION}. Some tools may not work until you stop the process and restart with the connect command you used before.`,
+        )
+        expect(notice).not.toHaveTextContent("--agent claude")
+        expect(within(notice).queryByRole("code")).not.toBeInTheDocument()
+      }
+    },
+  )
 })

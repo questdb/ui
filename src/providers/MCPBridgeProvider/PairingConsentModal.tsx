@@ -231,11 +231,14 @@ export const PairingConsentModal: React.FC<Props> = ({
     () => permissions,
   )
   const [showDetails, setShowDetails] = useState(false)
+  const pendingKey = live.pending
+    ? `${live.pending.url}\0${live.pending.token}`
+    : null
   useEffect(() => {
-    if (!live.pending) return
+    if (pendingKey === null) return
     setPendingPermissions(permissions)
     setShowDetails(false)
-  }, [live.pending])
+  }, [pendingKey])
   const agent = pending?.agent
   // MCP mode names the agent when the console knows it.
   const client = agent ? null : mcpClientOf(pending?.mcpClient)
@@ -425,6 +428,7 @@ export const PairingConsentModal: React.FC<Props> = ({
                 <AgentUpgradeNotice
                   severity={versionMismatch}
                   agentLabel={agent.label}
+                  agentId={agent.id ?? null}
                   workspace={agent.cwd}
                 />
               ) : (

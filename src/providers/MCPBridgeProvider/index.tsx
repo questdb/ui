@@ -217,15 +217,43 @@ export const MCPBridgeProvider: React.FC<{ children: React.ReactNode }> = ({
     hasSavedHistory: hasLocalAgentHistory,
   })
 
+  // Once hello_ack confirms the agent or MCP client for the active pairing,
+  // pass the confirmed metadata (including agent.id and workspace) into the
+  // consent modal so upgrade notices and icons match ChatAgentPopover.
+  const confirmedConsent = useMemo(() => {
+    if (!pendingConsent) return null
+    if (url !== pendingConsent.url || token !== pendingConsent.token) {
+      return pendingConsent
+    }
+    const agent = localAgentChannel?.info ?? pairedAgent ?? pendingConsent.agent
+    const clientName = agent
+      ? undefined
+      : (mcpClientName ?? pendingConsent.mcpClient)
+    if (
+      agent === pendingConsent.agent &&
+      clientName === pendingConsent.mcpClient
+    ) {
+      return pendingConsent
+    }
+    return { ...pendingConsent, agent, mcpClient: clientName }
+  }, [
+    pendingConsent,
+    url,
+    token,
+    localAgentChannel,
+    pairedAgent,
+    mcpClientName,
+  ])
+
   const agentSnapshot = useLocalAgentSnapshot(localAgentChannel)
   const pairingAgent =
-    consentSucceeded && pendingConsent?.agent ? agentSnapshot : null
+    consentSucceeded && confirmedConsent?.agent ? agentSnapshot : null
   const agentWarning =
     pairingAgent?.state === "error"
       ? (pairingAgent.error ?? "The agent is unavailable.")
       : null
   const waitingForAgent =
-    !!pendingConsent?.agent && pairingAgent?.state !== "ready"
+    !!confirmedConsent?.agent && pairingAgent?.state !== "ready"
 
   // User actions reach an agent in MCP mode with its tool results (see
   // deferUntilSent). A chat's agent hears only of its chat's actions.
@@ -820,7 +848,7 @@ export const MCPBridgeProvider: React.FC<{ children: React.ReactNode }> = ({
         </LocalAgentSchemaAccessContext.Provider>
       </LocalAgentContext.Provider>
       <PairingConsentModal
-        pending={pendingConsent}
+        pending={confirmedConsent}
         isConnecting={consentInFlight}
         succeeded={consentSucceeded && status === "connected"}
         reconnecting={consentSucceeded && status === "reconnecting"}
