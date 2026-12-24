@@ -12,11 +12,13 @@ import { useLiveQuery } from "dexie-react-hooks"
 import { db, type ConversationMeta } from "../../store/db"
 import {
   aiConversationStore,
+  applyConversationMetaPatch,
   hasLocalAgentAccessFlags,
   mergeLocalAgentAccess,
   messagesHaveLocalAgentAccess,
   metaHasLocalAgentAccess,
   type AppliedSuggestion,
+  type PendingCurrentSQL,
 } from "../../store/aiConversations"
 import { actions, selectors } from "../../store"
 import {
@@ -243,6 +245,19 @@ export const AIConversationProvider: React.FC<{
   const [drafts, setDrafts] = useState(
     new Map<ConversationId, ConversationMeta>(),
   )
+  // Unsaved SQL proposed during the active session's turn (rolled back on
+  // storage error or session switch, never written to IndexedDB out of band).
+  const [pendingMetaSQL, setPendingMetaSQL] = useState<{
+    conversationId: ConversationId
+    sql: PendingCurrentSQL
+  } | null>(null)
+  // Committed metadata from saveMessages until useLiveQuery catches up.
+  const [syncedMetas, setSyncedMetas] = useState(
+    new Map<
+      ConversationId,
+      { meta: ConversationMeta; previousRevisions: Set<string | undefined> }
+    >(),
+  )
   const draftsRef = useRef(drafts)
   const setDraft = useCallback(
     (id: ConversationId, meta?: ConversationMeta) => {
@@ -257,8 +272,27 @@ export const AIConversationProvider: React.FC<{
   const conversationMetas = useMemo(() => {
     const all = new Map(drafts)
     for (const meta of conversationMetasArray ?? []) all.set(meta.id, meta)
+    for (const [id, synced] of syncedMetas) {
+      const current = all.get(id)
+      if (current && synced.previousRevisions.has(current.messagesRevision)) {
+        all.set(id, synced.meta)
+      }
+    }
+    if (pendingMetaSQL) {
+      const current = all.get(pendingMetaSQL.conversationId)
+      if (current) {
+        all.set(
+          pendingMetaSQL.conversationId,
+          applyConversationMetaPatch(current, {
+            currentSQL: pendingMetaSQL.sql.currentSQL,
+            currentSQLReadAccess: pendingMetaSQL.sql.currentSQLReadAccess,
+            currentSQLSchemaAccess: pendingMetaSQL.sql.currentSQLSchemaAccess,
+          }),
+        )
+      }
+    }
     return all
-  }, [conversationMetasArray, drafts])
+  }, [conversationMetasArray, drafts, syncedMetas, pendingMetaSQL])
 
   const userActionDigestsRef = useRef(
     new Map<ConversationId, ReturnType<typeof createUserActionDigestState>>(),
@@ -306,19 +340,60 @@ export const AIConversationProvider: React.FC<{
                 setActiveConversationMessagesState(next)
             },
             initialMeta,
+            {
+              onPendingSQLChange: (sql) => {
+                if (sessionRef.current === session) {
+                  setPendingMetaSQL(sql ? { conversationId: id, sql } : null)
+                }
+              },
+              onMetaCommitted: (meta, previousRevision) => {
+                if (meta.messagesRevision === previousRevision) return
+                setSyncedMetas((prev) => {
+                  const next = new Map(prev)
+                  const existing = prev.get(meta.id)
+                  const previousRevisions =
+                    existing &&
+                    existing.meta.messagesRevision === previousRevision
+                      ? new Set(existing.previousRevisions)
+                      : new Set<string | undefined>()
+                  previousRevisions.add(previousRevision)
+                  if (draftsRef.current.has(meta.id)) {
+                    previousRevisions.add(undefined)
+                  }
+                  next.set(meta.id, { meta, previousRevisions })
+                  return next
+                })
+              },
+            },
           )
         : null
       sessionRef.current = session
+      setPendingMetaSQL(null)
       setActiveConversationMessagesState(messages)
     },
     [],
   )
   useEffect(() => {
     if (!conversationMetasArray) return
-    const stored = new Set(conversationMetasArray.map((meta) => meta.id))
+    const stored = new Map(
+      conversationMetasArray.map((meta) => [meta.id, meta]),
+    )
     for (const id of draftsRef.current.keys()) {
       if (stored.has(id)) setDraft(id)
     }
+    setSyncedMetas((prev) => {
+      if (prev.size === 0) return prev
+      let changed = false
+      const next = new Map(prev)
+      for (const [id, synced] of prev) {
+        const live = stored.get(id)
+        if (!live || !synced.previousRevisions.has(live.messagesRevision)) {
+          next.delete(id)
+          changed = true
+        }
+      }
+      return changed ? next : prev
+    })
   }, [conversationMetasArray, setDraft])
   const renamedChatsRef = useRef<Set<ConversationId>>(new Set())
 
@@ -640,13 +715,15 @@ export const AIConversationProvider: React.FC<{
       messageId: string,
       updates: Partial<ConversationMessage>,
     ) => {
-      if (sessionRef.current?.id !== conversationId) return
+      const session = sessionRef.current
+      if (session?.id !== conversationId) return
       const meta =
         conversationMetasRef.current.get(conversationId) ??
         draftsRef.current.get(conversationId) ??
         conversationMetas.get(conversationId)
 
-      setActiveConversationMessages((prev) => {
+      let pendingSQL: PendingCurrentSQL | undefined
+      session.edit((prev) => {
         let hasSQLChange = false
         let updatedMessage: ConversationMessage | undefined
         const updatedMessages = prev.map((msg) => {
@@ -690,17 +767,21 @@ export const AIConversationProvider: React.FC<{
           return next
         })
 
-        if (hasSQLChange && updates.sql) {
-          void aiConversationStore.updateMeta(conversationId, {
+        if (hasSQLChange && updates.sql?.trim() && updatedMessage) {
+          pendingSQL = {
+            messageId,
             currentSQL: updates.sql,
-            currentSQLReadAccess: updatedMessage?.readAccess,
-            currentSQLSchemaAccess: updatedMessage?.schemaAccess,
-            updatedAt: Date.now(),
-          })
+            currentSQLReadAccess: updatedMessage.readAccess,
+            currentSQLSchemaAccess: updatedMessage.schemaAccess,
+          }
         }
 
         return updatedMessages
       })
+
+      if (pendingSQL) {
+        session.setPendingCurrentSQL(pendingSQL)
+      }
     },
     [conversationMetas],
   )

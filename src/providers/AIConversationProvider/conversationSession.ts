@@ -2,6 +2,7 @@ import { toast } from "../../components/Toast"
 import type { ConversationMeta } from "../../store/db"
 import {
   aiConversationStore,
+  applyConversationMetaPatch,
   diffLocalAgentAccess,
   hasLocalAgentAccessFlags,
   mergeLocalAgentAccess,
@@ -9,8 +10,10 @@ import {
   MessageConflictError,
   metaHasLocalAgentAccess,
   pickLocalAgentAccess,
+  shouldApplyPendingCurrentSQL,
   SuggestionNotApplied,
   type LocalAgentAccessMeta,
+  type PendingCurrentSQL,
   type SuggestionSQL,
 } from "../../store/aiConversations"
 import { withoutCompaction } from "./utils"
@@ -67,6 +70,7 @@ export class ConversationSession {
   private localAgentAccess: LocalAgentAccessMeta
   private persistedLocalAgentAccess: LocalAgentAccessMeta
   private savingLocalAgentAccess: LocalAgentAccessMeta = {}
+  private _pendingCurrentSQL: PendingCurrentSQL | undefined
   private _contentRevision = 0
   owner = Symbol()
 
@@ -83,10 +87,23 @@ export class ConversationSession {
     public messages: ConversationMessage[],
     private readonly publish: (messages: ConversationMessage[]) => void,
     initialMeta?: LocalAgentAccessMeta,
+    private readonly callbacks?: {
+      onPendingSQLChange?: (pendingSQL: PendingCurrentSQL | undefined) => void
+      onMetaCommitted?: (
+        meta: ConversationMeta,
+        previousRevision?: string,
+      ) => void
+    },
   ) {
     this.base = messages
     this.localAgentAccess = mergeLocalAgentAccess(initialMeta, [messages])
     this.persistedLocalAgentAccess = pickLocalAgentAccess(initialMeta)
+  }
+
+  setPendingCurrentSQL(pendingSQL: PendingCurrentSQL | undefined) {
+    if (this.deleted) return
+    this._pendingCurrentSQL = pendingSQL
+    this.callbacks?.onPendingSQLChange?.(pendingSQL)
   }
 
   hasLocalAgentAccess(permission: "readAccess" | "schemaAccess"): boolean {
@@ -136,7 +153,10 @@ export class ConversationSession {
   }
 
   get dirty() {
-    return !this.deleted && this.messages !== this.base
+    return (
+      !this.deleted &&
+      (this.messages !== this.base || this._pendingCurrentSQL !== undefined)
+    )
   }
 
   get busy() {
@@ -145,6 +165,10 @@ export class ConversationSession {
 
   invalidate() {
     this.deleted = true
+    if (this._pendingCurrentSQL !== undefined) {
+      this._pendingCurrentSQL = undefined
+      this.callbacks?.onPendingSQLChange?.(undefined)
+    }
     const turn = this.turn
     this.turn = null
     turn?.abort()
@@ -162,6 +186,13 @@ export class ConversationSession {
       next,
     ])
     this.messages = next
+    if (
+      this._pendingCurrentSQL &&
+      !shouldApplyPendingCurrentSQL(next, this._pendingCurrentSQL)
+    ) {
+      this._pendingCurrentSQL = undefined
+      this.callbacks?.onPendingSQLChange?.(undefined)
+    }
     if (!options?.metadataOnly) this._contentRevision += 1
     this.publish(next)
   }
@@ -185,6 +216,10 @@ export class ConversationSession {
   }
 
   private showSaved(saved: ConversationMessage[]) {
+    if (this._pendingCurrentSQL !== undefined) {
+      this._pendingCurrentSQL = undefined
+      this.callbacks?.onPendingSQLChange?.(undefined)
+    }
     this.edit(() => saved)
     this.base = saved
   }
@@ -263,7 +298,16 @@ export class ConversationSession {
             toast.error(CHANGED_IN_ANOTHER_TAB)
           }
         }
-        return latest.meta
+        return this._pendingCurrentSQL &&
+          shouldApplyPendingCurrentSQL(this.messages, this._pendingCurrentSQL)
+          ? applyConversationMetaPatch(latest.meta, {
+              currentSQL: this._pendingCurrentSQL.currentSQL,
+              currentSQLReadAccess:
+                this._pendingCurrentSQL.currentSQLReadAccess,
+              currentSQLSchemaAccess:
+                this._pendingCurrentSQL.currentSQLSchemaAccess,
+            })
+          : latest.meta
       })
       if (!meta || !owns()) return null
       return {
@@ -322,7 +366,8 @@ export class ConversationSession {
       const basedOn = this.base
       const accessPatch = this.unpersistedLocalAgentAccess()
       const hasAccessPatch = hasLocalAgentAccessFlags(accessPatch)
-      if (local === basedOn && !local.length && !hasAccessPatch)
+      const pendingSQL = this._pendingCurrentSQL
+      if (local === basedOn && !local.length && !hasAccessPatch && !pendingSQL)
         return "unchanged"
       try {
         // Stage the decision inside the save queue. Neither a concurrent flush
@@ -355,17 +400,21 @@ export class ConversationSession {
           saved = await aiConversationStore.saveMessages(
             this.id,
             messages,
-            messages === basedOn && !hasAccessPatch
+            messages === basedOn && !hasAccessPatch && !pendingSQL
               ? undefined
               : {
                   basedOn,
                   ...(updateTimestamp && { updatedAt: Date.now() }),
                   ...(hasAccessPatch && { localAgentAccess: accessPatch }),
+                  ...(pendingSQL && !decision && { pendingSQL }),
                   ...(decision && {
                     suggestionSQL: {
                       messageId: decision.suggestion.id,
                       ...decision.sql,
                     },
+                  }),
+                  ...(this.callbacks?.onMetaCommitted && {
+                    onMetaCommitted: this.callbacks.onMetaCommitted,
                   }),
                 },
           )
@@ -383,13 +432,23 @@ export class ConversationSession {
           this.invalidate()
           return "deleted"
         }
-        if (saved === "unchanged") return "unchanged"
+        if (saved === "unchanged") {
+          if (pendingSQL && this._pendingCurrentSQL === pendingSQL) {
+            this._pendingCurrentSQL = undefined
+            this.callbacks?.onPendingSQLChange?.(undefined)
+          }
+          return "unchanged"
+        }
         if (hasAccessPatch) {
           this.persistedLocalAgentAccess = mergeLocalAgentAccess(
             this.persistedLocalAgentAccess,
             [],
             accessPatch,
           )
+        }
+        if (!conflict && pendingSQL && this._pendingCurrentSQL === pendingSQL) {
+          this._pendingCurrentSQL = undefined
+          this.callbacks?.onPendingSQLChange?.(undefined)
         }
         // Activate only a committed tab, before announcing Accepted. A display
         // failure cannot undo the saved edit or leave the drawer on its old base.
@@ -415,7 +474,12 @@ export class ConversationSession {
         )
         // After any other failure the unsaved messages stay in the open chat,
         // for the user to read and for the next save to store.
-        if (!conflict) return "storageError"
+        if (!conflict) {
+          if (pendingSQL && this._pendingCurrentSQL === pendingSQL) {
+            this.callbacks?.onPendingSQLChange?.(undefined)
+          }
+          return "storageError"
+        }
         await this.reloadSaved()
         return "conflict"
       }

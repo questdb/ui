@@ -11,6 +11,7 @@ import type {
 } from "../providers/AIConversationProvider/types"
 import { AIOperationStatus } from "../providers/AIStatusProvider"
 import { ConversationSession } from "../providers/AIConversationProvider/conversationSession"
+import { createQueryKey } from "../scenes/Editor/Monaco/utils"
 import { toast } from "../components/Toast"
 
 // A distinct base64 payload per image, so a transcript that holds one shows it.
@@ -604,5 +605,387 @@ describe("ConversationSession", () => {
     expect(notify).toHaveBeenCalledWith(
       "This chat was changed in another tab. Showing its latest saved version.",
     )
+  })
+
+  it("leaves persisted currentSQL and provenance unchanged when saveMessages aborts with QuotaExceededError", async () => {
+    // Given a persisted chat bound to restricted SELECT 1
+    const baseMessages: ConversationMessage[] = [
+      userMessage("u1"),
+      {
+        ...assistantMessage("a1"),
+        sql: "SELECT 1",
+        isAccepted: true,
+        readAccess: "restricted",
+        schemaAccess: "restricted",
+      },
+    ]
+    await aiConversationStore.saveConversation({
+      ...conversation("chat", baseMessages),
+      queryKey: createQueryKey("SELECT 1", 0),
+      queryKeyReadAccess: "restricted",
+      queryKeySchemaAccess: "restricted",
+      currentSQL: "SELECT 1",
+      currentSQLReadAccess: "restricted",
+      currentSQLSchemaAccess: "restricted",
+    })
+    const opened = await aiConversationStore.openMessages("chat")
+    const session = new ConversationSession("chat", opened, () => {})
+    const pendingAnswer: ConversationMessage = {
+      ...assistantMessage("a2"),
+      sql: "SELECT 'UNCOMMITTED' FROM vault;",
+      previousSQL: "SELECT 1",
+      readAccess: "granted",
+      schemaAccess: "granted",
+    }
+    session.edit((prev) => [...prev, userMessage("u2"), pendingAnswer])
+    session.setPendingCurrentSQL({
+      messageId: "a2",
+      currentSQL: pendingAnswer.sql!,
+      currentSQLReadAccess: "granted",
+      currentSQLSchemaAccess: "granted",
+    })
+
+    // When the transcript write fails with QuotaExceededError inside the transaction
+    const originalPut = Object.getOwnPropertyDescriptor(
+      IDBObjectStore.prototype,
+      "put",
+    )?.value as IDBObjectStore["put"]
+    let failTranscriptWrite = true
+    vi.spyOn(IDBObjectStore.prototype, "put").mockImplementation(function (
+      this: IDBObjectStore,
+      value: unknown,
+      key?: IDBValidKey,
+    ) {
+      if (failTranscriptWrite && this.name === "ai_conversation_messages") {
+        throw new DOMException("Quota exceeded", "QuotaExceededError")
+      }
+      return originalPut.call(this, value, key)
+    })
+    vi.spyOn(console, "error").mockImplementation(() => {})
+    vi.spyOn(toast, "error").mockImplementation(() => "")
+
+    const failed = await session.commit(true)
+
+    // Then the transaction aborted atomically, leaving metadata and transcript untouched
+    expect(failed).toBe("storageError")
+    expect(session.dirty).toBe(true)
+    expect(await aiConversationStore.getMessages("chat")).toEqual(baseMessages)
+    expect(await aiConversationStore.getMeta("chat")).toMatchObject({
+      currentSQL: "SELECT 1",
+      currentSQLReadAccess: "restricted",
+      currentSQLSchemaAccess: "restricted",
+    })
+
+    // When storage succeeds on a retry in the same session
+    failTranscriptWrite = false
+    const retried = await session.commit(true)
+
+    // Then both the transcript and new canonical SQL provenance commit atomically
+    expect(retried).toBe("saved")
+    expect(session.dirty).toBe(false)
+    expect(await aiConversationStore.getMessages("chat")).toEqual([
+      ...baseMessages,
+      userMessage("u2"),
+      pendingAnswer,
+    ])
+    expect(await aiConversationStore.getMeta("chat")).toMatchObject({
+      currentSQL: pendingAnswer.sql,
+      currentSQLReadAccess: "granted",
+      currentSQLSchemaAccess: "granted",
+    })
+  })
+
+  it("keeps currentSQL consistent with the merged transcript across interleaved cross-tab rejectSuggestion and saveMessages", async () => {
+    // Given a chat with a pending suggestion a1 over baseline SELECT 10 open in two tabs
+    const baselineKey = createQueryKey("SELECT 10", 0)
+    const a1: ConversationMessage = {
+      ...assistantMessage("a1"),
+      sql: "SELECT 42",
+      previousSQL: "SELECT 10",
+      readAccess: "restricted",
+      schemaAccess: "restricted",
+    }
+    await aiConversationStore.saveConversation({
+      ...conversation("chat", [userMessage("u1"), a1]),
+      queryKey: baselineKey,
+      queryKeyReadAccess: "restricted",
+      queryKeySchemaAccess: "restricted",
+      currentSQL: "SELECT 42",
+      currentSQLReadAccess: "restricted",
+      currentSQLSchemaAccess: "restricted",
+    })
+    const tab1Base = await aiConversationStore.openMessages("chat")
+    const tab2Base = await aiConversationStore.openMessages("chat")
+    const tab1Session = new ConversationSession("chat", tab1Base, () => {})
+    const tab2Session = new ConversationSession("chat", tab2Base, () => {})
+
+    // When Tab 1 proposes a2 locally, Tab 2 inspects the snapshot and rejects a1, then Tab 1 commits
+    const a2: ConversationMessage = {
+      ...assistantMessage("a2"),
+      sql: "SELECT 99;",
+      previousSQL: "SELECT 10",
+      readAccess: "granted",
+      schemaAccess: "granted",
+    }
+    tab1Session.edit((prev) => [...prev, userMessage("u2"), a2])
+    tab1Session.setPendingCurrentSQL({
+      messageId: "a2",
+      currentSQL: "SELECT 99;",
+      currentSQLReadAccess: "granted",
+      currentSQLSchemaAccess: "granted",
+    })
+
+    const snapshotBeforeCommit = await aiConversationStore.openSnapshot("chat")
+    expect(snapshotBeforeCommit?.meta.currentSQL).toBe("SELECT 42")
+    expect(snapshotBeforeCommit?.messages.map((m) => m.id)).toEqual([
+      "u1",
+      "a1",
+    ])
+
+    const rejected = await tab2Session.commit(true, {
+      suggestion: tab2Base[1],
+      field: "isRejected",
+      note: "User rejected your latest change.",
+      sql: {
+        resolveCurrentSQL: () => ({
+          currentSQL: "SELECT 10",
+          currentSQLReadAccess: "restricted",
+          currentSQLSchemaAccess: "restricted",
+        }),
+      },
+    })
+    expect(rejected).toBe("saved")
+    expect(await aiConversationStore.getMeta("chat")).toMatchObject({
+      currentSQL: "SELECT 10",
+      currentSQLReadAccess: "restricted",
+      currentSQLSchemaAccess: "restricted",
+    })
+
+    const saved = await tab1Session.commit(true)
+
+    // Then the merged transcript ends with unactioned a2 and metadata matches a2 atomically
+    expect(saved).toBe("saved")
+    const merged = await aiConversationStore.getMessages("chat")
+    expect(merged.map((m) => m.id)).toContain("a2")
+    expect(merged.find((m) => m.id === "a1")?.isRejected).toBe(true)
+    expect(await aiConversationStore.getMeta("chat")).toMatchObject({
+      currentSQL: "SELECT 99;",
+      currentSQLReadAccess: "granted",
+      currentSQLSchemaAccess: "granted",
+    })
+  })
+
+  it.each([
+    {
+      label: "a newer non-rejected suggestion already committed in another tab",
+      setup: async () => {
+        const a1: ConversationMessage = {
+          ...assistantMessage("a1"),
+          sql: "SELECT 1",
+        }
+        const a2: ConversationMessage = {
+          ...assistantMessage("a2"),
+          sql: "SELECT 2",
+          readAccess: "restricted",
+          schemaAccess: "restricted",
+        }
+        await aiConversationStore.saveConversation({
+          ...conversation("chat", [userMessage("u1"), a1]),
+          currentSQL: "SELECT 1",
+          currentSQLReadAccess: "restricted",
+          currentSQLSchemaAccess: "restricted",
+        })
+        const tab1Base = await aiConversationStore.openMessages("chat")
+        const tab2Base = await aiConversationStore.openMessages("chat")
+        await aiConversationStore.saveMessages(
+          "chat",
+          [...tab2Base, userMessage("u2"), a2],
+          {
+            basedOn: tab2Base,
+            pendingSQL: {
+              messageId: "a2",
+              currentSQL: "SELECT 2",
+              currentSQLReadAccess: "restricted",
+              currentSQLSchemaAccess: "restricted",
+            },
+          },
+        )
+        return {
+          tab1Base,
+          tab1Messages: [
+            tab1Base[0],
+            { ...tab1Base[1], localAgentDelivered: true },
+          ],
+          pendingSQL: {
+            messageId: "a1",
+            currentSQL: "SELECT 1",
+            currentSQLReadAccess: "granted" as const,
+            currentSQLSchemaAccess: "granted" as const,
+          },
+          expectedMeta: {
+            currentSQL: "SELECT 2",
+            currentSQLReadAccess: "restricted",
+            currentSQLSchemaAccess: "restricted",
+          },
+        }
+      },
+    },
+    {
+      label: "the referenced suggestion was already accepted in another tab",
+      setup: async () => {
+        const a1: ConversationMessage = {
+          ...assistantMessage("a1"),
+          sql: "SELECT 42;",
+        }
+        await aiConversationStore.saveConversation({
+          ...conversation("chat", [userMessage("u1"), a1]),
+          currentSQL: "SELECT 10",
+          currentSQLReadAccess: "restricted",
+          currentSQLSchemaAccess: "restricted",
+        })
+        const tab1Base = await aiConversationStore.openMessages("chat")
+        const tab2Base = await aiConversationStore.openMessages("chat")
+        await aiConversationStore.saveMessages(
+          "chat",
+          [tab2Base[0], { ...tab2Base[1], isAccepted: true }],
+          {
+            basedOn: tab2Base,
+            suggestionSQL: {
+              messageId: "a1",
+              resolveCurrentSQL: () => ({
+                currentSQL: "SELECT 42",
+                currentSQLReadAccess: "restricted",
+                currentSQLSchemaAccess: "restricted",
+              }),
+            },
+          },
+        )
+        return {
+          tab1Base,
+          tab1Messages: [
+            ...tab1Base,
+            userMessage("u2"),
+            assistantMessage("a2"),
+          ],
+          pendingSQL: {
+            messageId: "a1",
+            currentSQL: "SELECT 42;",
+            currentSQLReadAccess: "granted" as const,
+            currentSQLSchemaAccess: "granted" as const,
+          },
+          expectedMeta: {
+            currentSQL: "SELECT 42",
+            currentSQLReadAccess: "restricted",
+            currentSQLSchemaAccess: "restricted",
+          },
+        }
+      },
+    },
+    {
+      label: "the referenced suggestion was already rejected in another tab",
+      setup: async () => {
+        const a1: ConversationMessage = {
+          ...assistantMessage("a1"),
+          sql: "SELECT 42;",
+        }
+        await aiConversationStore.saveConversation({
+          ...conversation("chat", [userMessage("u1"), a1]),
+          currentSQL: "SELECT 42;",
+          currentSQLReadAccess: "granted",
+          currentSQLSchemaAccess: "granted",
+        })
+        const tab1Base = await aiConversationStore.openMessages("chat")
+        const tab2Base = await aiConversationStore.openMessages("chat")
+        await aiConversationStore.saveMessages(
+          "chat",
+          [tab2Base[0], { ...tab2Base[1], isRejected: true }],
+          {
+            basedOn: tab2Base,
+            suggestionSQL: {
+              messageId: "a1",
+              resolveCurrentSQL: () => ({
+                currentSQL: "SELECT 10",
+                currentSQLReadAccess: "restricted",
+                currentSQLSchemaAccess: "restricted",
+              }),
+            },
+          },
+        )
+        return {
+          tab1Base,
+          tab1Messages: [
+            ...tab1Base,
+            userMessage("u2"),
+            assistantMessage("a2"),
+          ],
+          pendingSQL: {
+            messageId: "a1",
+            currentSQL: "SELECT 42;",
+            currentSQLReadAccess: "granted" as const,
+            currentSQLSchemaAccess: "granted" as const,
+          },
+          expectedMeta: {
+            currentSQL: "SELECT 10",
+            currentSQLReadAccess: "restricted",
+            currentSQLSchemaAccess: "restricted",
+          },
+        }
+      },
+    },
+  ])("does not apply stale pendingSQL when $label", async ({ setup }) => {
+    // Given
+    const { tab1Base, tab1Messages, pendingSQL, expectedMeta } = await setup()
+
+    // When
+    await aiConversationStore.saveMessages("chat", tab1Messages, {
+      basedOn: tab1Base,
+      pendingSQL,
+    })
+
+    // Then
+    expect(await aiConversationStore.getMeta("chat")).toMatchObject(
+      expectedMeta,
+    )
+  })
+
+  it("clears previous currentSQL access markers when a winning unstamped pendingSQL has undefined provenance", async () => {
+    // Given a persisted chat whose currentSQL previously had restricted provenance
+    await aiConversationStore.saveConversation({
+      ...conversation("chat", [userMessage("u1"), assistantMessage("a1")]),
+      currentSQL: "SELECT 1",
+      currentSQLReadAccess: "restricted",
+      currentSQLSchemaAccess: "restricted",
+    })
+    const opened = await aiConversationStore.openMessages("chat")
+    const unstamped: ConversationMessage = {
+      ...assistantMessage("a2"),
+      sql: "SELECT 2;",
+    }
+
+    // When a newer unstamped suggestion commits via saveMessages
+    let committedMeta: Awaited<ReturnType<typeof aiConversationStore.getMeta>>
+    await aiConversationStore.saveMessages(
+      "chat",
+      [...opened, userMessage("u2"), unstamped],
+      {
+        basedOn: opened,
+        pendingSQL: {
+          messageId: "a2",
+          currentSQL: "SELECT 2;",
+          currentSQLReadAccess: undefined,
+          currentSQLSchemaAccess: undefined,
+        },
+        onMetaCommitted: (meta) => {
+          committedMeta = meta
+        },
+      },
+    )
+
+    // Then Dexie and the committed metadata snapshot both clear the stale provenance markers
+    const stored = await aiConversationStore.getMeta("chat")
+    expect(stored?.currentSQL).toBe("SELECT 2;")
+    expect(stored?.currentSQLReadAccess).toBeUndefined()
+    expect(stored?.currentSQLSchemaAccess).toBeUndefined()
+    expect(committedMeta).toEqual(stored)
   })
 })

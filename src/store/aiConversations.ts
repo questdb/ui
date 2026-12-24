@@ -130,6 +130,54 @@ export type ResolvedCurrentSQL = {
   queryKeySchemaAccess?: "granted" | "restricted"
 }
 
+export type PendingCurrentSQL = {
+  messageId: string
+  currentSQL: string
+  currentSQLReadAccess?: "granted" | "restricted"
+  currentSQLSchemaAccess?: "granted" | "restricted"
+}
+
+const newestNonRejectedSQLMessage = (
+  messages: ConversationMessage[],
+): ConversationMessage | undefined => {
+  for (let i = messages.length - 1; i >= 0; i--) {
+    const message = messages[i]
+    if (
+      message.role === "assistant" &&
+      message.sql &&
+      message.sql.trim() !== "" &&
+      !message.isRejected
+    ) {
+      return message
+    }
+  }
+  return undefined
+}
+
+export const shouldApplyPendingCurrentSQL = (
+  messages: ConversationMessage[],
+  pendingSQL: PendingCurrentSQL | undefined,
+): pendingSQL is PendingCurrentSQL => {
+  if (!pendingSQL) return false
+  const newest = newestNonRejectedSQLMessage(messages)
+  return newest?.id === pendingSQL.messageId && !newest.isAccepted
+}
+
+// Mirror Dexie table.update() semantics: undefined deletes the property.
+export const applyConversationMetaPatch = (
+  meta: ConversationMeta,
+  patch: Partial<ConversationMeta>,
+): ConversationMeta => {
+  const next = { ...meta }
+  for (const [key, value] of Object.entries(patch) as Array<
+    [keyof ConversationMeta, ConversationMeta[keyof ConversationMeta]]
+  >) {
+    if (value === undefined) delete next[key]
+    else (next as Record<string, unknown>)[key] = value
+  }
+  return next
+}
+
 export type SuggestionSQL = {
   // Resolve against the committed metadata, not the drawer's snapshot before the save.
   resolveCurrentSQL: (meta: ConversationMeta) => ResolvedCurrentSQL
@@ -402,11 +450,18 @@ export const aiConversationStore = {
       basedOn?: ConversationMessage[]
       updatedAt?: number
       localAgentAccess?: LocalAgentAccessMeta
+      pendingSQL?: PendingCurrentSQL
       suggestionSQL?: SuggestionSQL & { messageId: string }
+      onMetaCommitted?: (
+        meta: ConversationMeta,
+        previousRevision?: string,
+      ) => void
     },
   ): Promise<ConversationMessage[] | "unchanged" | "deleted"> {
     if (
       !hasLocalAgentAccessFlags(options?.localAgentAccess) &&
+      !options?.pendingSQL &&
+      !options?.suggestionSQL &&
       savedTranscripts.get(messages)?.conversationId === conversationId
     )
       return "unchanged"
@@ -427,6 +482,7 @@ export const aiConversationStore = {
         // Check before replacing either the transcript or any of its side rows.
         const meta = await db.ai_conversations.get(conversationId)
         if (!meta) return
+        const previousRevision = meta.messagesRevision
         let next = messages
         let saved = base
         if (
@@ -444,10 +500,35 @@ export const aiConversationStore = {
                 options?.localAgentAccess,
               ),
             )
-            if (hasLocalAgentAccessFlags(accessPatch)) {
-              await db.ai_conversations.update(conversationId, accessPatch)
+            const pendingSQLPatch =
+              shouldApplyPendingCurrentSQL(next, options?.pendingSQL) &&
+              (meta.currentSQL !== options.pendingSQL.currentSQL ||
+                meta.currentSQLReadAccess !==
+                  options.pendingSQL.currentSQLReadAccess ||
+                meta.currentSQLSchemaAccess !==
+                  options.pendingSQL.currentSQLSchemaAccess)
+                ? {
+                    currentSQL: options.pendingSQL.currentSQL,
+                    currentSQLReadAccess:
+                      options.pendingSQL.currentSQLReadAccess,
+                    currentSQLSchemaAccess:
+                      options.pendingSQL.currentSQLSchemaAccess,
+                  }
+                : undefined
+            const metaPatch: Partial<ConversationMeta> = {
+              ...accessPatch,
+              ...pendingSQLPatch,
             }
-            return { next, toMark: [], revision: meta.messagesRevision }
+            if (Object.keys(metaPatch).length > 0) {
+              await db.ai_conversations.update(conversationId, metaPatch)
+            }
+            return {
+              next,
+              toMark: [],
+              revision: meta.messagesRevision,
+              committedMeta: applyConversationMetaPatch(meta, metaPatch),
+              previousRevision,
+            }
           }
         }
         const existing =
@@ -468,9 +549,19 @@ export const aiConversationStore = {
         const toMark = await putMessages(conversationId, next, saved)
         const target = await apply?.()
         if (target === null) throw new SuggestionNotApplied()
-        await db.ai_conversations.update(conversationId, {
+        const pendingSQLPatch =
+          !options?.suggestionSQL &&
+          shouldApplyPendingCurrentSQL(next, options?.pendingSQL)
+            ? {
+                currentSQL: options.pendingSQL.currentSQL,
+                currentSQLReadAccess: options.pendingSQL.currentSQLReadAccess,
+                currentSQLSchemaAccess:
+                  options.pendingSQL.currentSQLSchemaAccess,
+              }
+            : undefined
+        const metaUpdates: Partial<ConversationMeta> = {
           ...sql,
-          ...(resolveCurrentSQL ? resolveCurrentSQL(meta) : {}),
+          ...(resolveCurrentSQL ? resolveCurrentSQL(meta) : pendingSQLPatch),
           ...target,
           ...accessPatch,
           hasMessages: next.length > 0,
@@ -478,8 +569,15 @@ export const aiConversationStore = {
           ...(options?.updatedAt !== undefined && {
             updatedAt: options.updatedAt,
           }),
-        })
-        return { next, toMark, revision }
+        }
+        await db.ai_conversations.update(conversationId, metaUpdates)
+        return {
+          next,
+          toMark,
+          revision,
+          committedMeta: applyConversationMetaPatch(meta, metaUpdates),
+          previousRevision,
+        }
       },
     )
     if (!result) return "deleted"
@@ -488,6 +586,7 @@ export const aiConversationStore = {
       conversationId,
       revision: result.revision,
     })
+    options?.onMetaCommitted?.(result.committedMeta, result.previousRevision)
     return result.next
   },
 

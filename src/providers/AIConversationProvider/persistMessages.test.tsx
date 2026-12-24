@@ -405,6 +405,134 @@ describe("updateMessage previousSQL provenance", () => {
     expect(persisted?.previousSQLReadAccess).toBe(queryKeyReadAccess)
     expect(persisted?.previousSQLSchemaAccess).toBe(queryKeySchemaAccess)
   })
+
+  it("defers currentSQL persistence to saveMessages and rolls back live metadata on QuotaExceededError", async () => {
+    // Given an open chat bound to a restricted accepted query and a privileged Turn 2 reply
+    const acceptedSQL = "SELECT 1"
+    const turn1: ConversationMessage[] = [
+      message("u1"),
+      {
+        id: "a1",
+        role: "assistant",
+        content: "Accepted.",
+        sql: acceptedSQL,
+        isAccepted: true,
+        readAccess: "restricted",
+        schemaAccess: "restricted",
+        timestamp: 1,
+      },
+    ]
+    const turn2Answer: ConversationMessage = {
+      id: "a2",
+      role: "assistant",
+      content: "Proposed.",
+      readAccess: "granted",
+      schemaAccess: "granted",
+      timestamp: 2,
+    }
+    store.metas = [
+      {
+        id: "A",
+        conversationName: "Restricted chat",
+        updatedAt: 1,
+        hasMessages: true,
+        queryKey: createQueryKey(acceptedSQL, 0),
+        queryKeyReadAccess: "restricted",
+        queryKeySchemaAccess: "restricted",
+        currentSQL: acceptedSQL,
+        currentSQLReadAccess: "restricted",
+        currentSQLSchemaAccess: "restricted",
+      },
+    ]
+    store.messages.set("A", turn1)
+    renderComponent(
+      <Provider store={createStore(rootReducer, undefined)}>
+        <AIConversationProvider>
+          <Probe />
+          <ToastContainer />
+        </AIConversationProvider>
+      </Provider>,
+    )
+    await act(() => actions.openChatWindow("A"))
+    store.saveMessages.mockClear()
+    store.updateMeta.mockClear()
+
+    // When updateMessage adds a privileged SQL suggestion
+    act(() => {
+      actions.addMessage(message("u2"))
+      actions.addMessage(turn2Answer)
+      actions.updateMessage("A", "a2", { sql: "SELECT 99;" })
+    })
+
+    // Then updateMeta is never called out of band while live metadata previews the new SQL
+    expect(store.updateMeta).not.toHaveBeenCalled()
+    expect(conversationMetas.get("A")).toMatchObject({
+      currentSQL: "SELECT 99;",
+      currentSQLReadAccess: "granted",
+      currentSQLSchemaAccess: "granted",
+    })
+
+    // When saveMessages fails with QuotaExceededError
+    store.saveMessages.mockRejectedValueOnce(
+      new DOMException("Quota exceeded", "QuotaExceededError"),
+    )
+    vi.spyOn(console, "error").mockImplementation(() => {})
+    await act(() => actions.persistMessages("A"))
+
+    // Then saveMessages received the pending SQL atomically, updateMeta was still never called,
+    // and live metadata rolled back to the persisted restricted query
+    expect(store.updateMeta).not.toHaveBeenCalled()
+    expect(store.saveMessages.mock.lastCall?.[2]).toMatchObject({
+      pendingSQL: {
+        messageId: "a2",
+        currentSQL: "SELECT 99;",
+        currentSQLReadAccess: "granted",
+        currentSQLSchemaAccess: "granted",
+      },
+    })
+    expect(conversationMetas.get("A")).toMatchObject({
+      currentSQL: acceptedSQL,
+      currentSQLReadAccess: "restricted",
+      currentSQLSchemaAccess: "restricted",
+    })
+
+    // When a later save succeeds, the preserved pending SQL is committed with the transcript
+    // and the committed metadata syncs into conversationMetas before useLiveQuery refreshes
+    store.saveMessages.mockImplementationOnce((_id, messages, options) => {
+      const { onMetaCommitted } = (options ?? {}) as {
+        onMetaCommitted?: (
+          meta: ConversationMeta,
+          previousRevision?: string,
+        ) => void
+      }
+      onMetaCommitted?.(
+        {
+          ...store.metas[0],
+          currentSQL: "SELECT 99;",
+          currentSQLReadAccess: "granted",
+          currentSQLSchemaAccess: "granted",
+          messagesRevision: "rev-2",
+        },
+        undefined,
+      )
+      return Promise.resolve(messages)
+    })
+    await act(() => actions.persistMessages("A"))
+    expect(store.saveMessages.mock.lastCall?.[2]).toMatchObject({
+      pendingSQL: {
+        messageId: "a2",
+        currentSQL: "SELECT 99;",
+        currentSQLReadAccess: "granted",
+        currentSQLSchemaAccess: "granted",
+      },
+    })
+    expect(conversationMetas.get("A")).toMatchObject({
+      currentSQL: "SELECT 99;",
+      currentSQLReadAccess: "granted",
+      currentSQLSchemaAccess: "granted",
+      messagesRevision: "rev-2",
+    })
+  })
 })
 
 describe("openChatWindow draft cleanup", () => {
