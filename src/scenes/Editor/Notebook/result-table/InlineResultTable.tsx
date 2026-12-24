@@ -17,7 +17,9 @@ import { useResultTrendStore } from "./ResultTrendContext"
 import { useNotebookMode } from "../NotebookProvider"
 import { color } from "../../../../utils"
 
-const PreviewResultWrapper = styled(ResultWrapper)`
+const PreviewResultWrapper = styled(ResultWrapper).attrs({
+  $reserveCloseButton: false,
+})`
   ${TabSpinner} {
     display: none;
   }
@@ -103,11 +105,13 @@ export const InlineResultTable: React.FC<Props> = ({
     if (!hasGrid) highlightSettingsSessions.clear(cellId)
   }, [hasGrid, cellId])
 
+  const Wrapper = previewing ? PreviewResultWrapper : ResultWrapper
+
   if (slots.length === 0) {
     return (
-      <ResultWrapper>
+      <Wrapper>
         <SuccessMessage>OK</SuccessMessage>
-      </ResultWrapper>
+      </Wrapper>
     )
   }
 
@@ -124,7 +128,6 @@ export const InlineResultTable: React.FC<Props> = ({
       (!hasGrid ||
         retainedResultStatus !== undefined ||
         activeSlot.refreshError !== undefined))
-  const Wrapper = previewing ? PreviewResultWrapper : ResultWrapper
 
   return (
     <Wrapper>

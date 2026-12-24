@@ -176,14 +176,17 @@ export const shouldAutoShowReleaseIntro = ({
   release,
   consoleConfig,
   previewOverride = null,
+  dialogPending = false,
 }: {
   seen: boolean
   release: ReleaseDefinition | null
   consoleConfig: Pick<ConsoleConfig, "exampleDashboards">
   previewOverride?: ReleaseEdition | null
+  dialogPending?: boolean
 }): boolean => {
   if (!release) return false
   if (previewOverride) return true
+  if (dialogPending) return false
   if (hasExampleDashboards(consoleConfig)) return false
   return !seen
 }

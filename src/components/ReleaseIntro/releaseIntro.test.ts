@@ -140,6 +140,27 @@ describe("releaseIntroData", () => {
         },
       }),
     ).toBe(false)
+
+    // Skips when another dialog can open on load
+    expect(
+      shouldAutoShowReleaseIntro({
+        seen: false,
+        release: ENTERPRISE_RELEASE,
+        consoleConfig: {},
+        dialogPending: true,
+      }),
+    ).toBe(false)
+
+    // Explicit preview query still wins over a pending dialog
+    expect(
+      shouldAutoShowReleaseIntro({
+        seen: false,
+        release: ENTERPRISE_RELEASE,
+        consoleConfig: {},
+        previewOverride: "EE",
+        dialogPending: true,
+      }),
+    ).toBe(true)
   })
 })
 

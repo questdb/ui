@@ -1,6 +1,7 @@
 export interface FakeBridgeSocket {
   framesOfType(type: string): Record<string, unknown>[]
   helloAck(): void
+  _dispatch(type: string, event: unknown): void
   toolCall(
     name: string,
     args: Record<string, unknown>,

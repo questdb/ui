@@ -156,4 +156,64 @@ describe("MCP consent and live permissions", () => {
     acknowledge(write)
     cy.getByDataHook("mcp-pair-consent-connect").should("not.exist")
   })
+
+  it("skips the release intro during MCP pairing without consuming it, then shows it once the tab is paired", () => {
+    let releaseKey = "releaseIntro.oss-10.3"
+    cy.intercept({ method: "GET", url: `${baseUrl}/settings` }, (req) => {
+      delete req.headers["accept-encoding"]
+      req.continue((res) => {
+        const body =
+          typeof res.body === "string" ? JSON.parse(res.body) : res.body
+        if (body?.config) {
+          const isEE = body.config["release.type"] === "EE"
+          body.config["release.version"] = isEE ? "5.0.0" : "10.3.0"
+          releaseKey = isEE ? "releaseIntro.ent-5.0" : "releaseIntro.oss-10.3"
+          res.body = typeof res.body === "string" ? JSON.stringify(body) : body
+        }
+      })
+    }).as("settings")
+
+    // Given an unseen release intro on a matching release opened via an MCP pairing link
+    cy.loadConsoleWithAuth(
+      false,
+      {},
+      {
+        url: `${baseUrl}/?mcp-pair=1&mcp-ws=${encodeURIComponent(TEST_BRIDGE_URL)}&mcp-token=${TEST_BRIDGE_TOKEN}`,
+        onBeforeLoad: (win) => {
+          installFakeWebSocket(win)
+          win.localStorage.removeItem("releaseIntro.oss-10.3")
+          win.localStorage.removeItem("releaseIntro.ent-5.0")
+        },
+      },
+    )
+    cy.wait("@settings")
+
+    // Then the MCP consent dialog is visible and clickable, and the release intro stays hidden
+    cy.getByDataHook("permissions").should("be.visible")
+    cy.getByDataHook("release-intro-overlay").should("not.exist")
+    cy.getByDataHook("mcp-pair-consent-connect").click()
+    acknowledge(read)
+    cy.getByDataHook("release-intro-overlay").should("not.exist")
+    cy.window().then((win) => {
+      expect(win.localStorage.getItem(releaseKey)).to.equal(null)
+    })
+
+    // When the user reloads the paired tab
+    cy.visit(baseUrl, {
+      onBeforeLoad: (win) => {
+        installFakeWebSocket(win)
+        win.localStorage.removeItem("releaseIntro.oss-10.3")
+        win.localStorage.removeItem("releaseIntro.ent-5.0")
+      },
+    })
+    cy.wait("@settings")
+
+    // Then the release intro opens normally and marks itself as seen
+    cy.getByDataHook("release-intro-overlay").should("be.visible")
+    cy.getByDataHook("release-intro-close").should("be.visible").click()
+    cy.getByDataHook("release-intro-overlay").should("not.exist")
+    cy.window().then((win) => {
+      expect(win.localStorage.getItem(releaseKey)).to.equal("true")
+    })
+  })
 })

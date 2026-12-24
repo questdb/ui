@@ -186,7 +186,7 @@ const CtaBanner = ({ onClick, ref }: Props) => (
       <DownloadLink
         href="https://questdb.com/download"
         target="_blank"
-        rel="noopener noreferrer"
+        rel="noopener"
         prefixIcon={<DownloadSimpleIcon size={17} weight="bold" />}
       >
         Download
@@ -194,7 +194,7 @@ const CtaBanner = ({ onClick, ref }: Props) => (
       <EnterpriseLink
         href="https://questdb.com/enterprise"
         target="_blank"
-        rel="noopener noreferrer"
+        rel="noopener"
         trailingIcon={<ArrowUpRightIcon size={16} weight="bold" />}
       >
         Explore Enterprise
