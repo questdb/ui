@@ -88,7 +88,7 @@ const withInlineImagesKeyed = (markdown: string) => {
   }
 }
 
-const isHttpUrl = (value?: string): value is string =>
+const isHttpUrl = (value?: string): boolean =>
   typeof value === "string" && /^https?:\/\//i.test(value)
 
 const normalizeDataImage = (value: string): string | null => {
@@ -132,7 +132,7 @@ const SafeImage = ({
 const DropImage = () => null
 
 const isWebLink = (href: string): boolean =>
-  /^(https?:|mailto:|tel:)/i.test(href) || href.startsWith("#")
+  isHttpUrl(href) || /^(mailto:|tel:)/i.test(href) || href.startsWith("#")
 
 const InlineLink = (props: React.ComponentProps<"a">) => {
   const { href, children } = props

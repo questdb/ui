@@ -164,6 +164,42 @@ describe("SafeMarkdown", () => {
     expect(web).toContain('href="https://questdb.com/docs"')
   })
 
+  it("neutralizes scheme-only http(s) links without slashes while keeping valid web links", () => {
+    // Given
+    const schemeOnlyHttps = "[note](https:path)"
+    const schemeOnlyHttp = "[note](http:path)"
+    const httpsLink = "[site](https://example.com)"
+    const mailtoLink = "[email](mailto:support@example.com)"
+    const telLink = "[phone](tel:+15551234)"
+    const anchorLink = "[section](#anchor)"
+
+    // When
+    const httpsPathHtml = render(schemeOnlyHttps, "inline")
+    const httpPathHtml = render(schemeOnlyHttp, "inline")
+    const httpsHtml = render(httpsLink, "inline")
+    const mailtoHtml = render(mailtoLink, "inline")
+    const telHtml = render(telLink, "inline")
+    const anchorHtml = render(anchorLink, "inline")
+
+    // Then
+    expect(httpsPathHtml).toBe(
+      '<p><span title="https:path" data-hook="markdown-local-link">note</span></p>',
+    )
+    expect(httpPathHtml).toBe(
+      '<p><span title="http:path" data-hook="markdown-local-link">note</span></p>',
+    )
+    expect(httpsHtml).toContain("<a ")
+    expect(httpsHtml).toContain('href="https://example.com"')
+    expect(httpsHtml).toContain('target="_blank"')
+    expect(httpsHtml).toContain('rel="noopener noreferrer"')
+    expect(mailtoHtml).toContain("<a ")
+    expect(mailtoHtml).toContain('href="mailto:support@example.com"')
+    expect(telHtml).toContain("<a ")
+    expect(telHtml).toContain('href="tel:+15551234"')
+    expect(anchorHtml).toContain("<a ")
+    expect(anchorHtml).toContain('href="#anchor"')
+  })
+
   it("renders a large inline image whole", () => {
     // Given
     const data = `data:image/png;base64,${"A".repeat(2_000_000)}`
