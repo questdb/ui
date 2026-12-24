@@ -6,6 +6,8 @@ import { color } from "../../../utils"
 
 type Props = Readonly<{
   children: ReactNode
+  isOpen: boolean
+  onDismiss: () => void
   onReset?: () => void
 }>
 
@@ -55,6 +57,11 @@ export class AIChatErrorBoundary extends Component<Props, State> {
     console.error("AIChatWindow error:", error, errorInfo)
   }
 
+  componentDidUpdate() {
+    // Unmount a failed chat on close without interrupting healthy background work.
+    if (this.state.hasError && !this.props.isOpen) this.props.onDismiss()
+  }
+
   handleRetry = () => {
     this.setState({ hasError: false, error: null })
     this.props.onReset?.()
@@ -62,6 +69,7 @@ export class AIChatErrorBoundary extends Component<Props, State> {
 
   render() {
     if (this.state.hasError) {
+      if (!this.props.isOpen) return null
       return (
         <Wrapper>
           <IconWrapper>

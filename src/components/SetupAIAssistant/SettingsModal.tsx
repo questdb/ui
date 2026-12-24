@@ -11,10 +11,17 @@ import { IconButton } from "../IconButton"
 import { TabButton } from "../TabButton"
 import { TextButton } from "../TextButton"
 import { useLocalStorage } from "../../providers/LocalStorageProvider"
-import { StoreKey } from "../../utils/localStorage/types"
+import { useAIStatus } from "../../providers/AIStatusProvider"
+import { useMCPBridge } from "../../providers/MCPBridgeProvider"
 import { toast } from "../Toast"
 import { Edit } from "../icons"
-import { TrashIcon, PlugsIcon, PlusIcon, XIcon } from "@phosphor-icons/react"
+import {
+  TrashIcon,
+  PlugsIcon,
+  PlusIcon,
+  ChatsCircleIcon,
+  XIcon,
+} from "@phosphor-icons/react"
 import { OpenAIIcon } from "./OpenAIIcon"
 import { AnthropicIcon } from "./AnthropicIcon"
 import { LoadingSpinner } from "../LoadingSpinner"
@@ -44,14 +51,30 @@ import { PermissionsSection } from "../../scenes/Footer/MCPBridgeStatus/Permissi
 import type { Permissions } from "../../utils/tools/permissions"
 import { ForwardRef } from "../ForwardRef"
 import { Badge } from "../Badge"
+import { AgentLogo } from "../AgentLogo"
 import { CheckCircle } from "../icons"
 import { trackEvent } from "../../modules/ConsoleEventTracker"
 import { ConsoleEvent } from "../../modules/ConsoleEventTracker/events"
+import { permissionLevelOf } from "../../modules/ConsoleEventTracker/mcpToolEvents"
 import { CustomProviderModal } from "./CustomProviderModal"
 import { ManageModelsModal } from "./ManageModelsModal"
 import type { BuiltinModelsResult } from "./ManageModelsModal"
 import { ReasoningSection } from "./ReasoningSection"
 import type { ReasoningEffortLevel } from "./ReasoningSection"
+import { LocalAgentSettingsPanel } from "./LocalAgentSettingsPanel"
+import {
+  useLocalAgent,
+  useLocalAgentChannel,
+  useLocalAgentTransportReady,
+} from "../../utils/localAgent/LocalAgentContext"
+import { LOCAL_AGENT_MODEL } from "../../utils/localAgent/localAgentModel"
+import { chatAgentOf } from "../../utils/localAgent/chatAgents"
+import {
+  selectedApiModelOf,
+  withApiModelSelected,
+  withLocalAgentSelected,
+} from "../../utils/localAgent/localAgentSettings"
+import { ConnectAgentSettingsPanel } from "./ConnectAgentSettingsPanel"
 
 const ModalContent = styled.div`
   display: flex;
@@ -66,7 +89,7 @@ const StyledContent = styled(Dialog.Content).attrs({
 })`
   display: flex;
   flex-direction: column;
-  max-height: 85vh;
+  height: 85vh;
   overflow: hidden;
 `
 
@@ -149,7 +172,6 @@ const Sidebar = styled(Box).attrs({
 const ProviderTabList = styled.div`
   display: flex;
   flex-direction: column;
-  gap: 1.2rem;
 `
 
 const ProviderTab = styled(TabButton)`
@@ -180,14 +202,15 @@ const ProviderTabTitle = styled(Box).attrs({
 })`
   width: 100%;
 
-  svg {
+  svg,
+  img {
     flex-shrink: 0;
   }
 `
 
 const ProviderTabName = styled(Text)<{ $active: boolean }>`
   font-size: 1.6rem;
-  font-weight: ${({ $active }) => ($active ? 600 : 400)};
+  font-weight: 400;
   color: ${({ theme, $active }) =>
     $active ? theme.color.contentPrimary : theme.color.contentSecondary};
   text-align: left;
@@ -324,7 +347,7 @@ const ValidateRemoveButton = styled(Button).attrs({ variant: "secondary" })`
   gap: 0.8rem;
 `
 
-const ResetProviderButton = styled(Button).attrs({ variant: "ghost" })`
+const ProviderRemovalButton = styled(Button).attrs({ variant: "ghost" })`
   && {
     color: ${({ theme }) => theme.color.statusDanger};
   }
@@ -351,10 +374,8 @@ const ModelsPlaceholder = styled(Box).attrs({
   flexDirection: "column",
   gap: "1rem",
 })`
-  background: ${({ theme }) => theme.color.surfaceRaised};
-  padding: 0.75rem;
-  border-radius: 0.4rem;
   width: 100%;
+  align-items: flex-start;
 `
 
 const ModelsPlaceholderText = styled(Text)`
@@ -462,6 +483,36 @@ type SettingsModalProps = {
   onOpenChange?: (open: boolean) => void
 }
 
+type ProviderEdit = {
+  key?: "edited" | "reset"
+  permissions?: Permissions
+  reasoningEffort?: ReasoningEffortLevel
+}
+
+const withEnabledApiModel = (
+  settings: AiAssistantSettings,
+  agentConnected = false,
+) => {
+  const selected = selectedApiModelOf(settings)
+  const enabledModels = Object.fromEntries(
+    getAllProviders(settings).map((id) => [
+      id,
+      settings.providers[id]?.enabledModels ??
+        settings.customProviders?.[id]?.models.map((m) =>
+          makeModelValue(id, m),
+        ) ??
+        [],
+    ]),
+  )
+  const next = getNextModel(selected, enabledModels, settings) ?? undefined
+  if (selected === next) return settings
+  const updated = withApiModelSelected(settings, next)
+  // With no API model left, a connected agent answers.
+  return next === undefined && agentConnected
+    ? withLocalAgentSelected(updated)
+    : updated
+}
+
 const getModelsForProvider = (
   provider: ProviderId,
   settings?: AiAssistantSettings,
@@ -482,9 +533,92 @@ const getProvidersWithApiKeys = (
   return providers
 }
 
+const LOCAL_AGENT_STATE_LABELS = {
+  connecting: "Connecting",
+  ready: "Connected",
+  starting: "Starting",
+  error: "Unavailable",
+} as const
+
+const ProviderStatusChip = ({
+  enabled,
+  label,
+}: {
+  enabled: boolean
+  label: string
+}) => (
+  <StatusChip $enabled={enabled}>
+    <StatusMark
+      $enabled={enabled}
+      viewBox="0 0 1 1"
+      fill="currentColor"
+      preserveAspectRatio="none"
+      aria-hidden
+    >
+      <rect
+        x="0.1"
+        y="0.1"
+        width="0.8"
+        height="0.8"
+        rx="0.15"
+        fill="currentColor"
+      />
+      <rect
+        x="0.05"
+        y="0.05"
+        width="0.9"
+        height="0.9"
+        rx="0.15"
+        stroke="currentColor"
+        strokeOpacity="0.32"
+        strokeWidth="0.1"
+        fill="none"
+      />
+    </StatusMark>
+    <StatusText data-hook="ai-settings-provider-status" $enabled={enabled}>
+      {label}
+    </StatusText>
+  </StatusChip>
+)
+
 export const SettingsModal = ({ open, onOpenChange }: SettingsModalProps) => {
   const theme = useTheme()
-  const { aiAssistantSettings, updateSettings } = useLocalStorage()
+  const { aiAssistantSettings, updateAiAssistantSettings } = useLocalStorage()
+  const { canUse } = useAIStatus()
+  const {
+    disconnect,
+    pairedAgent,
+    permissions: agentPermissions,
+    setPermissions: setAgentPermissions,
+  } = useMCPBridge()
+  const [draftAgentPermissions, setDraftAgentPermissions] =
+    useState<Permissions | null>(null)
+  const localAgent = useLocalAgent()
+  const logoAgent = chatAgentOf(localAgent?.info)
+  const localAgentChannel = useLocalAgentChannel()
+  const agentTransportReady = useLocalAgentTransportReady()
+  // The snapshot survives a retry, but the new connection still needs hello.
+  const agentState =
+    localAgent && (agentTransportReady ? localAgent.state : "connecting")
+  const agentStatus = agentState
+    ? LOCAL_AGENT_STATE_LABELS[agentState]
+    : "Not connected"
+  const agentError = agentState === "error" ? localAgent?.error : null
+  const [isAgentTabActive, setIsAgentTabActive] = useState(
+    () =>
+      aiAssistantSettings.selectedModel === LOCAL_AGENT_MODEL &&
+      (localAgent !== null || pairedAgent !== null || !canUse),
+  )
+  // The coding agent tab is always there: its settings once an agent is
+  // connected, the command to connect one before.
+  const showAgentPanel = isAgentTabActive
+  const handleDisconnectAgent = () => {
+    void trackEvent(ConsoleEvent.MCP_DISCONNECT_CLICK)
+    disconnect()
+    setDraftAgentPermissions(null)
+    setIsAgentTabActive(false)
+  }
+
   const initializeProviderState = useCallback(
     <T,>(
       getValue: (provider: ProviderId) => T,
@@ -529,43 +663,14 @@ export const SettingsModal = ({ open, onOpenChange }: SettingsModalProps) => {
       {},
     ),
   )
-  const [utilityModels, setUtilityModels] = useState<
-    Record<ProviderId, string | undefined>
-  >(() =>
-    initializeProviderState(
-      (provider) => aiAssistantSettings.providers?.[provider]?.utilityModel,
-      undefined,
-    ),
-  )
-  const [reasoningEffort, setReasoningEffort] = useState<
-    Record<ProviderId, ReasoningEffortLevel>
-  >(() =>
-    initializeProviderState(
-      (provider) =>
-        aiAssistantSettings.providers?.[provider]?.reasoningEffort ?? "default",
-      "default",
-    ),
-  )
-  const [permissions, setPermissions] = useState<
-    Record<ProviderId, Permissions>
-  >(() =>
-    initializeProviderState<Permissions>(
-      (provider) => {
-        const providerSettings = aiAssistantSettings.providers?.[provider]
-        const custom = aiAssistantSettings.customProviders?.[provider]
-        const source = providerSettings ?? custom
-        if (!source) {
-          return { grantSchemaAccess: true, read: false, write: false }
-        }
-        return {
-          grantSchemaAccess: source.grantSchemaAccess !== false,
-          read: source.read === true,
-          write: source.write === true,
-        }
-      },
-      { grantSchemaAccess: true, read: false, write: false },
-    ),
-  )
+  // Only explicit edits belong to Save Settings. The model dialogs commit
+  // separately, and another tab can change any untouched field in the meantime.
+  const [providerEdits, setProviderEdits] = useState<
+    Record<ProviderId, ProviderEdit>
+  >({})
+  const editProvider = useCallback((id: ProviderId, edit: ProviderEdit) => {
+    setProviderEdits((prev) => ({ ...prev, [id]: { ...prev[id], ...edit } }))
+  }, [])
   const [validatedApiKeys, setValidatedApiKeys] = useState<
     Record<ProviderId, boolean>
   >(() =>
@@ -611,6 +716,7 @@ export const SettingsModal = ({ open, onOpenChange }: SettingsModalProps) => {
       if (provider !== selectedProvider) {
         abortValidation(selectedProvider)
       }
+      setIsAgentTabActive(false)
       setSelectedProvider(provider)
       setValidationErrors((prev) => ({ ...prev, [provider]: null }))
     },
@@ -642,6 +748,7 @@ export const SettingsModal = ({ open, onOpenChange }: SettingsModalProps) => {
     (provider: ProviderId, value: string) => {
       validationTokenRef.current[provider] =
         (validationTokenRef.current[provider] ?? 0) + 1
+      editProvider(provider, { key: "edited" })
       setApiKeys((prev) => ({ ...prev, [provider]: value }))
       setValidationErrors((prev) => ({ ...prev, [provider]: null }))
       setValidationState((prev) => ({ ...prev, [provider]: "idle" }))
@@ -650,7 +757,7 @@ export const SettingsModal = ({ open, onOpenChange }: SettingsModalProps) => {
         setValidatedApiKeys((prev) => ({ ...prev, [provider]: false }))
       }
     },
-    [validatedApiKeys],
+    [editProvider, validatedApiKeys],
   )
 
   const handleValidateApiKey = useCallback(
@@ -686,7 +793,6 @@ export const SettingsModal = ({ open, onOpenChange }: SettingsModalProps) => {
         if (isBuiltin && apiKey !== storedKey) {
           setEnabledModels((prev) => ({ ...prev, [provider]: [] }))
           setModelLabels((prev) => ({ ...prev, [provider]: {} }))
-          setUtilityModels((prev) => ({ ...prev, [provider]: undefined }))
         }
         if (isBuiltin) {
           setManageModelsProvider(provider)
@@ -717,95 +823,98 @@ export const SettingsModal = ({ open, onOpenChange }: SettingsModalProps) => {
     [apiKeys, localSettings],
   )
 
-  // Emit the legacy schema-access-removed event on grantSchemaAccess → false
-  // so existing dashboards keep working.
-  const handlePermissionsChange = useCallback(
-    (provider: ProviderId, next: Permissions) => {
-      setPermissions((prev) => {
-        const prior = prev[provider]
-        if (prior?.grantSchemaAccess && !next.grantSchemaAccess) {
-          void trackEvent(ConsoleEvent.AI_SETTINGS_SCHEMA_ACCESS_REMOVE)
-        }
-        return { ...prev, [provider]: next }
-      })
-    },
-    [],
-  )
+  const storedProvider = aiAssistantSettings.providers[selectedProvider]
+  const permissionSource =
+    storedProvider ?? localCustomProviders[selectedProvider]
+  const edit = providerEdits[selectedProvider]
+  const permissions = edit?.permissions ?? {
+    grantSchemaAccess: permissionSource?.grantSchemaAccess !== false,
+    read: permissionSource?.read === true,
+    write: permissionSource?.write === true,
+  }
+
+  const handlePermissionsChange = (next: Permissions) => {
+    // Emit the legacy schema-access-removed event for existing dashboards.
+    if (permissions.grantSchemaAccess && !next.grantSchemaAccess) {
+      void trackEvent(ConsoleEvent.AI_SETTINGS_SCHEMA_ACCESS_REMOVE)
+    }
+    editProvider(selectedProvider, { permissions: next })
+  }
 
   const handleSave = useCallback(() => {
-    const updatedProviders = { ...aiAssistantSettings.providers }
-    const allProviderIds = getAllProviders(localSettings)
-
-    for (const provider of allProviderIds) {
-      const isCustom = !BUILTIN_PROVIDERS[provider]
-      if (validatedApiKeys[provider] || isCustom) {
-        const perms = permissions[provider]
-        const labels = modelLabels[provider]
-        updatedProviders[provider] = buildProviderSettings({
-          apiKey: apiKeys[provider] ?? "",
-          enabledModels: enabledModels[provider],
-          permissions: perms,
-          modelLabels: labels,
-          utilityModel: utilityModels[provider],
-          reasoningEffort: reasoningEffort[provider],
-        })
-      } else {
-        delete updatedProviders[provider]
+    if (localAgent && draftAgentPermissions) {
+      const level = permissionLevelOf(draftAgentPermissions)
+      if (level !== permissionLevelOf(agentPermissions)) {
+        setAgentPermissions(draftAgentPermissions)
+        void trackEvent(ConsoleEvent.MCP_PERMISSIONS_CHANGE, { level })
       }
     }
+    updateAiAssistantSettings((current) => {
+      const edits = Object.entries(providerEdits)
+      // Saving the API panel also repairs a selection that's no longer enabled.
+      if (!edits.length)
+        return showAgentPanel
+          ? current
+          : withEnabledApiModel(current, localAgent !== null)
 
-    // Remove provider entries for deleted custom providers
-    for (const provider of Object.keys(updatedProviders)) {
-      if (!BUILTIN_PROVIDERS[provider] && !localCustomProviders[provider]) {
-        delete updatedProviders[provider]
-      }
-    }
+      const providers = { ...current.providers }
+      const customProviders = { ...current.customProviders }
+      for (const [id, draft] of edits) {
+        const builtin = Object.hasOwn(BUILTIN_PROVIDERS, id)
+        if (
+          draft.key === "reset" ||
+          (builtin && draft.key === "edited" && !validatedApiKeys[id])
+        ) {
+          delete providers[id]
+          delete customProviders[id]
+          continue
+        }
 
-    const updatedCustomProviders =
-      Object.keys(localCustomProviders).length > 0
-        ? { ...localCustomProviders }
-        : undefined
-    if (updatedCustomProviders) {
-      for (const provider of Object.keys(updatedCustomProviders)) {
-        const perms = permissions[provider]
-        updatedCustomProviders[provider] = {
-          ...updatedCustomProviders[provider],
-          apiKey: apiKeys[provider] || undefined,
-          grantSchemaAccess: perms.grantSchemaAccess,
-          read: perms.read,
-          write: perms.write,
+        // Built-in keys are saved together with their models, not here.
+        const keyEdited = !builtin && draft.key === "edited"
+        const provider = providers[id]
+        if (provider) {
+          providers[id] = {
+            ...provider,
+            ...draft.permissions,
+            ...(keyEdited && { apiKey: apiKeys[id] }),
+            ...(draft.reasoningEffort && {
+              reasoningEffort:
+                draft.reasoningEffort === "high" ? "high" : undefined,
+            }),
+          }
+        }
+        if (customProviders[id]) {
+          customProviders[id] = {
+            ...customProviders[id],
+            ...draft.permissions,
+            ...(keyEdited && { apiKey: apiKeys[id] || undefined }),
+          }
         }
       }
-    }
-
-    const updatedSettings: AiAssistantSettings = {
-      ...aiAssistantSettings,
-      providers: updatedProviders,
-      customProviders: updatedCustomProviders,
-    }
-
-    const nextModel = getNextModel(
-      updatedSettings.selectedModel,
-      enabledModels,
-      updatedSettings,
-    )
-    updatedSettings.selectedModel = nextModel || undefined
-
-    updateSettings(StoreKey.AI_ASSISTANT_SETTINGS, updatedSettings)
+      return withEnabledApiModel(
+        {
+          ...current,
+          providers,
+          customProviders: Object.keys(customProviders).length
+            ? customProviders
+            : undefined,
+        },
+        localAgent !== null,
+      )
+    })
     toast.success("Settings saved successfully")
     onOpenChange?.(false)
   }, [
-    aiAssistantSettings,
-    localSettings,
-    localCustomProviders,
+    showAgentPanel,
+    providerEdits,
     apiKeys,
-    enabledModels,
-    modelLabels,
-    utilityModels,
-    reasoningEffort,
-    permissions,
     validatedApiKeys,
-    updateSettings,
+    localAgent,
+    agentPermissions,
+    draftAgentPermissions,
+    setAgentPermissions,
+    updateAiAssistantSettings,
     onOpenChange,
   ])
 
@@ -829,17 +938,16 @@ export const SettingsModal = ({ open, onOpenChange }: SettingsModalProps) => {
       }
 
       setApiKeys((prev) => ({ ...prev, [providerId]: "" }))
-      setPermissions((prev) => ({
-        ...prev,
-        [providerId]: { grantSchemaAccess: false, read: false, write: false },
-      }))
+      editProvider(providerId, {
+        key: "reset",
+        permissions: { grantSchemaAccess: false, read: false, write: false },
+        reasoningEffort: "default",
+      })
       setValidatedApiKeys((prev) => ({ ...prev, [providerId]: false }))
       setValidationState((prev) => ({ ...prev, [providerId]: "idle" }))
       setValidationErrors((prev) => ({ ...prev, [providerId]: null }))
       setEnabledModels((prev) => ({ ...prev, [providerId]: [] }))
       setModelLabels((prev) => ({ ...prev, [providerId]: {} }))
-      setUtilityModels((prev) => ({ ...prev, [providerId]: undefined }))
-      setReasoningEffort((prev) => ({ ...prev, [providerId]: "default" }))
       setIsInputFocused((prev) => ({ ...prev, [providerId]: false }))
 
       // Switch to first remaining active provider
@@ -855,7 +963,7 @@ export const SettingsModal = ({ open, onOpenChange }: SettingsModalProps) => {
       }).filter((p) => p !== providerId || BUILTIN_PROVIDERS[p])
       setSelectedProvider(remaining[0] ?? "openai")
     },
-    [localSettings, localCustomProviders],
+    [editProvider, localSettings, localCustomProviders],
   )
 
   const handleCustomProviderSave = useCallback(
@@ -872,14 +980,6 @@ export const SettingsModal = ({ open, onOpenChange }: SettingsModalProps) => {
         ...prev,
         [providerId]: definition.apiKey ?? "",
       }))
-      setPermissions((prev) => ({
-        ...prev,
-        [providerId]: {
-          grantSchemaAccess: definition.grantSchemaAccess ?? false,
-          read: definition.read ?? false,
-          write: definition.write ?? false,
-        },
-      }))
       setValidatedApiKeys((prev) => ({
         ...prev,
         [providerId]: true,
@@ -889,30 +989,31 @@ export const SettingsModal = ({ open, onOpenChange }: SettingsModalProps) => {
         [providerId]: newEnabledModels,
       }))
 
-      const updatedCustomProviders = {
-        ...(aiAssistantSettings.customProviders ?? {}),
-        [providerId]: definition,
-      }
-      const updatedProviders = {
-        ...aiAssistantSettings.providers,
-        [providerId]: {
-          apiKey: definition.apiKey ?? "",
-          enabledModels: newEnabledModels,
-          grantSchemaAccess: definition.grantSchemaAccess ?? false,
-          read: definition.read ?? false,
-          write: definition.write ?? false,
-        },
-      }
-      updateSettings(StoreKey.AI_ASSISTANT_SETTINGS, {
-        ...aiAssistantSettings,
-        customProviders: updatedCustomProviders,
-        providers: updatedProviders,
-      })
+      updateAiAssistantSettings((current) =>
+        withEnabledApiModel({
+          ...current,
+          customProviders: {
+            ...current.customProviders,
+            [providerId]: definition,
+          },
+          providers: {
+            ...current.providers,
+            [providerId]: {
+              apiKey: definition.apiKey ?? "",
+              enabledModels: newEnabledModels,
+              grantSchemaAccess: definition.grantSchemaAccess ?? false,
+              read: definition.read ?? false,
+              write: definition.write ?? false,
+            },
+          },
+        }),
+      )
 
+      setIsAgentTabActive(false)
       setSelectedProvider(providerId)
       setCustomProviderModalOpen(false)
     },
-    [aiAssistantSettings, updateSettings],
+    [updateAiAssistantSettings],
   )
 
   const handleManageModelsSave = useCallback(
@@ -932,58 +1033,55 @@ export const SettingsModal = ({ open, onOpenChange }: SettingsModalProps) => {
         },
       }))
 
-      // Determine which models are truly new (not in the previous model list)
-      const oldModelValues = (
-        localCustomProviders[providerId]?.models || []
-      ).map((m) => makeModelValue(providerId, m))
-      const trulyNew = newModelValues.filter((m) => !oldModelValues.includes(m))
-
-      // Local state: respect unsaved checkbox toggles, add truly new as enabled
-      const localEnabled = enabledModels[providerId] || []
-      const localStillEnabled = localEnabled.filter((m: string) =>
-        newModelValues.includes(m),
-      )
+      // Preserve enabled/disabled choices separately in the draft and in
+      // storage. A new model in the draft might already exist in another tab.
+      const nextEnabled = (previous: string[], enabled: string[]) => {
+        const oldValues = previous.map((m) => makeModelValue(providerId, m))
+        return [
+          ...enabled.filter((m) => newModelValues.includes(m)),
+          ...newModelValues.filter((m) => !oldValues.includes(m)),
+        ]
+      }
       setEnabledModels((prev) => ({
         ...prev,
-        [providerId]: [...localStillEnabled, ...trulyNew],
+        [providerId]: nextEnabled(
+          localCustomProviders[providerId].models,
+          prev[providerId] ?? [],
+        ),
       }))
 
-      // Storage: preserve stored enabled/disabled state, only add truly new models.
-      // Unsaved toggle changes (apiKey, grantSchemaAccess, enable/disable) are not
-      // persisted here — they require "Save Settings".
-      const storedProviderSettings = aiAssistantSettings.providers?.[providerId]
-      const storedEnabled = storedProviderSettings?.enabledModels || []
-      const storedStillEnabled = storedEnabled.filter((m: string) =>
-        newModelValues.includes(m),
-      )
-      const storedCustomProvider =
-        aiAssistantSettings.customProviders?.[providerId]
-      updateSettings(StoreKey.AI_ASSISTANT_SETTINGS, {
-        ...aiAssistantSettings,
-        customProviders: {
-          ...(aiAssistantSettings.customProviders ?? {}),
-          ...(storedCustomProvider && {
+      updateAiAssistantSettings((current) => {
+        const custom = current.customProviders?.[providerId]
+        if (!custom) return current
+        const provider = current.providers[providerId]
+        return withEnabledApiModel({
+          ...current,
+          customProviders: {
+            ...current.customProviders,
             [providerId]: {
-              ...storedCustomProvider,
+              ...custom,
               models: definition.models,
               contextWindow: definition.contextWindow,
             },
-          }),
-        },
-        providers: {
-          ...aiAssistantSettings.providers,
-          ...(storedProviderSettings && {
-            [providerId]: {
-              ...storedProviderSettings,
-              enabledModels: [...storedStillEnabled, ...trulyNew],
-            },
-          }),
-        },
+          },
+          providers: {
+            ...current.providers,
+            ...(provider && {
+              [providerId]: {
+                ...provider,
+                enabledModels: nextEnabled(
+                  custom.models,
+                  provider.enabledModels ?? [],
+                ),
+              },
+            }),
+          },
+        })
       })
 
       toast.success("Model preferences updated")
     },
-    [aiAssistantSettings, enabledModels, localCustomProviders, updateSettings],
+    [localCustomProviders, updateAiAssistantSettings],
   )
 
   const builtinModelsSavedRef = useRef(false)
@@ -1010,10 +1108,6 @@ export const SettingsModal = ({ open, onOpenChange }: SettingsModalProps) => {
           ...prev,
           [provider]: stored.modelLabels ?? {},
         }))
-        setUtilityModels((prev) => ({
-          ...prev,
-          [provider]: stored.utilityModel,
-        }))
         return
       }
       setValidatedApiKeys((prev) => ({ ...prev, [provider]: false }))
@@ -1033,54 +1127,37 @@ export const SettingsModal = ({ open, onOpenChange }: SettingsModalProps) => {
         [providerId]: modelValues,
       }))
       setModelLabels((prev) => ({ ...prev, [providerId]: result.modelLabels }))
-      setUtilityModels((prev) => ({
-        ...prev,
-        [providerId]: result.utilityModel,
-      }))
 
-      const storedProvider = aiAssistantSettings.providers?.[providerId]
       // The nested dialog commits its API key and model preferences only.
       // Permission and reasoning edits remain drafts until Save Settings.
-      const persistedPermissions: Permissions = storedProvider
-        ? {
-            grantSchemaAccess: storedProvider.grantSchemaAccess,
-            read: storedProvider.read === true,
-            write: storedProvider.write === true,
-          }
-        : { grantSchemaAccess: true, read: false, write: false }
-      const updatedSettings: AiAssistantSettings = {
-        ...aiAssistantSettings,
-        providers: {
-          ...aiAssistantSettings.providers,
-          [providerId]: buildProviderSettings({
-            apiKey: apiKeys[providerId] ?? "",
-            enabledModels: modelValues,
-            permissions: persistedPermissions,
-            modelLabels: result.modelLabels,
-            utilityModel: result.utilityModel,
-            reasoningEffort: storedProvider?.reasoningEffort ?? "default",
-          }),
-        },
-      }
-      const persistedEnabledModels = Object.fromEntries(
-        Object.entries(updatedSettings.providers).map(
-          ([provider, providerSettings]) => [
-            provider,
-            providerSettings?.enabledModels ?? [],
-          ],
-        ),
-      )
-      updatedSettings.selectedModel =
-        getNextModel(
-          updatedSettings.selectedModel,
-          persistedEnabledModels,
-          updatedSettings,
-        ) || undefined
-
-      updateSettings(StoreKey.AI_ASSISTANT_SETTINGS, updatedSettings)
+      updateAiAssistantSettings((current) => {
+        const provider = current.providers[providerId]
+        const apiKey = validationListings[providerId]
+          ? apiKeys[providerId]
+          : provider?.apiKey
+        if (!apiKey) return current
+        return withEnabledApiModel({
+          ...current,
+          providers: {
+            ...current.providers,
+            [providerId]: buildProviderSettings({
+              apiKey,
+              enabledModels: modelValues,
+              permissions: {
+                grantSchemaAccess: provider?.grantSchemaAccess ?? true,
+                read: provider?.read === true,
+                write: provider?.write === true,
+              },
+              modelLabels: result.modelLabels,
+              utilityModel: result.utilityModel,
+              reasoningEffort: provider?.reasoningEffort,
+            }),
+          },
+        })
+      })
       toast.success("Model preferences updated")
     },
-    [aiAssistantSettings, apiKeys, updateSettings],
+    [apiKeys, validationListings, updateAiAssistantSettings],
   )
 
   const currentProviderValidated = validatedApiKeys[selectedProvider]
@@ -1159,7 +1236,8 @@ export const SettingsModal = ({ open, onOpenChange }: SettingsModalProps) => {
                 <Sidebar>
                   <ProviderTabList role="tablist" aria-label="AI providers">
                     {allProviders.map((provider) => {
-                      const isActive = selectedProvider === provider
+                      const isActive =
+                        !showAgentPanel && selectedProvider === provider
                       return (
                         <ProviderTab
                           key={provider}
@@ -1174,46 +1252,45 @@ export const SettingsModal = ({ open, onOpenChange }: SettingsModalProps) => {
                               {getProviderName(provider, localSettings)}
                             </ProviderTabName>
                           </ProviderTabTitle>
-                          <StatusChip $enabled={!!validatedApiKeys[provider]}>
-                            <StatusMark
-                              $enabled={validatedApiKeys[provider]}
-                              viewBox="0 0 1 1"
-                              fill="currentColor"
-                              preserveAspectRatio="none"
-                              aria-hidden
-                            >
-                              <rect
-                                x="0.1"
-                                y="0.1"
-                                width="0.8"
-                                height="0.8"
-                                rx="0.15"
-                                fill="currentColor"
-                              />
-                              <rect
-                                x="0.05"
-                                y="0.05"
-                                width="0.9"
-                                height="0.9"
-                                rx="0.15"
-                                stroke="currentColor"
-                                strokeOpacity="0.32"
-                                strokeWidth="0.1"
-                                fill="none"
-                              />
-                            </StatusMark>
-                            <StatusText
-                              data-hook="ai-settings-provider-status"
-                              $enabled={validatedApiKeys[provider]}
-                            >
-                              {validatedApiKeys[provider]
+                          <ProviderStatusChip
+                            enabled={!!validatedApiKeys[provider]}
+                            label={
+                              validatedApiKeys[provider]
                                 ? "Enabled"
-                                : "Inactive"}
-                            </StatusText>
-                          </StatusChip>
+                                : "Inactive"
+                            }
+                          />
                         </ProviderTab>
                       )
                     })}
+                    <ProviderTab
+                      $active={showAgentPanel}
+                      role="tab"
+                      onClick={() => {
+                        abortValidation(selectedProvider)
+                        setIsAgentTabActive(true)
+                      }}
+                      data-hook="ai-settings-provider-local-agent"
+                    >
+                      <ProviderTabTitle>
+                        {logoAgent ? (
+                          <AgentLogo
+                            id={logoAgent.id}
+                            size={20}
+                            active={showAgentPanel}
+                          />
+                        ) : (
+                          <ChatsCircleIcon size={20} />
+                        )}
+                        <ProviderTabName $active={showAgentPanel}>
+                          {localAgent?.info.label ?? "Agent"}
+                        </ProviderTabName>
+                      </ProviderTabTitle>
+                      <ProviderStatusChip
+                        enabled={agentState === "ready"}
+                        label={agentStatus}
+                      />
+                    </ProviderTab>
                   </ProviderTabList>
                   <AddProviderButton
                     type="button"
@@ -1227,245 +1304,302 @@ export const SettingsModal = ({ open, onOpenChange }: SettingsModalProps) => {
                 </Sidebar>
                 <VerticalSeparator />
                 <ContentPanel>
-                  <ContentSection>
-                    <Box flexDirection="column" gap="1.2rem" align="flex-start">
-                      <>
-                        <Box
-                          justifyContent="space-between"
-                          align="center"
-                          gap="1rem"
-                          style={{ width: "100%" }}
+                  {showAgentPanel && !localAgent ? (
+                    <ConnectAgentSettingsPanel />
+                  ) : showAgentPanel && localAgent ? (
+                    <>
+                      <LocalAgentSettingsPanel
+                        info={localAgent.info}
+                        status={agentError ?? agentStatus}
+                        onRestart={
+                          agentState === "error"
+                            ? () => localAgentChannel?.restart()
+                            : undefined
+                        }
+                      />
+                      <ContentSection>
+                        <PermissionsSection
+                          value={draftAgentPermissions ?? agentPermissions}
+                          onChange={setDraftAgentPermissions}
+                          disabled={!agentTransportReady}
+                          variant="rich"
+                        />
+                      </ContentSection>
+                      <ContentSection style={{ alignItems: "flex-start" }}>
+                        <ProviderRemovalButton
+                          prefixIcon={<PlugsIcon size={16} />}
+                          type="button"
+                          data-hook="ai-settings-disconnect-agent"
+                          disabled={!agentTransportReady}
+                          onClick={handleDisconnectAgent}
                         >
-                          <SectionTitle>API Key</SectionTitle>
-                          {validatedApiKeys[selectedProvider] &&
-                            currentProviderApiKey && (
-                              <ValidatedBadge
-                                icon={<CheckCircle size={16} />}
-                                data-hook="ai-settings-validated-badge"
-                              >
-                                Validated
-                              </ValidatedBadge>
-                            )}
-                          {!isCustomProvider && (
-                            <Text size="sm" color="contentSecondary">
-                              Get your API key from{" "}
-                              <APIKeyLink
-                                href={
-                                  selectedProvider === "openai"
-                                    ? "https://platform.openai.com/api-keys"
-                                    : "https://console.anthropic.com/settings/keys"
-                                }
-                                target="_blank"
-                                rel="noopener noreferrer"
-                              >
-                                {getProviderName(
-                                  selectedProvider,
-                                  localSettings,
+                          Disconnect agent
+                        </ProviderRemovalButton>
+                      </ContentSection>
+                    </>
+                  ) : (
+                    <>
+                      <ContentSection>
+                        <Box
+                          flexDirection="column"
+                          gap="1.2rem"
+                          align="flex-start"
+                        >
+                          <>
+                            <Box
+                              justifyContent="space-between"
+                              align="center"
+                              gap="1rem"
+                              style={{ width: "100%", height: "2.6rem" }}
+                            >
+                              <SectionTitle>API Key</SectionTitle>
+                              {validatedApiKeys[selectedProvider] &&
+                                currentProviderApiKey && (
+                                  <ValidatedBadge
+                                    icon={<CheckCircle size={16} />}
+                                    data-hook="ai-settings-validated-badge"
+                                  >
+                                    Validated
+                                  </ValidatedBadge>
                                 )}
-                              </APIKeyLink>
-                              .
-                            </Text>
+                              {!isCustomProvider && (
+                                <Text size="sm" color="contentSecondary">
+                                  Get your API key from{" "}
+                                  <APIKeyLink
+                                    href={
+                                      selectedProvider === "openai"
+                                        ? "https://platform.openai.com/api-keys"
+                                        : "https://console.anthropic.com/settings/keys"
+                                    }
+                                    target="_blank"
+                                    rel="noopener noreferrer"
+                                  >
+                                    {getProviderName(
+                                      selectedProvider,
+                                      localSettings,
+                                    )}
+                                  </APIKeyLink>
+                                  .
+                                </Text>
+                              )}
+                            </Box>
+                            <InputWrapper>
+                              <StyledInput
+                                ref={inputRef}
+                                type="text"
+                                value={
+                                  maskInput
+                                    ? "••••••••••••••••••••••••••••••••••••••••••••••••••••••••••••••••••••••••••••••••••••••••••••••••••••••••••••••••••••••••••••••••••••••"
+                                    : currentProviderApiKey
+                                }
+                                autoComplete="off"
+                                onChange={(e) => {
+                                  handleApiKeyChange(
+                                    selectedProvider,
+                                    e.target.value,
+                                  )
+                                }}
+                                placeholder={
+                                  noApiKeyReadonly
+                                    ? "This provider does not have an API key"
+                                    : `Enter ${getProviderName(selectedProvider, localSettings)} API key`
+                                }
+                                variant={
+                                  currentProviderError ? "error" : undefined
+                                }
+                                $showEditButton={showEditButton}
+                                readOnly={maskInput || noApiKeyReadonly}
+                                onFocus={() => {
+                                  setIsInputFocused((prev) => ({
+                                    ...prev,
+                                    [selectedProvider]: true,
+                                  }))
+                                }}
+                                onBlur={() => {
+                                  setIsInputFocused((prev) => ({
+                                    ...prev,
+                                    [selectedProvider]: false,
+                                  }))
+                                  if (inputRef.current) {
+                                    inputRef.current.blur()
+                                  }
+                                }}
+                                onMouseDown={(e) => {
+                                  if (maskInput || noApiKeyReadonly) {
+                                    e.preventDefault()
+                                  }
+                                }}
+                                tabIndex={
+                                  maskInput || noApiKeyReadonly ? -1 : 0
+                                }
+                                style={{
+                                  cursor:
+                                    maskInput || noApiKeyReadonly
+                                      ? "default"
+                                      : "text",
+                                }}
+                                data-hook="ai-settings-api-key"
+                              />
+                              {showEditButton && (
+                                <EditButton
+                                  type="button"
+                                  onClick={() => {
+                                    void trackEvent(
+                                      ConsoleEvent.AI_SETTINGS_API_KEY_EDIT,
+                                    )
+                                    inputRef.current?.focus()
+                                  }}
+                                >
+                                  <Edit size="20px" />
+                                </EditButton>
+                              )}
+                            </InputWrapper>
+                            {currentProviderError && (
+                              <ErrorText>{currentProviderError}</ErrorText>
+                            )}
+                            {!currentProviderError && (
+                              <SectionDescription>
+                                Stored locally in your browser and never sent to
+                                QuestDB servers. This API key is used to
+                                authenticate your requests to the model
+                                provider.
+                              </SectionDescription>
+                            )}
+                            {!currentProviderValidated &&
+                              currentProviderApiKey && (
+                                <ValidateRemoveButton
+                                  onClick={() =>
+                                    handleValidateApiKey(selectedProvider)
+                                  }
+                                  disabled={
+                                    currentProviderValidationState ===
+                                    "validating"
+                                  }
+                                  data-hook="ai-settings-test-api"
+                                >
+                                  {currentProviderValidationState ===
+                                  "validating" ? (
+                                    <Box gap="0.8rem" align="center">
+                                      <LoadingSpinner size="1.6rem" />
+                                      <span>Validating...</span>
+                                    </Box>
+                                  ) : (
+                                    "Validate API Key"
+                                  )}
+                                </ValidateRemoveButton>
+                              )}
+                          </>
+                        </Box>
+                      </ContentSection>
+                      <ContentSection>
+                        <Box
+                          flexDirection="column"
+                          gap="1.6rem"
+                          align="flex-start"
+                        >
+                          <Box
+                            flexDirection="row"
+                            justifyContent="space-between"
+                            align="center"
+                            style={{ width: "100%" }}
+                          >
+                            <EnableModelsTitle>Models</EnableModelsTitle>
+                            {(currentProviderValidated ||
+                              (isCustomProvider &&
+                                modelsForProvider.length > 0)) && (
+                              <ManageModelsButton
+                                type="button"
+                                data-hook="ai-settings-manage-models"
+                                onClick={() =>
+                                  setManageModelsProvider(selectedProvider)
+                                }
+                              >
+                                Manage models
+                              </ManageModelsButton>
+                            )}
+                          </Box>
+                          {enabledModelsForProvider.length > 0 ? (
+                            <ModelList>
+                              {enabledModelsForProvider.map((value) => {
+                                const label = labelForModel(
+                                  selectedProvider,
+                                  value,
+                                )
+                                const modelId = stripModelNamespace(
+                                  value,
+                                  selectedProvider,
+                                )
+                                return (
+                                  <ModelToggleRow
+                                    key={value}
+                                    data-model={label}
+                                  >
+                                    <ModelInfoColumn>
+                                      <ModelNameText>{label}</ModelNameText>
+                                      {!isCustomProvider &&
+                                        label !== modelId && (
+                                          <ModelDescriptionText>
+                                            {modelId}
+                                          </ModelDescriptionText>
+                                        )}
+                                    </ModelInfoColumn>
+                                  </ModelToggleRow>
+                                )
+                              })}
+                            </ModelList>
+                          ) : (
+                            <ModelsPlaceholder>
+                              <ModelsPlaceholderText>
+                                {currentProviderValidated
+                                  ? "No models enabled yet. Use “Manage models” to enable the models you want."
+                                  : "When you’ve entered and validated your API key, you’ll be able to enable models via “Manage models”."}
+                              </ModelsPlaceholderText>
+                            </ModelsPlaceholder>
                           )}
                         </Box>
-                        <InputWrapper>
-                          <StyledInput
-                            ref={inputRef}
-                            type="text"
+                      </ContentSection>
+                      {selectedProvider === "openai" && (
+                        <ContentSection>
+                          <ReasoningSection
                             value={
-                              maskInput
-                                ? "••••••••••••••••••••••••••••••••••••••••••••••••••••••••••••••••••••••••••••••••••••••••••••••••••••••••••••••••••••••••••••••••••••••"
-                                : currentProviderApiKey
+                              edit?.reasoningEffort ??
+                              storedProvider?.reasoningEffort ??
+                              "default"
                             }
-                            autoComplete="off"
-                            onChange={(e) => {
-                              handleApiKeyChange(
-                                selectedProvider,
-                                e.target.value,
-                              )
-                            }}
-                            placeholder={
-                              noApiKeyReadonly
-                                ? "This provider does not have an API key"
-                                : `Enter ${getProviderName(selectedProvider, localSettings)} API key`
+                            onChange={(reasoningEffort) =>
+                              editProvider(selectedProvider, {
+                                reasoningEffort,
+                              })
                             }
-                            variant={currentProviderError ? "error" : undefined}
-                            $showEditButton={showEditButton}
-                            readOnly={maskInput || noApiKeyReadonly}
-                            onFocus={() => {
-                              setIsInputFocused((prev) => ({
-                                ...prev,
-                                [selectedProvider]: true,
-                              }))
-                            }}
-                            onBlur={() => {
-                              setIsInputFocused((prev) => ({
-                                ...prev,
-                                [selectedProvider]: false,
-                              }))
-                              if (inputRef.current) {
-                                inputRef.current.blur()
-                              }
-                            }}
-                            onMouseDown={(e) => {
-                              if (maskInput || noApiKeyReadonly) {
-                                e.preventDefault()
-                              }
-                            }}
-                            tabIndex={maskInput || noApiKeyReadonly ? -1 : 0}
-                            style={{
-                              cursor:
-                                maskInput || noApiKeyReadonly
-                                  ? "default"
-                                  : "text",
-                            }}
-                            data-hook="ai-settings-api-key"
+                            disabled={!currentProviderValidated}
                           />
-                          {showEditButton && (
-                            <EditButton
-                              type="button"
-                              onClick={() => {
-                                void trackEvent(
-                                  ConsoleEvent.AI_SETTINGS_API_KEY_EDIT,
-                                )
-                                inputRef.current?.focus()
-                              }}
-                            >
-                              <Edit size="20px" />
-                            </EditButton>
-                          )}
-                        </InputWrapper>
-                        {currentProviderError && (
-                          <ErrorText>{currentProviderError}</ErrorText>
-                        )}
-                        {!currentProviderError && (
-                          <SectionDescription>
-                            Stored locally in your browser and never sent to
-                            QuestDB servers. This API key is used to
-                            authenticate your requests to the model provider.
-                          </SectionDescription>
-                        )}
-                        {!currentProviderValidated && currentProviderApiKey && (
-                          <ValidateRemoveButton
-                            onClick={() =>
-                              handleValidateApiKey(selectedProvider)
-                            }
-                            disabled={
-                              currentProviderValidationState === "validating"
-                            }
-                            data-hook="ai-settings-test-api"
-                          >
-                            {currentProviderValidationState === "validating" ? (
-                              <Box gap="0.8rem" align="center">
-                                <LoadingSpinner size="1.6rem" />
-                                <span>Validating...</span>
-                              </Box>
-                            ) : (
-                              "Validate API Key"
-                            )}
-                          </ValidateRemoveButton>
-                        )}
-                      </>
-                    </Box>
-                  </ContentSection>
-                  <ContentSection>
-                    <Box flexDirection="column" gap="1.6rem" align="flex-start">
-                      <Box
-                        flexDirection="row"
-                        justifyContent="space-between"
-                        align="center"
-                        style={{ width: "100%" }}
-                      >
-                        <EnableModelsTitle>Models</EnableModelsTitle>
-                        {(currentProviderValidated ||
-                          (isCustomProvider &&
-                            modelsForProvider.length > 0)) && (
-                          <ManageModelsButton
-                            type="button"
-                            data-hook="ai-settings-manage-models"
-                            onClick={() =>
-                              setManageModelsProvider(selectedProvider)
-                            }
-                          >
-                            Manage models
-                          </ManageModelsButton>
-                        )}
-                      </Box>
-                      {enabledModelsForProvider.length > 0 ? (
-                        <ModelList>
-                          {enabledModelsForProvider.map((value) => {
-                            const label = labelForModel(selectedProvider, value)
-                            const modelId = stripModelNamespace(
-                              value,
-                              selectedProvider,
-                            )
-                            return (
-                              <ModelToggleRow key={value} data-model={label}>
-                                <ModelInfoColumn>
-                                  <ModelNameText>{label}</ModelNameText>
-                                  {!isCustomProvider && label !== modelId && (
-                                    <ModelDescriptionText>
-                                      {modelId}
-                                    </ModelDescriptionText>
-                                  )}
-                                </ModelInfoColumn>
-                              </ModelToggleRow>
-                            )
-                          })}
-                        </ModelList>
-                      ) : (
-                        <ModelsPlaceholder>
-                          <ModelsPlaceholderText>
-                            {currentProviderValidated
-                              ? "No models enabled yet. Use “Manage models” to enable the models you want."
-                              : "When you’ve entered and validated your API key, you’ll be able to enable models via “Manage models”."}
-                          </ModelsPlaceholderText>
-                        </ModelsPlaceholder>
+                        </ContentSection>
                       )}
-                    </Box>
-                  </ContentSection>
-                  {selectedProvider === "openai" && (
-                    <ContentSection>
-                      <ReasoningSection
-                        value={reasoningEffort[selectedProvider] ?? "default"}
-                        onChange={(next) =>
-                          setReasoningEffort((prev) => ({
-                            ...prev,
-                            [selectedProvider]: next,
-                          }))
-                        }
-                        disabled={!currentProviderValidated}
-                      />
-                    </ContentSection>
+                      <ContentSection>
+                        <PermissionsSection
+                          value={permissions}
+                          onChange={handlePermissionsChange}
+                          disabled={
+                            !currentProviderValidated &&
+                            !(isCustomProvider && modelsForProvider.length > 0)
+                          }
+                          variant="rich"
+                        />
+                      </ContentSection>
+                      <ContentSection style={{ alignItems: "flex-start" }}>
+                        <ProviderRemovalButton
+                          prefixIcon={<TrashIcon size={16} />}
+                          type="button"
+                          data-hook="ai-settings-remove-provider"
+                          onClick={() => handleRemoveProvider(selectedProvider)}
+                        >
+                          {isCustomProvider
+                            ? "Remove Provider"
+                            : "Reset Provider"}
+                        </ProviderRemovalButton>
+                      </ContentSection>
+                    </>
                   )}
-                  <ContentSection>
-                    <PermissionsSection
-                      value={
-                        permissions[selectedProvider] ?? {
-                          grantSchemaAccess: false,
-                          read: false,
-                          write: false,
-                        }
-                      }
-                      onChange={(next) =>
-                        handlePermissionsChange(selectedProvider, next)
-                      }
-                      disabled={
-                        !currentProviderValidated &&
-                        !(isCustomProvider && modelsForProvider.length > 0)
-                      }
-                      variant="rich"
-                    />
-                  </ContentSection>
-                  <ContentSection style={{ alignItems: "flex-start" }}>
-                    <ResetProviderButton
-                      prefixIcon={<TrashIcon size={16} />}
-                      type="button"
-                      data-hook="ai-settings-remove-provider"
-                      onClick={() => handleRemoveProvider(selectedProvider)}
-                    >
-                      {isCustomProvider ? "Remove Provider" : "Reset Provider"}
-                    </ResetProviderButton>
-                  </ContentSection>
                 </ContentPanel>
               </MainContentArea>
               <Separator />

@@ -2,6 +2,7 @@
 // survive tab close or browser sync. Permissions (booleans, not creds)
 // live in localStorage under "mcp:permissions".
 
+import type { AgentInfo } from "../localAgent/protocol"
 import {
   DEFAULT_GRANTED,
   normalizePermissions,
@@ -11,10 +12,21 @@ import {
 const KEY = "mcpBridgePendingPair"
 const PERMISSIONS_KEY = "mcp:permissions"
 
+export type PendingPairAgent = {
+  // A link can announce a name and workspace. Only hello confirms the launcher.
+  id?: string
+  label: string
+  cwd: string
+}
+
 export type StoredPendingPair = {
   url: string
   token: string
   receivedAt: number
+  // Set when the bridge runs a local agent (agent mode).
+  agent?: PendingPairAgent
+  // MCP mode: the coding agent's MCP client name from the link or hello.
+  mcpClient?: string
   // `true` once helloAck arrives after a user-confirmed connect.
   // Pre-consent records get re-prompted; consented records auto-restore.
   consented?: boolean
@@ -53,12 +65,32 @@ export const clearPendingPair = (): void => {
   sessionStorage.removeItem(KEY)
 }
 
-export const markPendingPairConsented = (): void => {
-  if (typeof sessionStorage === "undefined") return
-  const pair = safeParsePair(sessionStorage.getItem(KEY))
-  if (!pair) return
-  if (pair.consented) return
-  sessionStorage.setItem(KEY, JSON.stringify({ ...pair, consented: true }))
+// Keep the same identity in memory and in this tab, including on a new hello
+// after reconnect. A late reply must not promote a replacement pairing.
+export const markPendingPairConsented = ({
+  url,
+  token,
+  agent,
+  mcpClient,
+}: {
+  url: string
+  token: string
+  agent?: AgentInfo
+  mcpClient?: string
+}): PendingPairAgent | undefined => {
+  const pair = readPendingPair()
+  if (!pair) return agent
+  if (pair.url !== url || pair.token !== token) return undefined
+  // A nameless hello can keep a link's label, not an old launcher.
+  const linkedAgent =
+    mcpClient === undefined && pair.agent?.id === undefined
+      ? pair.agent
+      : undefined
+  const pairedAgent = agent
+    ? { id: agent.id, label: agent.label, cwd: agent.cwd }
+    : linkedAgent
+  writePendingPair({ ...pair, consented: true, agent: pairedAgent, mcpClient })
+  return pairedAgent
 }
 
 // Migration cleanup: very early versions wrote pair creds to localStorage.

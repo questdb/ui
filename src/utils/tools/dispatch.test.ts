@@ -1,8 +1,11 @@
 import { READ_DETAILS_WITHHELD } from "./agentReadPolicy"
 import { describe, it, expect, beforeEach, vi } from "vitest"
 import type { Permissions } from "./permissions"
+import type { StatusCallback } from "../ai/aiAssistant"
 import { __resetNotebookAIBridgeForTests } from "../notebooks/notebookAIBridge"
 import { dispatchTool, withPicture } from "./dispatch"
+import { PERMISSIONS_REVOKED_REASON, TOOL_DEADLINE_REASON } from "./toolStatus"
+import { AIOperationStatus } from "../../providers/AIStatusProvider"
 
 const noop = () => undefined
 
@@ -152,6 +155,290 @@ describe("dispatch — create/duplicate/activate", () => {
     // Then it is an error naming the failure
     expect(res.is_error).toBe(true)
     expect(res.content).toMatch(/activation_failed/)
+  })
+})
+
+describe("dispatch — failed steps", () => {
+  const readOnly: Permissions = {
+    grantSchemaAccess: true,
+    read: true,
+    write: false,
+  }
+
+  it("marks the step a failed tool showed as failed, with the reason", async () => {
+    // Given a table the client cannot describe
+    const setStatus = vi.fn<Parameters<StatusCallback>, void>()
+    const client = {
+      getTableDetails: vi.fn(() => Promise.resolve(null)),
+    } as unknown as Parameters<typeof dispatchTool>[2]
+
+    // When
+    const res = await dispatchTool(
+      "get_table_details",
+      { table_name: "trades" },
+      client,
+      setStatus,
+      readOnly,
+      dqlValidator,
+    )
+
+    // Then
+    expect(res.is_error).toBe(true)
+    const callId = setStatus.mock.calls[0][1]?.callId
+    expect(callId).toEqual(expect.any(String))
+    expect(setStatus.mock.calls).toEqual([
+      [
+        AIOperationStatus.InvestigatingTable,
+        { name: "trades", tableOpType: "details", callId },
+      ],
+      [
+        AIOperationStatus.InvestigatingTable,
+        {
+          name: "trades",
+          tableOpType: "details",
+          callId,
+          failed: "Table details not found",
+        },
+      ],
+    ])
+  })
+
+  it("marks the step failed when Read is revoked while the tool runs", async () => {
+    // Given a table whose details the user stops the agent from reading
+    // before they arrive
+    const setStatus = vi.fn()
+    let live = readOnly
+    const client = {
+      getTableDetails: vi.fn(() => {
+        live = { ...readOnly, read: false }
+        return Promise.resolve({ table_name: "trades", table_row_count: 127 })
+      }),
+    } as unknown as Parameters<typeof dispatchTool>[2]
+
+    // When
+    const res = await dispatchTool(
+      "get_table_details",
+      { table_name: "trades" },
+      client,
+      setStatus,
+      () => live,
+      dqlValidator,
+    )
+
+    // Then the model gets the denial, not the details, and the step failed
+    expect(res).toEqual({
+      content: `PERMISSION_DENIED: ${READ_DETAILS_WITHHELD}`,
+      is_error: true,
+    })
+    expect(setStatus.mock.calls.at(-1)).toEqual([
+      AIOperationStatus.InvestigatingTable,
+      {
+        name: "trades",
+        tableOpType: "details",
+        callId: expect.any(String) as string,
+        failed: `PERMISSION_DENIED: ${READ_DETAILS_WITHHELD}`,
+      },
+    ])
+  })
+
+  it("shows a refused call as a failed step of its own", async () => {
+    // Given a console that grants no access
+    const setStatus = vi.fn()
+    const nothingGranted: Permissions = {
+      grantSchemaAccess: false,
+      read: false,
+      write: false,
+    }
+
+    // When
+    const res = await dispatchTool(
+      "get_tables",
+      {},
+      {} as Parameters<typeof dispatchTool>[2],
+      setStatus,
+      nothingGranted,
+      dqlValidator,
+    )
+
+    // Then
+    expect(res.is_error).toBe(true)
+    expect(setStatus.mock.calls).toHaveLength(2)
+    expect(setStatus.mock.calls[0]).toEqual([
+      AIOperationStatus.RetrievingTables,
+      { callId: expect.any(String) as string },
+    ])
+    const [failedStatus, failedArgs] = setStatus.mock.calls[1] as [
+      AIOperationStatus,
+      { failed?: string },
+    ]
+    expect(failedStatus).toBe(AIOperationStatus.RetrievingTables)
+    // The step shows the refusal; asking the user is the model's part.
+    expect(failedArgs.failed).toBe(
+      "PERMISSION_DENIED: tool 'get_tables' requires the 'grantSchemaAccess' permission.",
+    )
+    expect(res.content).toMatch(/^PERMISSION_DENIED: .+ Ask the user to grant/)
+  })
+
+  it.each(Object.getOwnPropertyNames(Object.prototype))(
+    "tells the model a tool named %s does not exist, and shows no step for it",
+    async (name) => {
+      // Given
+      const setStatus = vi.fn()
+
+      // When
+      const res = await dispatchTool(
+        name,
+        {},
+        {} as Parameters<typeof dispatchTool>[2],
+        setStatus,
+        ALL_GRANTED,
+        dqlValidator,
+      )
+
+      // Then
+      expect(res).toEqual({ content: `Unknown tool: ${name}`, is_error: true })
+      expect(setStatus).not.toHaveBeenCalled()
+    },
+  )
+})
+
+describe("dispatch — a call cut off while the answer goes on", () => {
+  // Tools whose request goes on after the abort, held until the test ends it.
+  const held = () => {
+    let finish!: () => void
+    const pending = new Promise<void>((done) => {
+      finish = done
+    })
+    const later =
+      <T>(value: T) =>
+      () =>
+        pending.then(() => value)
+    const client = {
+      validateQuery: later({ valid: true }),
+      runQueryRaw: later({ type: "ddl", query: "select 1" }),
+      getTableSchema: later("CREATE TABLE trades (price DOUBLE);"),
+    } as unknown as Parameters<typeof dispatchTool>[2]
+    return { client, finish }
+  }
+
+  it.each([
+    ["validate_query", { query: "select 1" }],
+    ["run_query", { sql: "select 1", limit: null }],
+    ["get_table_schema", { table_name: "trades" }],
+  ])(
+    "closes the step of %s at once, never as a success",
+    async (tool, input) => {
+      for (const [reason, outcome] of [
+        [TOOL_DEADLINE_REASON, { failed: "Timed out." }],
+        [
+          PERMISSIONS_REVOKED_REASON,
+          { cancelled: "Stopped: a permission was lowered." },
+        ],
+        [undefined, { cancelled: "Cancelled." }],
+      ] as const) {
+        // Given a call that waits for the server
+        const { client, finish } = held()
+        const aborter = new AbortController()
+        const setStatus = vi.fn()
+        const running = dispatchTool(
+          tool,
+          input,
+          client,
+          setStatus,
+          ALL_GRANTED,
+          dqlValidator,
+          aborter.signal,
+        )
+        await vi.waitFor(() => expect(setStatus).toHaveBeenCalledTimes(1))
+
+        // When it is cut off
+        aborter.abort(reason)
+
+        // Then its step says so, and a late result changes nothing
+        const [status, step] = setStatus.mock.calls[0] as [
+          AIOperationStatus,
+          { callId: string },
+        ]
+        expect(setStatus).toHaveBeenLastCalledWith(status, {
+          ...step,
+          ...outcome,
+        })
+        finish()
+        await running
+        expect(setStatus).toHaveBeenCalledTimes(2)
+      }
+    },
+  )
+})
+
+describe("dispatch — validate_query", () => {
+  it("shows the query it validates, and why it is invalid", async () => {
+    // Given a query the server rejects
+    const setStatus = vi.fn()
+    const client = {
+      validateQuery: vi.fn(() =>
+        Promise.resolve({
+          valid: false,
+          error: "unknown column: prices",
+          position: 7,
+        }),
+      ),
+    } as unknown as Parameters<typeof dispatchTool>[2]
+
+    // When
+    await dispatchTool(
+      "validate_query",
+      { query: "select prices from trades" },
+      client,
+      setStatus,
+      ALL_GRANTED,
+      dqlValidator,
+    )
+
+    // Then
+    expect(setStatus.mock.calls).toHaveLength(2)
+    const [shown, failed] = setStatus.mock.calls as Array<
+      [AIOperationStatus, { content?: string; failed?: string; callId: string }]
+    >
+    expect(shown[0]).toBe(AIOperationStatus.ValidatingQuery)
+    expect(shown[1].content).toMatch(/prices/i)
+    expect(failed).toEqual([
+      AIOperationStatus.ValidatingQuery,
+      {
+        content: shown[1].content,
+        callId: shown[1].callId,
+        failed: "unknown column: prices",
+      },
+    ])
+  })
+})
+
+describe("dispatch — step timing", () => {
+  it("ends the step a tool showed once the tool is done", async () => {
+    // Given
+    const setStatus = vi.fn()
+    const client = {
+      validateQuery: vi.fn(() =>
+        Promise.resolve({ query: "select 1", columns: [], timestamp: 0 }),
+      ),
+    } as unknown as Parameters<typeof dispatchTool>[2]
+
+    // When
+    await dispatchTool(
+      "validate_query",
+      { query: "select 1" },
+      client,
+      setStatus,
+      ALL_GRANTED,
+      dqlValidator,
+    )
+
+    // Then
+    const calls = setStatus.mock.calls as Array<
+      [AIOperationStatus, Record<string, unknown>]
+    >
+    const [status, args] = calls[0]
+    expect(calls.at(-1)).toEqual([status, { ...args, ended: true }])
   })
 })
 

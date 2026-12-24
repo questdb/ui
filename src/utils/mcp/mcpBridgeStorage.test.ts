@@ -82,20 +82,20 @@ describe("mcpBridgeStorage", () => {
 
   it("markPendingPairConsented promotes a pending pair without touching url/token/receivedAt", () => {
     writePendingPair(PAIR)
-    markPendingPairConsented()
+    markPendingPairConsented(PAIR)
     expect(readPendingPair()).toEqual({ ...PAIR, consented: true })
   })
 
   it("markPendingPairConsented is a no-op when no pair is stored", () => {
-    markPendingPairConsented()
+    markPendingPairConsented(PAIR)
     expect(readPendingPair()).toBeNull()
     expect(sessionStorage.getItem(KEY)).toBeNull()
   })
 
   it("markPendingPairConsented is idempotent", () => {
     writePendingPair(PAIR)
-    markPendingPairConsented()
-    markPendingPairConsented()
+    markPendingPairConsented(PAIR)
+    markPendingPairConsented(PAIR)
     expect(readPendingPair()).toEqual({ ...PAIR, consented: true })
   })
 

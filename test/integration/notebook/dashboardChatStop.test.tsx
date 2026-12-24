@@ -221,7 +221,7 @@ it("Chat Stop during mounted run validation cancels the run and its queued selec
   let inspect!: ReturnType<typeof dispatchTool>
   let chatSignal: AbortSignal | undefined
   const Chat = () => {
-    const { setStatus, abortController } = useAIStatus()
+    const { setStatus, getOperationSignal } = useAIStatus()
     const tool = (name: string, args: object) =>
       dispatchTool(
         name,
@@ -230,7 +230,7 @@ it("Chat Stop during mounted run validation cancels the run and its queued selec
         setStatus,
         permissions,
         notUsed,
-        abortController?.signal,
+        getOperationSignal(),
         toolContext,
       )
     return (
@@ -244,13 +244,18 @@ it("Chat Stop during mounted run validation cancels the run and its queued selec
         </Button>
         <Button
           onClick={() => {
-            chatSignal = abortController?.signal
+            chatSignal = getOperationSignal()
             run = tool("run_cell", { buffer_id: bufferId, cell_id: gridId })
           }}
         >
           Assistant runs grid
         </Button>
-        <ChatInput isSubmitting={false} onSend={noop} onContextClick={noop} />
+        <ChatInput
+          conversationId={null}
+          queue={{}}
+          setQueue={() => false}
+          onContextClick={noop}
+        />
       </>
     )
   }

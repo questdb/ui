@@ -123,7 +123,7 @@ const waitForMcpPaired = () => {
   cy.window().then((win) => win.__mcpFakeWS.helloAck())
   cy.getByDataHook("mcp-status-pill", { timeout: 10000 }).should(
     "contain",
-    "MCP connected",
+    "Agent connected",
   )
 }
 
@@ -904,15 +904,23 @@ describe("tabs panel example dashboards", () => {
     cy.get("@getSlowTradesExample.all").should("have.length", 1)
   })
 
-  it("does not show the release intro overlay when examples are configured", () => {
-    // Given a first visit with no release intro state at all (the shared helper
-    // normally seeds it as already seen; here the config alone must hide it)
+  it("hides the release intro and agent promo when examples are configured", () => {
+    // Given a release that would normally show the intro
+    cy.intercept("GET", "**/settings", (req) => {
+      req.continue((res) => {
+        res.body.config["release.type"] = "OSS"
+        res.body.config["release.version"] = "10.3.0"
+      })
+    })
+
+    // When visiting for the first time with neither dialog seen
     cy.handleStorageAndVisit(
       baseUrl,
       true,
       { "tabs.panel.exampleAutoOpened": "true" },
       (win) => {
         win.localStorage.removeItem("notebook.onboarding")
+        win.localStorage.removeItem("ai.agentPromo.seen")
         win.localStorage.removeItem("releaseIntro.oss-10.3")
         win.localStorage.removeItem("releaseIntro.ent-5.0")
       },
@@ -920,8 +928,9 @@ describe("tabs panel example dashboards", () => {
     cy.loginWithUserAndPassword()
     cy.getEditorContent().should("be.visible")
 
-    // Then no release intro overlay appears, and the console is usable
+    // Then the example dashboards take the place of both dialogs
     cy.getByDataHook("tabs-panel").should("be.visible")
+    cy.getByDataHook("agent-promo").should("not.exist")
     cy.getByDataHook("release-intro-overlay").should("not.exist")
   })
 

@@ -37,6 +37,10 @@ export const GlobalStyle = createGlobalStyle`
   #root {
     width: 100%;
     overflow: hidden;
+    /* Hidden still lets a script scroll it (scrollIntoView, focus), which
+       shifts the whole console, footer included, and the user cannot scroll
+       it back. Clip is not a scroll container. */
+    overflow: clip;
   }
 
   button,

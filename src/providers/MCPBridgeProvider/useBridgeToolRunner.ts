@@ -4,24 +4,34 @@ import { selectors } from "../../store"
 import { QuestContext } from "../QuestProvider"
 import { createModelToolsClient } from "../../utils/ai/aiAssistant"
 import { useEditor } from "../EditorProvider"
+import { useAIConversationActions } from "../AIConversationProvider"
 import type { MetaToolContext } from "../../utils/mcp/metaResolvers"
 import {
   buildWorkspaceInfo,
   type WorkspaceInfo,
 } from "../../utils/ai/workspaceInfo"
-import type { UserActionDigest } from "../AIConversationProvider/types"
+import type {
+  ConversationId,
+  UserActionDigest,
+} from "../AIConversationProvider/types"
 
 export const useBridgeToolRunner = (
   getDigest: () => UserActionDigest | null,
-  consumeDigest: () => UserActionDigest | null,
 ) => {
   const { quest } = useContext(QuestContext)
   const tables = useSelector(selectors.query.getTables)
   const { buffers, getActiveBuffer } = useEditor()
+  const { bindConversationToNotebook } = useAIConversationActions()
 
-  const modelToolsClient = useMemo(
-    () => createModelToolsClient(quest, tables),
-    [quest, tables],
+  // A chat agent's call names its chat, and a notebook it creates binds that
+  // chat, as an API model's does. An MCP mode call names no chat.
+  const modelToolsClientFor = useCallback(
+    (conversationId: ConversationId | undefined) =>
+      createModelToolsClient(quest, tables, {
+        conversationId,
+        bindNotebook: bindConversationToNotebook,
+      }),
+    [quest, tables, bindConversationToNotebook],
   )
 
   // Built when a tool asks, with the tab the latest switch left on screen: an
@@ -42,10 +52,9 @@ export const useBridgeToolRunner = (
       },
       getWorkspace,
       getDigest,
-      consumeDigest,
     }),
-    [getWorkspace, getDigest, consumeDigest],
+    [getWorkspace, getDigest],
   )
 
-  return { modelToolsClient, metaToolContext }
+  return { modelToolsClientFor, metaToolContext }
 }

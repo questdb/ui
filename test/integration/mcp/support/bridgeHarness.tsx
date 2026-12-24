@@ -12,6 +12,7 @@ import { expect, vi } from "vitest"
 import { Provider } from "react-redux"
 import { createStore } from "redux"
 import { LocalStorageProvider } from "../../../../src/providers/LocalStorageProvider"
+import { AIConversationProvider } from "../../../../src/providers/AIConversationProvider"
 import { MCPBridgeProvider } from "../../../../src/providers/MCPBridgeProvider"
 import { MCPBridgeStatus } from "../../../../src/scenes/Footer/MCPBridgeStatus"
 import rootReducer from "../../../../src/store/reducers"
@@ -67,10 +68,12 @@ export const mountBridge = async (
   renderComponent(
     <Provider store={store}>
       <LocalStorageProvider>
-        <MCPBridgeProvider>
-          <MCPBridgeStatus />
-          {children}
-        </MCPBridgeProvider>
+        <AIConversationProvider>
+          <MCPBridgeProvider>
+            <MCPBridgeStatus />
+            {children}
+          </MCPBridgeProvider>
+        </AIConversationProvider>
       </LocalStorageProvider>
     </Provider>,
   )
@@ -91,7 +94,7 @@ export const connect = async () => {
   })
   vi.useRealTimers()
   await waitFor(() =>
-    expect(getHook("mcp-status-pill")).toHaveTextContent("MCP connected"),
+    expect(getHook("mcp-status-pill")).toHaveTextContent("Agent connected"),
   )
   await waitFor(() =>
     expect(queryHook("mcp-pair-consent-connect")).not.toBeInTheDocument(),

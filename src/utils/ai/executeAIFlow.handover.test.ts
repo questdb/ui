@@ -1,0 +1,660 @@
+import { afterEach, expect, it, vi } from "vitest"
+import type { MCPBridgeClient } from "../mcp/MCPBridgeClient"
+import type {
+  AgentInboundMessage,
+  AgentOutboundMessage,
+  AgentPromptMessage,
+  AgentTurnResult,
+} from "../localAgent/protocol"
+import {
+  LocalAgentChannel,
+  registerLocalAgentChannel,
+  unregisterLocalAgentChannel,
+} from "../localAgent/localAgentChannel"
+import { LOCAL_AGENT_MODEL } from "../localAgent/localAgentModel"
+import { priorConversationFor } from "../localAgent/priorConversation"
+import { toApiMessages } from "./contextCompaction"
+import type { ConversationMessage } from "../../providers/AIConversationProvider/types"
+import { READ_DETAILS_WITHHELD } from "../tools/agentReadPolicy"
+import {
+  type AIFlowCallbacks,
+  type AIFlowConfig,
+  createChatFlowConfig,
+  createFixFlowConfig,
+  createHealthIssueFlowConfig,
+  createSchemaExplainFlowConfig,
+  executeAIFlow,
+} from "./executeAIFlow"
+
+vi.mock("../../modules/ConsoleEventTracker", () => ({
+  trackEvent: () => Promise.resolve(),
+}))
+
+const CONVERSATION_ID = "conversation-1"
+
+// Turns another model answered: the agent has not read them.
+const apiTurns: ConversationMessage[] = [
+  {
+    id: "api-question",
+    role: "user",
+    content: "Which tables hold trades?",
+    timestamp: 1,
+  },
+  {
+    id: "api-answer",
+    role: "assistant",
+    content: "The trades table.",
+    timestamp: 2,
+  },
+]
+const apiHandOver = [
+  "<earlier_conversation>",
+  "The user talked to another assistant in this chat before switching to you. Earlier messages, oldest first:",
+  "User: Which tables hold trades?",
+  "Assistant: The trades table.",
+  "</earlier_conversation>",
+].join("\n")
+
+let channel: LocalAgentChannel | null = null
+
+afterEach(() => {
+  if (channel) {
+    unregisterLocalAgentChannel(channel)
+    channel.dispose()
+  }
+  channel = null
+  vi.useRealTimers()
+  vi.unstubAllGlobals()
+})
+
+const promptText = (agent: ReturnType<typeof connectAgent>) =>
+  agent
+    .lastPrompt()
+    .prompt.map((block) => (block.type === "text" ? block.text : ""))
+    .join("")
+
+// The bridge: it records what the console writes, and fails to write a prompt
+// once `dropPrompts` is set.
+const connectAgent = (read = true) => {
+  const sent: AgentInboundMessage[] = []
+  let deliver: (msg: AgentOutboundMessage) => void = () => undefined
+  const bridge = { dropPrompts: false, read, schema: true }
+  const client = {
+    canSendAgentMessage: () => true,
+    on: (_event: "agentMessage", handler: typeof deliver) => {
+      deliver = handler
+      return () => undefined
+    },
+    sendAgentMessage: (msg: AgentInboundMessage) => {
+      if (msg.type === "agent_prompt" && bridge.dropPrompts) return false
+      sent.push(msg)
+      return true
+    },
+  } as unknown as MCPBridgeClient
+  const agentChannel = new LocalAgentChannel(client, {
+    info: { id: "claude", label: "Claude Code", cwd: "/tmp/workspace" },
+    canRead: () => bridge.read,
+    canAccessSchema: () => bridge.schema,
+    onNotebookRead: vi.fn(),
+  })
+  channel = agentChannel
+  registerLocalAgentChannel(agentChannel)
+  const lastPrompt = () => {
+    const prompt = sent.findLast((msg) => msg.type === "agent_prompt")
+    if (prompt?.type !== "agent_prompt") throw new Error("Expected a prompt")
+    return prompt
+  }
+  const end = (
+    prompt: AgentPromptMessage,
+    result: AgentTurnResult,
+    reply?: string,
+  ) => {
+    if (reply)
+      deliver({
+        v: "0.6.0",
+        type: "agent_update",
+        conversationId: prompt.conversationId,
+        turnId: prompt.turnId,
+        update: { kind: "message_chunk", messageId: "reply", text: reply },
+      })
+    deliver({
+      v: "0.6.0",
+      type: "agent_turn_end",
+      conversationId: prompt.conversationId,
+      turnId: prompt.turnId,
+      result,
+    })
+  }
+  return { channel: agentChannel, bridge, sent, lastPrompt, end }
+}
+
+type Agent = ReturnType<typeof connectAgent>
+
+const COMPLETED: AgentTurnResult = {
+  outcome: "completed",
+  stopReason: "end_turn",
+  usage: null,
+}
+const CANCELLED: AgentTurnResult = {
+  outcome: "completed",
+  stopReason: "cancelled",
+  usage: null,
+}
+const REFUSED: AgentTurnResult = {
+  outcome: "failed",
+  error: "The agent is still answering the previous message.",
+}
+
+// The chat's transcript, kept as the conversation provider keeps it.
+const chatOf = (history: ConversationMessage[]) => {
+  const messages = [...history]
+  const patch = (id: string, updates: Partial<ConversationMessage>) => {
+    const index = messages.findIndex((message) => message.id === id)
+    if (index >= 0) messages[index] = { ...messages[index], ...updates }
+  }
+  const callbacks: AIFlowCallbacks = {
+    addMessage: (message) => {
+      messages.push({ ...message, id: message.id ?? crypto.randomUUID() })
+    },
+    updateMessage: (_, id, updates) => patch(id, updates),
+    markHistorySeen: (_, id, localAgentSessionId) =>
+      patch(id, { localAgentSessionId }),
+    markDelivered: (_, id) => patch(id, { localAgentDelivered: true }),
+    setStatus: () => undefined,
+    setIsStreaming: () => undefined,
+    persistMessages: () => Promise.resolve(),
+  }
+  return { messages, callbacks }
+}
+
+type Chat = ReturnType<typeof chatOf>
+
+const chatTurn = (
+  chat: Chat,
+  request: string,
+  { signal, agentCommand }: { signal?: AbortSignal; agentCommand?: boolean },
+): AIFlowConfig =>
+  createChatFlowConfig({
+    conversationId: CONVERSATION_ID,
+    userMessage: request,
+    agentCommand,
+    conversationHistory: [...chat.messages],
+    isFirstMessage: false,
+    settings: { model: LOCAL_AGENT_MODEL, apiKey: "" },
+    localAgentChannel: channel,
+    questClient: {} as never,
+    hasSchemaAccess: false,
+    abortSignal: signal,
+  })
+
+const schemaExplanation = (chat: Chat): AIFlowConfig => ({
+  ...createSchemaExplainFlowConfig({
+    conversationId: CONVERSATION_ID,
+    settings: { model: LOCAL_AGENT_MODEL, apiKey: "" },
+    localAgentChannel: channel,
+    questClient: {} as never,
+    hasSchemaAccess: true,
+    tableName: "trades",
+    schema: "CREATE TABLE trades (price DOUBLE);",
+    kindLabel: "table",
+    schemaDisplayData: { tableName: "trades", kind: "table" },
+  }),
+  conversationHistory: [...chat.messages],
+})
+
+// Sends a turn, then lets the bridge reply with `result`.
+const answered = async (
+  agent: Agent,
+  chat: Chat,
+  config: AIFlowConfig,
+  result: AgentTurnResult,
+) => {
+  const flow = executeAIFlow(config, chat.callbacks)
+  agent.end(agent.lastPrompt(), result)
+  await flow
+}
+
+// The user stops a turn before the agent's first update. The local grace
+// settles it when the agent does not end it within 5 s.
+const stopped = async (
+  agent: Agent,
+  chat: Chat,
+  request: string,
+  agentEnds: "before the grace" | "after the grace" | "never",
+) => {
+  vi.useFakeTimers()
+  const abort = new AbortController()
+  const flow = executeAIFlow(
+    chatTurn(chat, request, { signal: abort.signal }),
+    chat.callbacks,
+  )
+  const prompt = agent.lastPrompt()
+  abort.abort()
+  if (agentEnds === "before the grace") agent.end(prompt, CANCELLED)
+  await vi.advanceTimersByTimeAsync(5_000)
+  await flow
+  if (agentEnds === "after the grace") agent.end(prompt, CANCELLED)
+}
+
+it.each<{
+  name: string
+  run: (agent: Agent, chat: Chat) => Promise<void>
+  readHistory: boolean
+}>([
+  {
+    name: "a turn the bridge accepted",
+    run: (agent, chat) =>
+      answered(agent, chat, chatTurn(chat, "Count trades", {}), COMPLETED),
+    readHistory: true,
+  },
+  {
+    name: "a turn stopped before its first update, which the agent ends before the grace",
+    run: (agent, chat) =>
+      stopped(agent, chat, "Count trades", "before the grace"),
+    readHistory: true,
+  },
+  {
+    name: "a turn stopped before its first update, which the agent ends after the grace",
+    run: (agent, chat) =>
+      stopped(agent, chat, "Count trades", "after the grace"),
+    readHistory: true,
+  },
+  {
+    name: "a turn stopped before its first update, which the agent never ends",
+    run: (agent, chat) => stopped(agent, chat, "Count trades", "never"),
+    readHistory: false,
+  },
+  {
+    name: "a turn the bridge refused while a stopped turn still ran",
+    run: async (agent, chat) => {
+      await stopped(agent, chat, "Count trades", "never")
+      await answered(agent, chat, chatTurn(chat, "Chart trades", {}), REFUSED)
+    },
+    readHistory: false,
+  },
+  {
+    name: "a turn whose prompt could not be written",
+    run: async (agent, chat) => {
+      agent.bridge.dropPrompts = true
+      await executeAIFlow(chatTurn(chat, "Count trades", {}), chat.callbacks)
+    },
+    readHistory: false,
+  },
+  {
+    name: "an agent command",
+    run: (agent, chat) =>
+      answered(
+        agent,
+        chat,
+        chatTurn(chat, "/review", { agentCommand: true }),
+        COMPLETED,
+      ),
+    readHistory: false,
+  },
+  {
+    name: "a schema explanation",
+    run: (agent, chat) =>
+      answered(agent, chat, schemaExplanation(chat), COMPLETED),
+    readHistory: false,
+  },
+])(
+  "hands the agent's next prompt the earlier history only until it read it, never its own turn, after $name",
+  async ({ run, readHistory }) => {
+    // Given a chat another model answered, and a turn addressed to the agent
+    const agent = connectAgent()
+    const chat = chatOf(apiTurns)
+
+    // When the turn ends
+    await run(agent, chat)
+
+    // Then the agent's next prompt carries the earlier history while the
+    // agent has not read it, and never the agent's own turns
+    expect(
+      priorConversationFor(
+        chat.messages,
+        agent.channel.sessionId,
+        agent.channel,
+      ),
+    ).toBe(readHistory ? null : apiHandOver)
+  },
+)
+
+// A bridge that lost the agent's session refuses the prompt and asks for the
+// history the session had.
+const answeredByNewSession = async (
+  agent: Agent,
+  chat: Chat,
+  config: AIFlowConfig,
+) => {
+  const flow = executeAIFlow(config, chat.callbacks)
+  const refused = agent.lastPrompt()
+  agent.end(refused, {
+    outcome: "failed",
+    needsHistory: true,
+    error: "The agent started a new session.",
+  })
+  await vi.waitFor(() => expect(agent.lastPrompt()).not.toBe(refused))
+  agent.end(agent.lastPrompt(), COMPLETED)
+  await flow
+  return refused
+}
+const SCHEMA_REQUEST = "User: Explain the schema of table trades"
+
+it("gives a new agent session the quick action its lost session answered", async () => {
+  // Given a chat that has only a schema explanation by the agent
+  const agent = connectAgent()
+  const chat = chatOf([])
+  await answered(agent, chat, schemaExplanation(chat), COMPLETED)
+
+  // When the session is lost before the next message
+  const refused = await answeredByNewSession(
+    agent,
+    chat,
+    chatTurn(chat, "Which one did you explain?", {}),
+  )
+
+  // Then the console says the session has history, and sends it when asked
+  expect(refused.continuesSession).toBe(true)
+  expect(promptText(agent)).toContain(SCHEMA_REQUEST)
+  expect(promptText(agent)).toContain("Which one did you explain?")
+})
+
+it("gives a new agent session the earlier chat with a quick action, and only once", async () => {
+  // Given a chat with the agent
+  const agent = connectAgent()
+  const chat = chatOf([])
+  await answered(
+    agent,
+    chat,
+    chatTurn(chat, "Call this report Cobalt", {}),
+    COMPLETED,
+  )
+
+  // When a quick action is the first prompt after its session is lost
+  const refused = await answeredByNewSession(
+    agent,
+    chat,
+    schemaExplanation(chat),
+  )
+
+  // Then the quick action alone carries no history, and the resent one does
+  const textOf = ({ prompt }: AgentPromptMessage) => JSON.stringify(prompt)
+  expect(refused.continuesSession).toBe(true)
+  expect(textOf(refused)).not.toContain("Cobalt")
+  expect(promptText(agent)).toContain("User: Call this report Cobalt")
+  expect(promptText(agent)).toContain("CREATE TABLE trades")
+
+  // And the next message does not repeat it
+  await answered(
+    agent,
+    chat,
+    chatTurn(chat, "What is it called?", {}),
+    COMPLETED,
+  )
+  expect(promptText(agent)).not.toContain("Cobalt")
+})
+
+// Every reader of a chat's history after an agent's reply: an API model, and
+// another agent's hand-over.
+const readers = [
+  {
+    reader: "an API model",
+    replay: (history: ConversationMessage[]) =>
+      toApiMessages(history).at(-1)?.content,
+  },
+  {
+    reader: "another agent",
+    replay: (history: ConversationMessage[]) =>
+      priorConversationFor(history, "another session", {
+        canRead: true,
+        canAccessSchema: true,
+      }),
+  },
+]
+
+it.each(readers)(
+  "tells $reader that the user attached images it does not get",
+  ({ replay }) => {
+    const question: ConversationMessage = {
+      id: "question",
+      role: "user",
+      content: "",
+      displayUserMessage: "",
+      images: [{ mimeType: "image/png", data: "AAAA" }],
+      timestamp: 1,
+    }
+    expect(replay([question])).toContain(
+      "[The user attached an image here. Not included.]",
+    )
+    expect(
+      replay([
+        {
+          ...question,
+          content: "Which is odd?",
+          displayUserMessage: "Which is odd?",
+          images: [...question.images!, ...question.images!],
+        },
+      ]),
+    ).toMatch(
+      /(?=[\s\S]*Which is odd\?)[\s\S]*\[The user attached 2 images here\. Not included\.\]/,
+    )
+  },
+)
+
+it.each(readers)(
+  "tells $reader that an agent reply cut off at its output limit is unfinished",
+  async ({ replay }) => {
+    // Given an agent reply that stopped at the agent's output limit
+    vi.stubGlobal("requestAnimationFrame", () => 1)
+    vi.stubGlobal("cancelAnimationFrame", () => undefined)
+    const agent = connectAgent()
+    const chat = chatOf([])
+    const flow = executeAIFlow(
+      chatTurn(chat, "List every symbol", {}),
+      chat.callbacks,
+    )
+    agent.end(
+      agent.lastPrompt(),
+      { outcome: "completed", stopReason: "max_tokens", usage: null },
+      "BTC-USD, ETH-USD, SOL",
+    )
+    await flow
+
+    // When the next assistant reads the chat
+    const replayed = replay(chat.messages)
+
+    // Then the reply ends with a note that it was cut off
+    expect(replayed).toMatch(
+      /BTC-USD, ETH-USD, SOL\n+\(This reply was cut off before it finished\.\)$/m,
+    )
+  },
+)
+
+it("hands an agent without Read no answer a model gave with Read, and marks its own turn as run without Read", async () => {
+  // Given a chat a model answered with Read, and an agent whose Read is off
+  const agent = connectAgent(false)
+  const chat = chatOf(
+    apiTurns.map((turn) => ({ ...turn, readAccess: "granted" as const })),
+  )
+
+  // When the user sends the agent a message
+  await answered(agent, chat, chatTurn(chat, "Count trades", {}), COMPLETED)
+
+  // Then the prompt says the earlier turns were withheld instead of carrying them
+  expect(promptText(agent)).toBe(
+    "Earlier conversation context was withheld because Read permission is off.\n\nCount trades",
+  )
+  expect(
+    chat.messages.slice(apiTurns.length).map(({ role, readAccess }) => ({
+      role,
+      readAccess,
+    })),
+  ).toEqual([
+    { role: "user", readAccess: "restricted" },
+    { role: "assistant", readAccess: "restricted" },
+  ])
+})
+
+it.each([
+  { grant: "read", marker: "readAccess" },
+  { grant: "schema", marker: "schemaAccess" },
+] as const)(
+  "withholds later answers when the agent can remember earlier $grant context",
+  async ({ grant, marker }) => {
+    // Given an agent that has already had this access
+    const agent = connectAgent(grant === "read")
+    const chat = chatOf([])
+    await answered(
+      agent,
+      chat,
+      chatTurn(chat, "Describe trades", {}),
+      COMPLETED,
+    )
+
+    // When the user revokes it and asks a follow-up
+    agent.bridge[grant] = false
+    await answered(
+      agent,
+      chat,
+      chatTurn(chat, "Explain that answer", {}),
+      COMPLETED,
+    )
+
+    // Then the follow-up still requires the earlier grant for replay
+    expect(chat.messages.slice(-2).map((message) => message[marker])).toEqual([
+      "granted",
+      "granted",
+    ])
+    expect(
+      priorConversationFor(chat.messages, "another session", agent.channel),
+    ).not.toContain("Explain that answer")
+  },
+)
+
+it("does not send a privileged prompt if Read is revoked during preparation", async () => {
+  const agent = connectAgent()
+  const chat = chatOf(apiTurns)
+  const result = await executeAIFlow(chatTurn(chat, "Count trades", {}), {
+    ...chat.callbacks,
+    persistFirstMessage: () => {
+      agent.bridge.read = false
+      return Promise.resolve(true)
+    },
+  })
+
+  expect(result.success).toBe(false)
+  expect(agent.sent).toEqual([])
+  expect(chat.messages.at(-1)?.error).toContain("Read permission changed")
+})
+
+it("rechecks schema access after preparing a schema explanation without Read", async () => {
+  // Given a schema-only agent and an existing chat
+  const agent = connectAgent(false)
+  const chat = chatOf([])
+  const config = createSchemaExplainFlowConfig({
+    conversationId: CONVERSATION_ID,
+    settings: { model: LOCAL_AGENT_MODEL, apiKey: "" },
+    localAgentChannel: channel,
+    questClient: {} as never,
+    hasSchemaAccess: true,
+    tableName: "trades",
+    schema: "CREATE TABLE trades (price DOUBLE)",
+    kindLabel: "table",
+    schemaDisplayData: { tableName: "trades", kind: "table" },
+    useLastMessage: true,
+  })
+
+  // When the grant changes during the cache lookup
+  const result = await executeAIFlow(config, {
+    ...chat.callbacks,
+    getLastRoundMessages: () => {
+      agent.bridge.schema = false
+      return Promise.resolve({})
+    },
+  })
+
+  // Then the prepared prompt is refused, with an error the user can retry
+  expect(result.success).toBe(false)
+  expect(agent.sent).toEqual([])
+  expect(chat.messages.at(-1)?.error).toContain("Schema access changed")
+})
+
+// The quick actions whose prompt carries what only Read shows: the error of a
+// failed query, and a table's health readings.
+const diagnosticActions = [
+  {
+    action: "Fix query",
+    diagnostic: "Invalid column: pric",
+    config: () =>
+      createFixFlowConfig({
+        conversationId: CONVERSATION_ID,
+        settings: { model: LOCAL_AGENT_MODEL, apiKey: "" },
+        localAgentChannel: channel,
+        questClient: {} as never,
+        hasSchemaAccess: true,
+        queryText: "SELECT pric FROM trades",
+        errorMessage: "Invalid column: pric",
+      }),
+  },
+  {
+    action: "Ask AI about a table health issue",
+    diagnostic: "Small transactions",
+    config: () =>
+      createHealthIssueFlowConfig({
+        conversationId: CONVERSATION_ID,
+        settings: { model: LOCAL_AGENT_MODEL, apiKey: "" },
+        localAgentChannel: channel,
+        questClient: {} as never,
+        hasSchemaAccess: true,
+        tableName: "trades",
+        issue: {
+          id: "small-transactions",
+          field: "wal_tx_size_p90",
+          message: "Small transactions",
+          currentValue: "50",
+          severity: "warning",
+        },
+        tableDetails: "wal_tx_size_p90: 50",
+        monitoringDocs: "Batch rows to increase transaction size.",
+      }),
+  },
+]
+
+it.each(
+  diagnosticActions.flatMap((quickAction) =>
+    (
+      [
+        { read: true, readAccess: "granted" },
+        { read: false, readAccess: "restricted" },
+      ] as const
+    ).map((permission) => ({ ...quickAction, ...permission })),
+  ),
+)(
+  "sends an agent the diagnostics of $action only with its own Read permission (Read: $read), whatever an API provider is allowed",
+  async ({ config, diagnostic, read, readAccess }) => {
+    // Given no API provider with Read, and the agent's own Read permission
+    const agent = connectAgent(read)
+    const chat = chatOf([])
+
+    // When the user starts the quick action on the agent
+    await answered(agent, chat, config(), COMPLETED)
+
+    // Then the prompt carries the diagnostics only with Read, and the turn is
+    // marked with the permission it ran under
+    expect(promptText(agent).includes(diagnostic)).toBe(read)
+    if (!read) {
+      const handoff = priorConversationFor(
+        chat.messages,
+        "another session",
+        agent.channel,
+      )
+      expect(handoff).toContain("User:")
+      expect(handoff).not.toContain(diagnostic)
+    }
+    expect(promptText(agent).includes(READ_DETAILS_WITHHELD)).toBe(!read)
+    expect(chat.messages.map((message) => message.readAccess)).toEqual([
+      readAccess,
+      readAccess,
+    ])
+  },
+)

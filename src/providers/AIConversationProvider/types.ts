@@ -1,10 +1,11 @@
+import type { AgentPromptImage } from "../../utils/localAgent/protocol"
 import type { PartitionBy, TableKind } from "../../utils/questdb"
 import type { QueryKey } from "../../scenes/Editor/Monaco/utils"
 import type { Message } from "../../utils/ai/types"
 import type { RanStatus } from "../../utils/ai/runStatus"
 import type { TabKind } from "../../utils/ai/workspaceInfo"
 import type { AutoRefresh } from "../../store/notebook"
-import type { TokenUsage } from "../../utils/ai/aiAssistant"
+import type { ContextUsage, TokenUsage } from "../../utils/ai/aiAssistant"
 import type { OperationHistory } from "../AIStatusProvider"
 
 export type ConversationId = string
@@ -23,44 +24,89 @@ export type HealthIssueDisplayData = {
   severity: "critical" | "warning"
 }
 
-export type UserMessageDisplayType =
-  | "fix_request"
-  | "explain_request"
-  | "ask_request"
-  | "schema_explain_request"
-  | "health_issue_request"
+// Requests the chat shows from their display data, not from their content.
+export const USER_MESSAGE_DISPLAY_TYPES = [
+  "fix_request",
+  "explain_request",
+  "ask_request",
+  "schema_explain_request",
+  "health_issue_request",
+] as const
+
+export type UserMessageDisplayType = (typeof USER_MESSAGE_DISPLAY_TYPES)[number]
 
 export type ConversationMessage = Message & {
   id: string
   timestamp: number
   error?: string
+  // Console-authored terminal command shown alongside an error (never parsed from error text).
+  errorCommand?: string
+  interrupted?: "replaced" | "cancelled"
+  // An agent stopped before finishing; keep its text but never reuse it as a completed answer.
+  incomplete?: boolean
   sql?: string
   tokenUsage?: TokenUsage
+  // How full the model's context was after this answer.
+  contextUsage?: ContextUsage
+  // Images the user attached to this message, for an agent that reads them.
+  images?: AgentPromptImage[]
+  // The message is one of the agent's own commands, sent as typed.
+  agentCommand?: boolean
   previousSQL?: string // SQL before this change (for diff display)
   isRejected?: boolean
   contentTimestamp?: number // When text content started streaming
   isAccepted?: boolean
   hideFromUI?: boolean
   isCompacted?: boolean
-  // Legacy messages without this marker are unsafe to replay without Read.
+  // What this turn could have seen. Schema-only turns may contain DDL.
+  // Missing markers on legacy messages do not prove a restriction.
   readAccess?: "granted" | "restricted"
+  schemaAccess?: "granted" | "restricted"
   operationHistory?: OperationHistory
   model?: string
+  // Wall-clock time for the whole assistant turn, stored on its anchor.
+  turnDurationMs?: number
+  // Legacy agent type marker; it does not identify a session.
+  localAgentId?: string
+  // The agent session a turn was addressed to, set on its request and answer
+  // when the turn starts. The turn is never handed to that session as earlier
+  // history, whether or not the bridge accepted it.
+  addressedToLocalAgentSessionId?: string
+  // Set on a regular chat turn's answer once the bridge accepted the turn:
+  // the session has seen the history before it.
+  localAgentSessionId?: string
+  // Set on a quick action's answer once the bridge accepted it. A quick action
+  // carries no earlier history, so it does not mark that as seen.
+  localAgentDelivered?: boolean
   displayType?: UserMessageDisplayType
   displayUserMessage?: string
   displaySchemaData?: SchemaDisplayData
   displayHealthIssueData?: HealthIssueDisplayData
 }
 
+export type ConversationCompaction = {
+  sources: ConversationMessage[]
+  summary: ConversationMessage
+}
+
 export type AIConversation = {
   id: ConversationId
   conversationName: string
   messages: ConversationMessage[]
+  // Changes only when a transcript (including its payloads) is saved.
+  messagesRevision?: string
   updatedAt: number
   tableId?: number
   bufferId?: number
   queryKey?: QueryKey
   currentSQL?: string
+  // What the turn that last set currentSQL could have seen.
+  // Missing markers on legacy chats do not prove a restriction.
+  currentSQLReadAccess?: "granted" | "restricted"
+  currentSQLSchemaAccess?: "granted" | "restricted"
+  // What the turn that last set queryKey could have seen (used on Reject).
+  queryKeyReadAccess?: "granted" | "restricted"
+  queryKeySchemaAccess?: "granted" | "restricted"
   // 1:1 notebook binding — persists via Dexie, never auto-cleared.
   notebookBufferId?: number
 }

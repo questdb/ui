@@ -14,14 +14,23 @@ import React, {
 import { MCPBridgeClient } from "../../utils/mcp/MCPBridgeClient"
 import type { MCPBridgeClientStatus } from "../../utils/mcp/MCPBridgeClient"
 import { dispatchMCPTool } from "../../utils/mcp/dispatchMCPTool"
+import {
+  createPermissionsNoticeState,
+  deferUntilSent,
+} from "../../utils/mcp/deferUntilSent"
 import { createNotebookFreshness } from "../../utils/notebooks/notebookFreshness"
-import { mcpTools } from "../../utils/tools/tools"
+import { bridgeTools } from "../../utils/tools/tools"
 import {
   EXPECTED_MCP_VERSION,
   type BridgeVersionMismatch,
 } from "../../utils/mcp/protocolVersion"
 import type { ToolCallMessage } from "../../utils/mcp/types"
 import {
+  PERMISSIONS_REVOKED_REASON,
+  TOOL_DEADLINE_REASON,
+} from "../../utils/tools/toolStatus"
+import {
+  type PendingPairAgent,
   clearLegacyLocalStorage,
   clearPendingPair,
   markPendingPairConsented,
@@ -32,6 +41,7 @@ import {
 } from "../../utils/mcp/mcpBridgeStorage"
 import {
   DEFAULT_GRANTED,
+  DEFAULT_DENIED,
   normalizePermissions,
   type Permissions,
 } from "../../utils/tools/permissions"
@@ -49,13 +59,51 @@ import { QuestContext } from "../QuestProvider"
 import { useLocalStorage } from "../LocalStorageProvider"
 import { on as onUserAction } from "../../utils/notebooks/notebookAIBridge"
 import type { ToolDefinition } from "../../utils/ai/types"
+import { useAIConversationActions } from "../AIConversationProvider"
 import {
-  applyUserActionToDigest,
-  createEmptyDigest,
+  createUserActionDigestState,
+  peekUserActionDigest,
+  type UserActionDigestSource,
 } from "../AIConversationProvider/userActionDigest"
-import type { UserActionDigest } from "../AIConversationProvider/types"
 import { useBridgeToolRunner } from "./useBridgeToolRunner"
 import { PairingConsentModal } from "./PairingConsentModal"
+import { useLocalAgentConnection } from "./useLocalAgentConnection"
+import {
+  getLocalAgentChannel,
+  type HistoryPermission,
+} from "../../utils/localAgent/localAgentChannel"
+import {
+  useLocalAgentSnapshot,
+  LocalAgentContext,
+  LocalAgentSchemaAccessContext,
+} from "../../utils/localAgent/LocalAgentContext"
+import { emitLocalAgentPairedViaLink } from "../../utils/localAgent/localAgentPairing"
+import { mcpClientOf, type McpClient } from "../../utils/mcp/mcpClients"
+import {
+  agentLabelForDisplay,
+  DEFAULT_AGENT_LABEL,
+} from "../../utils/mcp/pairValidation"
+import { setAgentEditAuthor } from "../../utils/notebooks/agentActivity"
+
+// Glossary. Code names follow the protocols; the user only ever sees "your
+// coding agent" or the agent's name, never MCP, bridge, WebSocket or pairing.
+//
+// - bridge: the MCP server process on the user's computer. This provider
+//   keeps one WebSocket to it (MCPBridgeClient).
+// - pair / pairing: that WebSocket's handshake (link or address + key, then
+//   consent). The user sees it as "connect".
+// - MCP mode: the user talks to their coding agent in a terminal or IDE; the
+//   agent started the bridge and calls console tools. The agent's name comes
+//   as `mcpClient` (link `mcp-client`, hello_ack `mcpClient`). Footer UI:
+//   McpAgentPopover. Screens say "works from your terminal".
+// - Chat mode ("local agent"): `connect` runs the agent and the user chats
+//   with it in the AI Assistant. It comes as `agent` (link `mcp-agent`,
+//   hello_ack `agent`): pairedAgent, useLocalAgentConnection, localAgent*.
+//   Footer UI: ChatAgentPopover. "Local" names this mode only, though the MCP
+//   mode agent runs on the user's computer too.
+// - The bridge never sends `agent` and `mcpClient` together, so the field
+//   present tells the mode. Analytics events (mcp.*) and storage keys keep
+//   their old names.
 
 export type MCPBridgeContextValue = {
   status: MCPBridgeClientStatus
@@ -69,6 +117,11 @@ export type MCPBridgeContextValue = {
   disconnect: () => void
   permissions: Permissions
   setPermissions: (next: Permissions) => void
+  // Chat mode: keep the active pairing's identity even after retries run out.
+  pairedAgent: PendingPairAgent | null
+  // MCP mode: the coding agent that runs the bridge, when the console knows
+  // its name. Kept after the bridge goes away, for "{name} disconnected".
+  mcpClient: McpClient | null
 }
 
 const defaultContext: MCPBridgeContextValue = {
@@ -83,33 +136,47 @@ const defaultContext: MCPBridgeContextValue = {
   disconnect: () => undefined,
   permissions: DEFAULT_GRANTED,
   setPermissions: () => undefined,
+  pairedAgent: null,
+  mcpClient: null,
 }
 
 const MCPBridgeContext = createContext<MCPBridgeContextValue>(defaultContext)
 
 export const useMCPBridge = () => useContext(MCPBridgeContext)
 
-// Sent in `hello` so the bridge can detect drift against its bundled
-// tool list (Codex caches the initial tools/list and never refetches).
+// Sent in `hello`: chat agents list these tools, and the bridge checks every
+// call's arguments against them (Codex caches the initial tools/list and
+// never refetches).
 const toWireSchema = (t: ToolDefinition) => ({
   name: t.name,
   description: t.description ?? "",
   inputSchema: t.inputSchema as Record<string, unknown>,
 })
-const buildToolListForHello = () => mcpTools.map(toWireSchema)
+const buildToolListForHello = () => bridgeTools.map(toWireSchema)
 
 const consoleOrigin =
   typeof window !== "undefined" ? window.location.origin : "unknown"
 
 const CONSENT_SUCCESS_AUTOCLOSE_MS = 3_000
 
+// The answer to a tool call of an agent turn the user stopped.
+const STOPPED_TURN_CALL_RESULT =
+  "CANCELLED: the user stopped this turn, so the call did not run."
+
+// The answer to a chat-mode tool call with no active turn or conversation binding.
+const NO_ACTIVE_TURN_CALL_RESULT =
+  "NO_ACTIVE_TURN: tool calls in agent chat require an active turn; nothing ran."
+
 export const MCPBridgeProvider: React.FC<{ children: React.ReactNode }> = ({
   children,
 }) => {
   const { quest } = useContext(QuestContext)
-  const { notebookOnboarding, updateNotebookOnboarding } = useLocalStorage()
+  const { notebookOnboarding, updateNotebookOnboarding, aiAssistantSettings } =
+    useLocalStorage()
   const [url, setUrl] = useState<string | null>(null)
   const [token, setToken] = useState<string | null>(null)
+  const [pairedAgent, setPairedAgent] = useState<PendingPairAgent | null>(null)
+  const [mcpClientName, setMcpClientName] = useState<string | null>(null)
   const [status, setStatus] = useState<MCPBridgeClientStatus>("disconnected")
   const [latencyMs, setLatencyMs] = useState<number | null>(null)
   const [lastError, setLastError] = useState<string | null>(null)
@@ -119,12 +186,17 @@ export const MCPBridgeProvider: React.FC<{ children: React.ReactNode }> = ({
     readPermissions(),
   )
   const permissionsRef = useRef<Permissions>(permissions)
-  permissionsRef.current = permissions
-  const permissionsDirtyRef = useRef<boolean>(false)
+  const getPermissions = useCallback(() => permissionsRef.current, [])
+  // An agent learns of a permission change from the next tool result sent
+  // that sees it. Reset on disconnect and on every new bridge connection so a
+  // prior connection's baseline never suppresses notices on a fresh handshake.
+  const permissionsNoticeRef = useRef(createPermissionsNoticeState(permissions))
   const [retryAttempt, setRetryAttempt] = useState(0)
   const [pendingConsent, setPendingConsent] = useState<{
     url: string
     token: string
+    agent?: PendingPairAgent
+    mcpClient?: string
   } | null>(null)
   const [consentInFlight, setConsentInFlight] = useState(false)
   const [consentSucceeded, setConsentSucceeded] = useState(false)
@@ -134,21 +206,46 @@ export const MCPBridgeProvider: React.FC<{ children: React.ReactNode }> = ({
   const [connectAttempt, setConnectAttempt] = useState(0)
 
   const freshnessRef = useRef(createNotebookFreshness())
-
-  const digestRef = useRef<UserActionDigest>(createEmptyDigest())
-  const getDigest = useCallback(() => digestRef.current, [])
-  // Snapshot-and-reset so the same user actions aren't re-emitted across
-  // successive tool results.
-  const consumeDigest = useCallback(() => {
-    const snapshot = digestRef.current
-    digestRef.current = createEmptyDigest()
-    return snapshot
-  }, [])
-
-  const { modelToolsClient, metaToolContext } = useBridgeToolRunner(
-    getDigest,
-    consumeDigest,
+  const { getChatDispatchState, captureUserActionDigest } =
+    useAIConversationActions()
+  // A new bridge can resume the agent's saved session by conversation id.
+  // A fresh channel marker alone does not prove the agent forgot earlier results.
+  const hasSavedHistory = useCallback(
+    (id: string, permission: HistoryPermission) =>
+      getChatDispatchState(id)?.messages.some(
+        (message) =>
+          message.addressedToLocalAgentSessionId !== undefined &&
+          message[permission] !== "restricted",
+      ) ?? false,
+    [getChatDispatchState],
   )
+  const {
+    channel: localAgentChannel,
+    attachClient: attachLocalAgent,
+    freshnessFor: agentFreshnessFor,
+  } = useLocalAgentConnection({
+    aiAssistantSettings,
+    getPermissions,
+    hasSavedHistory,
+  })
+
+  const agentSnapshot = useLocalAgentSnapshot(localAgentChannel)
+  const pairingAgent =
+    consentSucceeded && pendingConsent?.agent ? agentSnapshot : null
+  const agentWarning =
+    pairingAgent?.state === "error"
+      ? (pairingAgent.error ?? "The agent is unavailable.")
+      : null
+  const waitingForAgent =
+    !!pendingConsent?.agent && pairingAgent?.state !== "ready"
+
+  // User actions reach an agent in MCP mode with its tool results (see
+  // deferUntilSent). A chat's agent hears only of its chat's actions.
+  const digestRef = useRef(createUserActionDigestState())
+  const getDigest = useCallback(() => digestRef.current.peek(), [])
+
+  const { modelToolsClientFor, metaToolContext } =
+    useBridgeToolRunner(getDigest)
 
   const validateSql = useCallback(
     (sql: string) => quest.validateQuery(sql),
@@ -156,45 +253,30 @@ export const MCPBridgeProvider: React.FC<{ children: React.ReactNode }> = ({
   )
 
   // Refs let the dispatcher read live values outside React's render flow.
-  const permissionsRefs = useMemo(
-    () => ({
-      get: () => permissionsRef.current,
-      consumeDirty: (): boolean => {
-        const wasDirty = permissionsDirtyRef.current
-        permissionsDirtyRef.current = false
-        return wasDirty
-      },
-    }),
-    [],
-  )
-
   const dispatchCtxRef = useRef({
-    modelToolsClient,
+    modelToolsClientFor,
     freshness: freshnessRef.current,
     metaToolContext,
-    permissions: permissionsRefs,
+    getPermissions,
     validateSql,
   })
   dispatchCtxRef.current = {
-    modelToolsClient,
+    modelToolsClientFor,
     freshness: freshnessRef.current,
     metaToolContext,
-    permissions: permissionsRefs,
+    getPermissions,
     validateSql,
   }
 
   const inflightAbortersRef = useRef(new Map<string, AbortController>())
 
-  // Distinguishes a revocation-driven abort from other reasons so the
-  // toolCall handler sends an explicit error back to the bridge instead
-  // of silently letting the agent time out.
-  const PERMISSIONS_REVOKED_REASON = "permissions_revoked"
-
   const clientRef = useRef<MCPBridgeClient | null>(null)
+  // Armed by accepting a pairing link; the first agent hello opens its chat.
+  const opensAgentChatOnPairRef = useRef(false)
 
   useEffect(() => {
     const cleanupUserActionListener = onUserAction("user-action", (evt) => {
-      digestRef.current = applyUserActionToDigest(digestRef.current, evt)
+      digestRef.current.apply(evt)
     })
     return () => {
       cleanupUserActionListener()
@@ -203,8 +285,11 @@ export const MCPBridgeProvider: React.FC<{ children: React.ReactNode }> = ({
 
   useEffect(() => {
     if (!url || !token) return
-    digestRef.current = createEmptyDigest()
+    digestRef.current = createUserActionDigestState()
     freshnessRef.current.reset()
+    permissionsNoticeRef.current = createPermissionsNoticeState(
+      permissionsRef.current,
+    )
     const client = new MCPBridgeClient({
       url,
       token,
@@ -221,10 +306,28 @@ export const MCPBridgeProvider: React.FC<{ children: React.ReactNode }> = ({
     const offVersionMismatch = client.on("versionMismatch", (m) =>
       setVersionMismatch(m),
     )
-    const offHelloAck = client.on("helloAck", () => {
-      // Promote pending → consented so a same-tab refresh silently restores.
-      markPendingPairConsented()
+    let editAuthor: string | undefined
+    let isChatMode = false
+    let connection = 0
+    const offHelloAck = client.on("helloAck", (ack) => {
+      connection += 1
+      isChatMode = Boolean(ack.agent)
       setLastError(null)
+      const name = ack.mcpClient?.name
+      const clientName =
+        !ack.agent && typeof name === "string" ? name : undefined
+      const agent = markPendingPairConsented({
+        url,
+        token,
+        agent: ack.agent,
+        mcpClient: clientName,
+      })
+      setMcpClientName(clientName ?? null)
+      setPairedAgent(agent ?? null)
+      editAuthor =
+        typeof ack.agent?.label === "string"
+          ? agentLabelForDisplay(ack.agent.label)
+          : mcpClientOf(clientName)?.label
     })
 
     const offToolCall = client.on("toolCall", (call: ToolCallMessage) => {
@@ -236,19 +339,70 @@ export const MCPBridgeProvider: React.FC<{ children: React.ReactNode }> = ({
         })
       }
       const startedAt = Date.now()
+      const requestConnection = connection
+      const { conversationId } = call
+      const channel = getLocalAgentChannel()
+      const inChatMode = isChatMode || Boolean(channel?.isAttachedTo(client))
+      const turn =
+        conversationId === undefined
+          ? undefined
+          : channel?.captureToolRequest(client, conversationId)
+      // A stopped turn's call never runs: a tool that ignores the aborted
+      // signal would still act, and what it reads would count as told.
+      if (turn?.stopped) {
+        void client.sendToolResult({
+          v: EXPECTED_MCP_VERSION,
+          type: "tool_result",
+          requestId: call.requestId,
+          content: [{ type: "text", text: STOPPED_TURN_CALL_RESULT }],
+          isError: true,
+        })
+        if (toolEvent) {
+          void trackEvent(toolEvent, {
+            ...notebookTelemetry,
+            outcome: "aborted",
+            durationMs: Date.now() - startedAt,
+          })
+        }
+        return
+      }
+      // In chat mode, fail closed on any tool call without a live turn or
+      // conversation binding so Stop and per-turn permission ceilings always hold.
+      if (inChatMode && !turn) {
+        void client.sendToolResult({
+          v: EXPECTED_MCP_VERSION,
+          type: "tool_result",
+          requestId: call.requestId,
+          content: [{ type: "text", text: NO_ACTIVE_TURN_CALL_RESULT }],
+          isError: true,
+        })
+        if (toolEvent) {
+          void trackEvent(toolEvent, {
+            ...notebookTelemetry,
+            outcome: "denied",
+            durationMs: Date.now() - startedAt,
+          })
+        }
+        return
+      }
       const aborter = new AbortController()
+      if (editAuthor && editAuthor !== DEFAULT_AGENT_LABEL) {
+        setAgentEditAuthor(aborter.signal, editAuthor)
+      }
       inflightAbortersRef.current.set(call.requestId, aborter)
       const deadlineTimer =
         typeof call.deadlineMs === "number" && call.deadlineMs > 0
           ? window.setTimeout(
-              () => aborter.abort("deadline_exceeded"),
+              () => aborter.abort(TOOL_DEADLINE_REASON),
               call.deadlineMs,
             )
           : null
       const sendRevokedErrorIfNeeded = (): boolean => {
         if (!aborter.signal.aborted) return false
+        // The bridge does not know of a revocation: answer the call, so that
+        // the agent does not wait until its deadline.
         if (aborter.signal.reason === PERMISSIONS_REVOKED_REASON) {
-          client.sendToolResult({
+          void client.sendToolResult({
             v: EXPECTED_MCP_VERSION,
             type: "tool_result",
             requestId: call.requestId,
@@ -263,16 +417,57 @@ export const MCPBridgeProvider: React.FC<{ children: React.ReactNode }> = ({
         }
         return true
       }
-      const readAtStart = dispatchCtxRef.current.permissions.get().read
+      const turnSignal = turn?.signal
+      const abortWithTurn = () => aborter.abort(turnSignal?.reason)
+      turnSignal?.addEventListener("abort", abortWithTurn, { once: true })
+      const { modelToolsClientFor, ...dispatchCtx } = dispatchCtxRef.current
+      // A grant applies to the next prompt. A revocation applies immediately.
+      // Write implies Read, so a restricted turn cannot acquire either.
+      const limitToTurn = (live: Permissions): Permissions => {
+        if (turn?.canAccessSchema === false) return DEFAULT_DENIED
+        return turn?.canRead === false
+          ? { ...live, read: false, write: false }
+          : live
+      }
+      const callPermissions = () => limitToTurn(dispatchCtx.getPermissions())
+      const readAtStart = callPermissions().read
+      // A chat's agent shares its chat's digest with the chat's prompts, so
+      // it hears of each of its chat's actions once.
+      const userActions: UserActionDigestSource =
+        conversationId === undefined
+          ? digestRef.current
+          : { capture: () => captureUserActionDigest(conversationId) }
+      const toldOnSend = deferUntilSent(
+        {
+          ...dispatchCtx,
+          getPermissions: callPermissions,
+          onNotebookTelemetry: (payload) => {
+            notebookTelemetry = payload
+          },
+          modelToolsClient: modelToolsClientFor(conversationId),
+          ...(conversationId !== undefined && {
+            freshness: agentFreshnessFor(conversationId),
+            metaToolContext: {
+              ...dispatchCtx.metaToolContext,
+              getDigest: () => peekUserActionDigest(userActions),
+            },
+            setStatus: turn?.setStatus,
+            onSuggestedQuery: turn?.onSuggestedQuery,
+          }),
+          signal: aborter.signal,
+        },
+        {
+          permissionsNotice: permissionsNoticeRef.current.of(
+            conversationId,
+            limitToTurn,
+          ),
+          userActions,
+          isOriginalConnection: () => connection === requestConnection,
+        },
+      )
       void (async () => {
         try {
-          const result = await dispatchMCPTool(call, {
-            ...dispatchCtxRef.current,
-            onNotebookTelemetry: (payload) => {
-              notebookTelemetry = payload
-            },
-            signal: aborter.signal,
-          })
+          const result = await dispatchMCPTool(call, toldOnSend.ctx)
           if (sendRevokedErrorIfNeeded()) {
             if (toolEvent) {
               void trackEvent(toolEvent, {
@@ -294,16 +489,24 @@ export const MCPBridgeProvider: React.FC<{ children: React.ReactNode }> = ({
             })
           }
           const readRevoked =
-            readAtStart && !dispatchCtxRef.current.permissions.get().read
-          client.sendToolResult({
-            v: EXPECTED_MCP_VERSION,
-            type: "tool_result",
-            requestId: call.requestId,
-            content: readRevoked
-              ? [{ type: "text", text: READ_DETAILS_WITHHELD }]
-              : result.content,
-            isError: readRevoked || (result.isError ?? false),
-          })
+            readAtStart && !dispatchCtxRef.current.getPermissions().read
+          const sent = await client.sendToolResult(
+            {
+              v: EXPECTED_MCP_VERSION,
+              type: "tool_result",
+              requestId: call.requestId,
+              content: readRevoked
+                ? [{ type: "text", text: READ_DETAILS_WITHHELD }]
+                : result.content,
+              isError: readRevoked || (result.isError ?? false),
+            },
+            aborter.signal,
+          )
+          if (!sent) {
+            sendRevokedErrorIfNeeded()
+            return
+          }
+          toldOnSend.settle(!readRevoked)
         } catch (err) {
           if (sendRevokedErrorIfNeeded()) {
             if (toolEvent) {
@@ -324,7 +527,7 @@ export const MCPBridgeProvider: React.FC<{ children: React.ReactNode }> = ({
           }
           const message =
             err instanceof Error ? err.message : "tool dispatch failed"
-          client.sendToolResult({
+          void client.sendToolResult({
             v: EXPECTED_MCP_VERSION,
             type: "tool_result",
             requestId: call.requestId,
@@ -332,7 +535,7 @@ export const MCPBridgeProvider: React.FC<{ children: React.ReactNode }> = ({
               {
                 type: "text",
                 text: diagnosticForAgent(
-                  readAtStart && dispatchCtxRef.current.permissions.get().read,
+                  readAtStart && dispatchCtxRef.current.getPermissions().read,
                   `dispatch_error: ${message}`,
                 ),
               },
@@ -340,6 +543,8 @@ export const MCPBridgeProvider: React.FC<{ children: React.ReactNode }> = ({
             isError: true,
           })
         } finally {
+          toldOnSend.settle(false)
+          turnSignal?.removeEventListener("abort", abortWithTurn)
           if (deadlineTimer !== null) window.clearTimeout(deadlineTimer)
           inflightAbortersRef.current.delete(call.requestId)
         }
@@ -351,9 +556,17 @@ export const MCPBridgeProvider: React.FC<{ children: React.ReactNode }> = ({
       if (aborter) aborter.abort()
     })
 
+    const detachLocalAgent = attachLocalAgent(client)
+    const offAgentPaired = client.on("helloAck", (ack) => {
+      if (!opensAgentChatOnPairRef.current) return
+      opensAgentChatOnPairRef.current = false
+      if (ack.agent) emitLocalAgentPairedViaLink()
+    })
     client.connect()
 
     return () => {
+      detachLocalAgent()
+      offAgentPaired()
       offStatus()
       offLatency()
       offError()
@@ -369,7 +582,14 @@ export const MCPBridgeProvider: React.FC<{ children: React.ReactNode }> = ({
       client.disconnect()
       if (clientRef.current === client) clientRef.current = null
     }
-  }, [url, token, connectAttempt])
+  }, [
+    url,
+    token,
+    connectAttempt,
+    attachLocalAgent,
+    agentFreshnessFor,
+    captureUserActionDigest,
+  ])
 
   const connect = useCallback((nextUrl: string, nextToken: string) => {
     setRetryAttempt(0)
@@ -378,6 +598,8 @@ export const MCPBridgeProvider: React.FC<{ children: React.ReactNode }> = ({
     setConnectAttempt((n) => n + 1)
     setUrl(nextUrl)
     setToken(nextToken)
+    setPairedAgent(null)
+    setMcpClientName(null)
     writePendingPair({
       url: nextUrl,
       token: nextToken,
@@ -393,7 +615,7 @@ export const MCPBridgeProvider: React.FC<{ children: React.ReactNode }> = ({
       (prev.read && !next.read) ||
       (prev.write && !next.write)
     writePermissions(next)
-    permissionsDirtyRef.current = true
+    permissionsRef.current = next
     setPermissionsState(next)
     clientRef.current?.setPermissions(next)
     // Calls already past the dispatcher gate keep running; abort them so a
@@ -412,13 +634,18 @@ export const MCPBridgeProvider: React.FC<{ children: React.ReactNode }> = ({
     clearPendingPair()
     setUrl(null)
     setToken(null)
+    setPairedAgent(null)
+    setMcpClientName(null)
     setStatus("disconnected")
     setLatencyMs(null)
     setLastError(null)
     setRetryAttempt(0)
     setVersionMismatch(null)
-    digestRef.current = createEmptyDigest()
+    digestRef.current = createUserActionDigestState()
     freshnessRef.current.reset()
+    permissionsNoticeRef.current = createPermissionsNoticeState(
+      permissionsRef.current,
+    )
   }, [])
 
   useEffect(() => {
@@ -433,9 +660,16 @@ export const MCPBridgeProvider: React.FC<{ children: React.ReactNode }> = ({
       setConnectAttempt((n) => n + 1)
       setUrl(pair.url)
       setToken(pair.token)
+      setPairedAgent(pair.agent ?? null)
+      setMcpClientName(pair.mcpClient ?? null)
     } else {
       void trackEvent(ConsoleEvent.MCP_PAIRING_PROMPTED)
-      setPendingConsent({ url: pair.url, token: pair.token })
+      setPendingConsent({
+        url: pair.url,
+        token: pair.token,
+        agent: pair.agent,
+        mcpClient: pair.mcpClient,
+      })
     }
   }, [])
 
@@ -449,7 +683,6 @@ export const MCPBridgeProvider: React.FC<{ children: React.ReactNode }> = ({
       attemptSawActiveRef.current = false
       setConsentInFlight(false)
       setConsentSucceeded(true)
-      markPendingPairConsented()
     } else if (status === "connecting" || status === "reconnecting") {
       attemptSawActiveRef.current = true
     } else if (status === "disconnected" && attemptSawActiveRef.current) {
@@ -483,16 +716,28 @@ export const MCPBridgeProvider: React.FC<{ children: React.ReactNode }> = ({
   // A minor mismatch connects fine but must keep the modal open so the user
   // actually reads the upgrade command — never auto-close past it.
   useEffect(() => {
-    if (!consentSucceeded || versionMismatch === "minor") return
+    if (
+      !consentSucceeded ||
+      versionMismatch ||
+      waitingForAgent ||
+      status !== "connected" ||
+      lastError
+    )
+      return
     const t = setTimeout(() => {
       setPendingConsent(null)
     }, CONSENT_SUCCESS_AUTOCLOSE_MS)
     return () => clearTimeout(t)
-  }, [consentSucceeded, versionMismatch])
+  }, [consentSucceeded, versionMismatch, waitingForAgent, status, lastError])
 
   const acceptPendingConsent = useCallback(
     (committedPermissions: Permissions) => {
-      if (!pendingConsent || consentInFlight) return
+      if (
+        !pendingConsent ||
+        consentInFlight ||
+        (consentSucceeded && status === "reconnecting")
+      )
+        return
       void trackEvent(ConsoleEvent.MCP_PAIRING_ACCEPTED, {
         permissionLevel: permissionLevelOf(
           normalizePermissions(committedPermissions),
@@ -501,6 +746,7 @@ export const MCPBridgeProvider: React.FC<{ children: React.ReactNode }> = ({
       // Order matters: the about-to-be-constructed client reads
       // permissionsRef.current in its initial hello.
       setPermissions(committedPermissions)
+      opensAgentChatOnPairRef.current = true
       attemptSawActiveRef.current = false
       setConsentInFlight(true)
       setConsentSucceeded(false)
@@ -510,19 +756,23 @@ export const MCPBridgeProvider: React.FC<{ children: React.ReactNode }> = ({
       setConnectAttempt((n) => n + 1)
       setUrl(pendingConsent.url)
       setToken(pendingConsent.token)
+      setPairedAgent(pendingConsent.agent ?? null)
+      setMcpClientName(pendingConsent.mcpClient ?? null)
     },
-    [pendingConsent, consentInFlight, setPermissions],
+    [pendingConsent, consentInFlight, consentSucceeded, status, setPermissions],
   )
 
   const declinePendingConsent = useCallback(() => {
     // In the success state, Dismiss should NOT disconnect — the user
     // just confirmed connection.
+    // consentSucceeded stays: the dialog keeps showing success while it
+    // closes, and the next accept resets it.
     if (consentSucceeded) {
       setPendingConsent(null)
-      setConsentSucceeded(false)
       return
     }
     void trackEvent(ConsoleEvent.MCP_PAIRING_DECLINED)
+    opensAgentChatOnPairRef.current = false
     setPendingConsent(null)
     setConsentInFlight(false)
     if (clientRef.current) {
@@ -531,11 +781,15 @@ export const MCPBridgeProvider: React.FC<{ children: React.ReactNode }> = ({
     }
     setUrl(null)
     setToken(null)
+    setPairedAgent(null)
+    setMcpClientName(null)
     setRetryAttempt(0)
     setLastError(null)
     setVersionMismatch(null)
     clearPendingPair()
   }, [consentSucceeded])
+
+  const mcpClient = useMemo(() => mcpClientOf(mcpClientName), [mcpClientName])
 
   const value = useMemo<MCPBridgeContextValue>(
     () => ({
@@ -550,6 +804,8 @@ export const MCPBridgeProvider: React.FC<{ children: React.ReactNode }> = ({
       disconnect,
       permissions,
       setPermissions,
+      pairedAgent,
+      mcpClient,
     }),
     [
       status,
@@ -563,16 +819,28 @@ export const MCPBridgeProvider: React.FC<{ children: React.ReactNode }> = ({
       disconnect,
       permissions,
       setPermissions,
+      pairedAgent,
+      mcpClient,
     ],
   )
 
   return (
     <MCPBridgeContext.Provider value={value}>
-      {children}
+      <LocalAgentContext.Provider value={localAgentChannel}>
+        <LocalAgentSchemaAccessContext.Provider
+          value={permissions.grantSchemaAccess}
+        >
+          {children}
+        </LocalAgentSchemaAccessContext.Provider>
+      </LocalAgentContext.Provider>
       <PairingConsentModal
         pending={pendingConsent}
         isConnecting={consentInFlight}
-        succeeded={consentSucceeded}
+        succeeded={consentSucceeded && status === "connected"}
+        reconnecting={consentSucceeded && status === "reconnecting"}
+        agentWarning={agentWarning}
+        agentStarting={waitingForAgent && !agentWarning}
+        onRestartAgent={() => localAgentChannel?.restart()}
         retryAttempt={retryAttempt}
         error={consentInFlight ? null : lastError}
         versionMismatch={versionMismatch}

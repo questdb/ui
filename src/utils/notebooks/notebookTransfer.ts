@@ -16,6 +16,7 @@ import {
   type NotebookViewState,
 } from "../../store/notebook"
 import type { QueryRawResult } from "../questdb"
+import { maxOf } from "../values"
 import { Type } from "../questdb"
 
 export type NotebookTransferSource =
@@ -141,11 +142,11 @@ export const createTransferView = (
     )
     return {
       ...cell,
-      topHeight: Math.max(...pair.map((c) => c.topHeight ?? 72)),
+      topHeight: maxOf(pair.map((c) => c.topHeight ?? 72)),
       // Seed both panes from the taller result, without marking this as a
       // manual resize. Subsequent runs retain normal automatic sizing.
       bottomHeight:
-        Math.max(...pair.map((c) => computeCellHeights(c).bottomHeight)) ||
+        maxOf(pair.map((c) => computeCellHeights(c).bottomHeight)) ||
         undefined,
     }
   })

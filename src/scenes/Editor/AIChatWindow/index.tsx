@@ -1,14 +1,31 @@
-import { hasLiveAiRead } from "../../../utils/ai/settings"
+import type { CommandNoteEntry } from "./CommandNote"
+import {
+  isCurrentLocalAgentChannel,
+  type LocalAgentSnapshot,
+} from "../../../utils/localAgent/localAgentChannel"
+import {
+  effectiveAgentModel,
+  LOCAL_AGENT_MODEL,
+} from "../../../utils/localAgent/localAgentModel"
+import { localAgentPreferencesOf } from "../../../utils/localAgent/localAgentSettings"
+import type { AiAssistantSettings } from "../../../providers/LocalStorageProvider/types"
+import {
+  useLocalAgent,
+  useLocalAgentChannel,
+  useLocalAgentTransportReady,
+} from "../../../utils/localAgent/LocalAgentContext"
+import { isAgentCommand } from "./slashCommands"
+import { canReplayMessage } from "../../../utils/ai/historyAccess"
 import { READ_CONTEXT_WITHHELD } from "../../../utils/tools/agentReadPolicy"
 import React, {
   useMemo,
+  useState,
   useRef,
   useContext,
   useCallback,
   useEffect,
-  useState,
+  useLayoutEffect,
 } from "react"
-import type { MutableRefObject } from "react"
 import styled from "styled-components"
 import { Button, Box, Drawer, Text } from "../../../components"
 import { AISparkle } from "../../../components/AISparkle"
@@ -24,14 +41,15 @@ import {
   useAIConversation,
   useActiveConversationMessages,
 } from "../../../providers/AIConversationProvider"
+import type { ConversationMessage } from "../../../providers/AIConversationProvider/types"
 import { extractErrorByQueryKey } from "../utils"
 import {
   createDetachedQueryKey,
   getQueryInfoFromKey,
   normalizeQueryText,
 } from "../Monaco/utils"
-import type { ExecutionRefs } from "../index"
 import { trimSemicolonForDisplay } from "../../../providers/AIConversationProvider/utils"
+import { captureChatDispatch } from "../../../providers/AIConversationProvider/chatDispatch"
 import {
   isBlockingAIStatus,
   useAIStatus,
@@ -40,18 +58,33 @@ import { toast } from "../../../components/Toast"
 import { color } from "../../../utils"
 import { LiteEditor } from "../../../components/LiteEditor"
 import { ChatMessages } from "./ChatMessages"
-import { ChatInput, type ChatInputHandle } from "./ChatInput"
+import type { QuestionDrafts } from "./QuestionCard"
+import {
+  ChatInput,
+  queueBlockedReason,
+  wasQueueCancelled,
+  type QueuedEntry,
+  type ChatInputHandle,
+  type ChatQueue,
+} from "./ChatInput"
+import {
+  latestContextUsage,
+  totalTokenUsage,
+} from "../../../utils/ai/tokenCount"
 import { ChatHistoryView } from "./ChatHistoryView"
 import {
-  executeAIFlow,
-  createChatFlowConfig,
+  useConversationTurn,
+  type TurnRequest,
+} from "../../../providers/AIConversationProvider/useConversationTurn"
+import {
   createExplainFlowConfig,
   createFixFlowConfig,
   createSchemaExplainFlowConfig,
+  hasLiveReadForModel,
 } from "../../../utils/ai/executeAIFlow"
 import { getTableKind, getTableKindLabel } from "../../../utils/questdb/types"
 import * as QuestDB from "../../../utils/questdb"
-import { QuestContext } from "../../../providers"
+import { QuestContext } from "../../../providers/QuestProvider"
 import { useDispatch, useSelector } from "react-redux"
 import { trackEvent } from "../../../modules/ConsoleEventTracker"
 import { ConsoleEvent } from "../../../modules/ConsoleEventTracker/events"
@@ -63,14 +96,42 @@ import { EventType } from "../../../modules/EventBus/types"
 import { Stop } from "../../../components/icons"
 import { CircleNotchSpinner } from "../Monaco/icons"
 import { getBufferActionSeq } from "../../../utils/notebooks/notebookAIBridge"
-import {} from "../../../utils/ai/settings"
+import { notebookGeneration } from "../../../utils/notebooks/notebookFreshness"
+import { getAllModelOptions } from "../../../utils/ai/settings"
 import { buildSnapshot } from "../../../utils/ai/notebookSnapshot"
 import type { NotebookFlowContext } from "../../../utils/ai/executeAIFlow"
 import { buildWorkspaceInfo } from "../../../utils/ai/workspaceInfo"
 import { QueryInNotification } from "../Monaco/query-in-notification"
 import { useQueryExecutionState } from "../../../hooks/useQueryExecutionState"
-import { getLastTurnWithUnactionedDiff } from "../../../utils/ai/turnView"
+import {
+  getLastTurnWithUnactionedDiff,
+  projectConversationTurns,
+} from "../../../utils/ai/turnView"
 import { runDetachedQuery } from "../../../utils/runDetachedQuery"
+
+const selectedAgentModel = (
+  agent: LocalAgentSnapshot | null,
+  settings: AiAssistantSettings,
+) =>
+  agent &&
+  effectiveAgentModel(
+    agent,
+    localAgentPreferencesOf(settings, agent.info.id).model,
+  )
+
+// The command of an agent-command turn that the agent does not list, like
+// "/compact", or null. As in the composer, only a listed command reaches an
+// agent as one; an API model takes none.
+const unlistedAgentCommand = (
+  request: ConversationMessage,
+  agent: LocalAgentSnapshot | null,
+): string | null => {
+  if (!request.agentCommand) return null
+  const typed =
+    request.displayUserMessage ??
+    (typeof request.content === "string" ? request.content : "")
+  return isAgentCommand(typed, agent) ? null : typed.trim().split(/\s/)[0]
+}
 
 const CancelButton = styled(Button)`
   padding: 1.2rem 0.6rem;
@@ -111,13 +172,14 @@ const ChatWindowContent = styled.div`
   background: ${({ theme }) => theme.color.surfaceRaised};
 `
 
-const InitialQueryContainer = styled.div`
+const InitialQueryContainer = styled.div<{ $withCommandNotes: boolean }>`
   display: flex;
   flex-direction: column;
   gap: 1rem;
   padding: 1.5rem;
   overflow-y: auto;
-  flex: 1 1 auto;
+  flex: ${({ $withCommandNotes }) =>
+    $withCommandNotes ? "0 1 auto" : "1 1 auto"};
   min-height: 0;
   width: 100%;
 `
@@ -186,6 +248,13 @@ const ChatPanel = styled(Box)`
   background: ${({ theme }) => theme.color.surfaceRaised};
 `
 
+const lastVisibleMessageId = (messages: ConversationMessage[]) => {
+  const entry = projectConversationTurns(messages).visibleEntries.at(-1)
+  return entry?.type === "user"
+    ? entry.message.id
+    : (entry?.anchorMessage.id ?? null)
+}
+
 const AIChatWindow: React.FC = () => {
   const dispatch = useDispatch()
   const activeSidebar = useSelector(selectors.console.getActiveSidebar)
@@ -206,38 +275,36 @@ const AIChatWindow: React.FC = () => {
     conversationMetas,
     chatWindowState,
     isLoadingMessages,
+    getChatDispatchState,
+    setHasPendingSubmission,
     isStreaming,
-    setIsStreaming,
     scrollToMessageId,
     setScrollToMessageId,
     closeChatWindow,
     openBlankChatWindow,
     openHistoryView,
     closeHistoryView,
+    deleteConversation,
     getConversationMeta,
-    addMessage,
-    removeMessages,
-    updateMessage,
-    updateMessagesWithCompaction,
-    updateConversationName,
     acceptSuggestion,
     rejectSuggestion,
-    persistMessages,
-    persistFirstNotebookMessage,
-    bindConversationToNotebook,
-    readUserActionDigest,
-    rotateUserActionDigest,
   } = useAIConversation()
   const {
     status: aiStatus,
-    setStatus,
-    abortController,
+    isOperationBlocking,
+    getOperationSignal,
     canUse,
+    unavailableReason,
     hasSchemaAccess,
     currentModel,
     apiKey,
     aiAssistantSettings,
   } = useAIStatus()
+  const localAgentChannel = useLocalAgentChannel()
+  const localAgent = useLocalAgent()
+  const runTurn = useConversationTurn()
+  const questionDrafts = useRef<QuestionDrafts>(new WeakMap())
+  const localAgentTransportReady = useLocalAgentTransportReady()
   const tables = useSelector(selectors.query.getTables)
   const { active: activeExecution } = useQueryExecutionState()
   const runningQueryKey = activeExecution?.queryKey ?? null
@@ -265,8 +332,27 @@ const AIChatWindow: React.FC = () => {
 
   // Ref for ChatInput to programmatically focus
   const chatInputRef = useRef<ChatInputHandle>(null)
-  const sendInFlight = useRef(false)
-  const [isSubmitting, setIsSubmitting] = useState(false)
+  // Keep submitted follow-ups when closing the drawer unmounts the composer.
+  const [chatQueue, setChatQueueState] = useState<ChatQueue>({})
+  const chatQueueRef = useRef(chatQueue)
+  const setChatQueue = useCallback(
+    (update: (current: ChatQueue) => ChatQueue) => {
+      const previous = chatQueueRef.current
+      const next = update(previous)
+      if (next === previous) return false
+      chatQueueRef.current = next
+      // Publish synchronously; close/switch can run before the queue renders.
+      for (const id of Object.keys(previous)) {
+        if (!next[id]) setHasPendingSubmission(id, false)
+      }
+      for (const id of Object.keys(next)) {
+        if (!previous[id]) setHasPendingSubmission(id, true)
+      }
+      setChatQueueState(next)
+      return true
+    },
+    [setHasPendingSubmission],
+  )
   const hasAutoFocusedRef = useRef(false)
   const notificationTimeoutRef = useRef<number | null>(null)
 
@@ -279,63 +365,93 @@ const AIChatWindow: React.FC = () => {
   }, [conversation?.queryKey])
 
   const messages = activeConversationMessages
+  const contextUsage = useMemo(
+    () => latestContextUsage(messages, localAgentChannel?.sessionId),
+    [messages, localAgentChannel],
+  )
+  const chatTokens = useMemo(() => totalTokenUsage(messages), [messages])
 
   const hasUnactionedDiff = useMemo(() => {
     return getLastTurnWithUnactionedDiff(messages) !== null
   }, [messages])
 
+  // What the console commands the user ran did, per chat. They are for the
+  // user only, kept for the session, and never sent to a model.
+  const [commandNotes, setCommandNotes] = useState<
+    Record<string, CommandNoteEntry[]>
+  >({})
+  const activeCommandNotes = chatWindowState.activeConversationId
+    ? (commandNotes[chatWindowState.activeConversationId] ?? [])
+    : []
+  const addCommandNote = (note: {
+    command: string
+    text: string
+    error: boolean
+  }) => {
+    const conversationId = chatWindowState.activeConversationId
+    if (!conversationId) return
+    const afterMessageId = lastVisibleMessageId(messages)
+    setCommandNotes((current) => ({
+      ...current,
+      [conversationId]: [
+        ...(current[conversationId] ?? []),
+        {
+          ...note,
+          id: crypto.randomUUID(),
+          afterMessageId,
+        },
+      ],
+    }))
+  }
+
   const shouldShowMessages = useMemo(() => {
-    return messages.length > 0 && !isLoadingMessages
-  }, [messages, isLoadingMessages])
-
-  const shouldShowExplainButton = useMemo(() => {
     return (
-      messages.length === 0 &&
-      currentSQL &&
-      currentSQL.trim() !== "\n" &&
-      canUse &&
-      !isBlockingAIStatus(aiStatus)
+      (messages.length > 0 || activeCommandNotes.length > 0) &&
+      !isLoadingMessages
     )
-  }, [messages.length, currentSQL, canUse, aiStatus])
+  }, [messages, activeCommandNotes.length, isLoadingMessages])
 
-  const hasErrorForCurrentQuery = useMemo(() => {
-    if (
-      !shouldShowExplainButton ||
-      !conversation ||
-      !conversation.queryKey ||
-      !conversation.bufferId ||
-      !editorRef.current
-    ) {
-      return false
-    }
-
-    const errorInfo = extractErrorByQueryKey(
-      conversation.queryKey,
-      conversation.bufferId,
-      executionRefs as MutableRefObject<ExecutionRefs> | undefined,
-      editorRef,
-    )
-    return errorInfo !== null
-  }, [shouldShowExplainButton, conversation, editorRef, executionRefs])
-
-  const shouldShowFixButton =
+  const initialQuery =
+    conversation?.queryKey && messages.length === 0 ? currentSQL.trim() : ""
+  const shouldShowExplainButton =
+    Boolean(initialQuery) && canUse && !isBlockingAIStatus(aiStatus)
+  const queryError =
     shouldShowExplainButton &&
-    hasErrorForCurrentQuery &&
-    canUse &&
-    !isBlockingAIStatus(aiStatus)
+    conversation?.queryKey &&
+    conversation.bufferId != null &&
+    conversation.bufferId === activeBuffer.id
+      ? extractErrorByQueryKey(
+          conversation.queryKey,
+          conversation.bufferId,
+          executionRefs,
+          editorRef,
+        )
+      : null
+  const shouldShowFixButton = Boolean(queryError?.queryText.trim())
 
   const isHistoryOpen = chatWindowState.isHistoryOpen ?? false
   const hasConversations = conversationMetas.size > 0
+  const conversationId = chatWindowState.activeConversationId
+  const queued = conversationId ? chatQueue[conversationId] : undefined
+  const conversationLocked =
+    queued?.saving === true || isBlockingAIStatus(aiStatus)
+  // A queued turn can start behind History. Returning to its composer does
+  // not switch the conversation that owns the turn.
+  const returningToActiveChat =
+    isHistoryOpen &&
+    conversationId !== null &&
+    (chatWindowState.previousConversationId ?? conversationId) ===
+      conversationId
 
   const addButtonDisabled = useMemo(() => {
-    if (isBlockingAIStatus(aiStatus)) return true
+    if (conversationLocked) return true
     if (!conversation) return false
     return (
       conversation.messages.length === 0 &&
       !conversation.queryKey &&
       !conversation.tableId
     )
-  }, [conversation, aiStatus])
+  }, [conversation, conversationLocked])
 
   const headerTitle = useMemo(() => {
     if (isHistoryOpen) {
@@ -394,12 +510,15 @@ const AIChatWindow: React.FC = () => {
     ): Promise<NotebookFlowContext | undefined> => {
       const meta = getConversationMeta(conversationId)
       const bufferId = meta?.notebookBufferId
+      // Taken first, so an agent edit committed while the snapshot is read
+      // or the prompt waits keeps the snapshot from counting as a read.
+      const generation = notebookGeneration()
       const readSeq =
         typeof bufferId === "number" ? getBufferActionSeq(bufferId) : undefined
       const snapshot = bufferId
         ? await buildSnapshot(
             bufferId,
-            hasLiveAiRead(aiAssistantSettings, currentModel),
+            hasLiveReadForModel(aiAssistantSettings, currentModel),
           ).catch((err) => {
             console.warn(
               "Notebook snapshot unavailable, sending without it",
@@ -408,14 +527,12 @@ const AIChatWindow: React.FC = () => {
             return null
           })
         : null
-      const digest = readUserActionDigest(conversationId)
       const workspace = buildWorkspaceInfo(buffers, activeBuffer, bufferId)
-      if (!snapshot && !digest && !workspace) return undefined
-      return { snapshot, digest, workspace, readSeq }
+      if (!snapshot && !workspace) return undefined
+      return { snapshot, workspace, readSeq, generation }
     },
     [
       getConversationMeta,
-      readUserActionDigest,
       buffers,
       activeBuffer,
       aiAssistantSettings,
@@ -423,72 +540,196 @@ const AIChatWindow: React.FC = () => {
     ],
   )
 
-  const handleSendMessage = async (
-    userMessage: string,
-    onUserMessageAccepted: () => void,
-  ) => {
-    const conversationId = chatWindowState.activeConversationId
-    if (
-      !canUse ||
-      !conversationId ||
-      !conversation ||
-      sendInFlight.current ||
-      isBlockingAIStatus(aiStatus)
-    )
-      return
+  const hasReadyLocalAgent = (channel: typeof localAgentChannel) =>
+    isCurrentLocalAgentChannel(channel) && channel.isTransportReady()
+  const deleteTargetRef = useRef<string | null>(null)
+  const deletingConversationRef = useRef<string | null>(null)
+  const preparingQueued = useRef(new Set<string>())
+  const [, setQueuePreparation] = useState(0)
+  const setDeleteTarget = useCallback((id: string | null) => {
+    deleteTargetRef.current = id
+    setQueuePreparation((count) => count + 1)
+  }, [])
 
-    // Claim Send before loading notebook context or saving the first prompt.
-    // This preparation is not an active AI operation and does not show Stop.
-    sendInFlight.current = true
-    setIsSubmitting(true)
+  const confirmDeleteConversation = async (id: string) => {
+    if (
+      deleteTargetRef.current !== id ||
+      chatQueueRef.current[id]?.saving ||
+      deletingConversationRef.current !== null ||
+      (isOperationBlocking() &&
+        (conversationId === id || getChatDispatchState(id) !== null))
+    ) {
+      return false
+    }
+
+    // Keep the target paused even if history closes during the store write.
+    deletingConversationRef.current = id
     try {
+      await deleteConversation(id)
+      setChatQueue((current) => {
+        if (!current[id]) return current
+        const { [id]: _deleted, ...rest } = current
+        return rest
+      })
+      return true
+    } catch (error) {
+      console.error("Could not delete conversation", error)
+      toast.error("Could not delete the conversation.")
+      return false
+    } finally {
+      deletingConversationRef.current = null
+      setQueuePreparation((count) => count + 1)
+    }
+  }
+
+  const canDispatchQueued = (id: string, entry: QueuedEntry) =>
+    canUse &&
+    !isLoadingMessages &&
+    deleteTargetRef.current !== id &&
+    deletingConversationRef.current !== id &&
+    !isOperationBlocking() &&
+    !getOperationSignal().aborted &&
+    !entry.saving &&
+    !entry.heldByStop &&
+    !wasQueueCancelled(entry) &&
+    (currentModel !== LOCAL_AGENT_MODEL ||
+      hasReadyLocalAgent(localAgentChannel)) &&
+    queueBlockedReason(
+      entry,
+      currentModel === LOCAL_AGENT_MODEL
+        ? (localAgentChannel?.getSnapshot() ?? null)
+        : null,
+    ) === null
+
+  const dispatchQueuedRef = useRef<
+    | ((
+        id: string,
+        owner: symbol,
+        entry: QueuedEntry,
+        notebookContext: NotebookFlowContext | undefined,
+      ) => void)
+    | null
+  >(null)
+
+  // Only the committed conversation and target may use the active transcript.
+  useLayoutEffect(() => {
+    dispatchQueuedRef.current = (id, owner, entry, notebookContext) => {
+      const active = getChatDispatchState(id)
+      if (
+        conversationId !== id ||
+        !conversation ||
+        !canUse ||
+        active?.owner !== owner ||
+        active.messages !== conversation.messages ||
+        chatQueueRef.current[id] !== entry ||
+        !canDispatchQueued(id, entry)
+      )
+        return
+
+      // The snapshot is revocable. Once storage starts, claim the exact entry
+      // so stale composer actions cannot withdraw or replace it during the write.
+      const channel =
+        currentModel === LOCAL_AGENT_MODEL ? localAgentChannel : null
+      const submission = { ...entry, saving: true, channel }
+      setChatQueue((current) => ({ ...current, [id]: submission }))
+
       void trackEvent(ConsoleEvent.AI_CHAT_SEND)
       if (hasUnactionedDiff) void closePreviewBuffer()
 
-      await executeAIFlow(
-        createChatFlowConfig({
-          conversationId,
-          userMessage,
-          currentSQL,
-          conversationHistory: conversation.messages,
-          isFirstMessage: !conversation.messages.some(
-            (msg) => msg.role === "assistant",
-          ),
+      let accepted = false
+      preparingQueued.current.add(id)
+      void runTurn(
+        {
+          type: "chat",
+          conversationId: id,
+          userMessage: entry.text,
+          ...(entry.images.length > 0 && { images: entry.images }),
+          ...(entry.agentCommand && { agentCommand: true }),
           settings: { model: currentModel, apiKey },
+          localAgentChannel: channel,
           aiAssistantSettings,
           questClient: quest,
           tables,
           hasSchemaAccess,
-          abortSignal: abortController?.signal,
-          notebookContext: await buildNotebookFlowContext(conversationId),
-        }),
+          abortSignal: getOperationSignal(),
+          notebookContext,
+        },
         {
-          addMessage,
-          onUserMessageAccepted,
-          removeMessages,
-          updateMessage,
-          setStatus,
-          setIsStreaming,
-          persistMessages,
-          persistFirstNotebookMessage:
-            conversation.notebookBufferId !== undefined &&
-            conversation.messages.length === 0
-              ? persistFirstNotebookMessage
-              : undefined,
-          updateConversationName,
-          bindConversationToNotebook,
-          rotateUserActionDigest,
-          updateMessagesWithCompaction,
+          onUserMessageAccepted: () => {
+            accepted = true
+            preparingQueued.current.delete(id)
+            // The flow has added the first message before releasing
+            // protection from empty-chat cleanup.
+            setChatQueue((current) => {
+              if (current[id] !== submission) return current
+              const { [id]: _sent, ...rest } = current
+              return rest
+            })
+          },
         },
       )
-    } catch (error) {
-      console.error("Failed to complete chat request", error)
-      toast.error("Could not complete the AI request.")
-    } finally {
-      sendInFlight.current = false
-      setIsSubmitting(false)
+        .catch((error) => {
+          console.error("Failed to complete chat request", error)
+          toast.error("Could not complete the AI request.")
+        })
+        .finally(() => {
+          if (accepted) return
+          preparingQueued.current.delete(id)
+          // A refused message keeps Edit and Remove, and is not sent again.
+          setChatQueue((current) =>
+            current[id] === submission
+              ? { ...current, [id]: { ...entry, heldByStop: true } }
+              : current,
+          )
+          // If the entry changed while waiting, reconsider the queue.
+          setQueuePreparation((count) => count + 1)
+        })
     }
-  }
+    return () => {
+      dispatchQueuedRef.current = null
+    }
+  })
+
+  useEffect(() => {
+    if (
+      !conversationId ||
+      preparingQueued.current.has(conversationId) ||
+      !conversation ||
+      !queued ||
+      !canDispatchQueued(conversationId, queued)
+    )
+      return
+    const active = getChatDispatchState(conversationId)
+    if (!active || active.messages !== conversation.messages) return
+    preparingQueued.current.add(conversationId)
+    void buildNotebookFlowContext(conversationId)
+      .then((context) => {
+        preparingQueued.current.delete(conversationId)
+        dispatchQueuedRef.current?.(
+          conversationId,
+          active.owner,
+          queued,
+          context,
+        )
+        // If the entry or owner changed while waiting, reconsider the queue.
+        if (dispatchQueuedRef.current) setQueuePreparation((count) => count + 1)
+      })
+      .catch((error) => {
+        preparingQueued.current.delete(conversationId)
+        if (
+          chatQueueRef.current[conversationId] !== queued ||
+          queued.preparationFailed
+        )
+          return
+        console.error("Could not prepare chat context", error)
+        // Keep Edit and Remove available if preparing an idle send failed.
+        setChatQueue((current) => ({
+          ...current,
+          [conversationId]: { ...queued, preparationFailed: true },
+        }))
+        toast.error("Could not prepare the message. It is still queued.")
+      })
+  })
 
   const handleAcceptChange = useCallback(
     async (messageId: string) => {
@@ -694,191 +935,243 @@ const AIChatWindow: React.FC = () => {
     [chatWindowState.activeConversationId, acceptSuggestion],
   )
 
-  const handleRetry = useCallback(
-    async (userMessageId: string) => {
-      if (
-        !chatWindowState.activeConversationId ||
-        !canUse ||
-        isBlockingAIStatus(aiStatus)
+  const latestRetry = useRef<symbol | null>(null)
+  const retrySelection = useRef<{
+    model: string
+    apiKey: string
+    hasSchemaAccess: boolean
+    channel: typeof localAgentChannel
+    settings: typeof aiAssistantSettings
+  } | null>(null)
+  useLayoutEffect(() => {
+    retrySelection.current = canUse
+      ? {
+          model: currentModel,
+          apiKey,
+          hasSchemaAccess,
+          channel: localAgentChannel,
+          settings: aiAssistantSettings,
+        }
+      : null
+    return () => {
+      retrySelection.current = null
+    }
+  })
+
+  const getRetryDisabledReason = (request: ConversationMessage) => {
+    if (unavailableReason) return unavailableReason
+    const usesLocalAgent = currentModel === LOCAL_AGENT_MODEL
+    if (usesLocalAgent && !localAgentTransportReady)
+      return "Waiting for your agent"
+    const command = unlistedAgentCommand(
+      request,
+      usesLocalAgent ? localAgent : null,
+    )
+    if (!command) return
+    return usesLocalAgent
+      ? `${localAgent?.info.label ?? "Your agent"} has no ${command} command.`
+      : "Select your agent before retrying this command."
+  }
+
+  // An offline agent can leave an API model selected. Name a different
+  // destination on the button before the user sends the request there.
+  const retryLabel = (request: ConversationMessage) => {
+    if (!request.addressedToLocalAgentSessionId || !canUse) return "Retry"
+    if (currentModel === LOCAL_AGENT_MODEL) {
+      return localAgentChannel &&
+        localAgentChannel.sessionId !== request.addressedToLocalAgentSessionId
+        ? `Retry with ${localAgentChannel.info.label}`
+        : "Retry"
+    }
+    if (request.agentCommand || request.images?.length) return "Retry"
+    const model = getAllModelOptions(aiAssistantSettings).find(
+      (option) => option.value === currentModel,
+    )
+    return `Retry with ${model?.label ?? currentModel} via API`
+  }
+
+  const handleRetry = async (userMessageId: string) => {
+    if (!conversationId || isOperationBlocking()) return
+    const active = getChatDispatchState(conversationId)
+    if (!active || active.messages !== messages) return
+    const userMessageIndex = messages.findIndex((m) => m.id === userMessageId)
+    if (userMessageIndex < 0) return
+    const userMessage = messages[userMessageIndex]
+    if (!canUse) return
+    const disabledReason = getRetryDisabledReason(userMessage)
+    if (disabledReason) {
+      toast.error(disabledReason)
+      return
+    }
+    const usesLocalAgent = currentModel === LOCAL_AGENT_MODEL
+    const channel = usesLocalAgent ? localAgentChannel : null
+    if (usesLocalAgent && !hasReadyLocalAgent(channel)) return
+    const agent = channel?.getSnapshot() ?? null
+    const agentModel = selectedAgentModel(agent, aiAssistantSettings)
+    if (userMessage.images?.length && !agent?.acceptsImages) {
+      toast.error("Select an agent that reads images before retrying.")
+      return
+    }
+    if (
+      (userMessage.displayType === "schema_explain_request" ||
+        userMessage.displayType === "health_issue_request") &&
+      !hasSchemaAccess
+    ) {
+      toast.error("Enable schema access before retrying.")
+      return
+    }
+
+    const attempt = Symbol()
+    latestRetry.current = attempt
+    const abortSignal = getOperationSignal()
+    const ownsChat = captureChatDispatch(getChatDispatchState, conversationId)
+    const stillOwnsRetry = () => {
+      const selection = retrySelection.current
+      const currentAgent = channel?.getSnapshot() ?? null
+      return (
+        latestRetry.current === attempt &&
+        ownsChat() &&
+        !isOperationBlocking() &&
+        !abortSignal.aborted &&
+        abortSignal === getOperationSignal() &&
+        selection?.model === currentModel &&
+        selection.apiKey === apiKey &&
+        selection.hasSchemaAccess === hasSchemaAccess &&
+        (!usesLocalAgent ||
+          (selection.channel === channel &&
+            hasReadyLocalAgent(channel) &&
+            selectedAgentModel(currentAgent, selection.settings) ===
+              agentModel &&
+            (!userMessage.images?.length || currentAgent?.acceptsImages) &&
+            !unlistedAgentCommand(userMessage, currentAgent)))
       )
-        return
+    }
 
-      const conversationId = chatWindowState.activeConversationId
-      const userMessage = messages.find((m) => m.id === userMessageId)
-      if (!userMessage) return
-      const userMessageIndex = messages.findIndex((m) => m.id === userMessageId)
-      if (userMessageIndex < 0) return
-
-      const failedRoundMessageIds = messages
-        .slice(userMessageIndex)
-        .map((message) => message.id)
-      const failedRoundMessageIdSet = new Set(failedRoundMessageIds)
-
-      removeMessages(failedRoundMessageIds)
-
-      const settings = { model: currentModel, apiKey }
+    try {
+      const notebookContext = await buildNotebookFlowContext(conversationId)
+      if (!stillOwnsRetry()) return
       const commonConfig = {
-        settings,
+        conversationId,
+        settings: { model: currentModel, apiKey },
+        localAgentChannel: channel,
         aiAssistantSettings,
         questClient: quest,
         tables,
         hasSchemaAccess,
-        abortSignal: abortController?.signal,
-        notebookContext: await buildNotebookFlowContext(conversationId),
+        abortSignal,
+        notebookContext,
       }
-
-      const callbacks = {
-        addMessage,
-        updateMessage,
-        removeMessages,
-        setStatus,
-        setIsStreaming,
-        persistMessages,
-        updateConversationName,
-        updateMessagesWithCompaction,
-        bindConversationToNotebook,
-        rotateUserActionDigest,
-      }
-
+      const historyUpToFailed = messages.slice(0, userMessageIndex)
+      let config: TurnRequest
       switch (userMessage.displayType) {
-        case "explain_request": {
+        case "explain_request":
           if (!userMessage.sql) return
-          void executeAIFlow(
-            createExplainFlowConfig({
-              conversationId,
-              queryText: userMessage.sql,
-              ...commonConfig,
-            }),
-            callbacks,
-          )
+          config = createExplainFlowConfig({
+            ...commonConfig,
+            queryText: userMessage.sql,
+          })
           break
-        }
-
-        case "fix_request": {
+        case "fix_request":
           if (!userMessage.sql) return
-
-          void executeAIFlow(
-            createFixFlowConfig({
-              conversationId,
-              queryText: userMessage.sql,
-              ...commonConfig,
-            }),
-            callbacks,
-          )
+          config = createFixFlowConfig({
+            ...commonConfig,
+            queryText: userMessage.sql,
+          })
           break
-        }
-
         case "schema_explain_request": {
-          if (!userMessage.displaySchemaData) return
           const schemaData = userMessage.displaySchemaData
-
-          try {
-            const ddlResult = await quest.showDDL(
-              schemaData.tableName,
-              schemaData.kind,
-            )
-
-            if (
-              ddlResult?.type !== QuestDB.Type.DQL ||
-              !ddlResult.data ||
-              ddlResult.data.length === 0
-            ) {
-              toast.error("Failed to fetch table schema for retry")
-              return
-            }
-
-            const ddlRow = ddlResult.data[0] as { ddl?: string }
-            if (!ddlRow.ddl) {
-              toast.error("Failed to fetch table schema for retry")
-              return
-            }
-
-            void executeAIFlow(
-              createSchemaExplainFlowConfig({
-                conversationId,
-                tableName: schemaData.tableName,
-                schema: ddlRow.ddl,
-                kindLabel: getTableKindLabel(schemaData.kind),
-                schemaDisplayData: schemaData,
-                ...commonConfig,
-              }),
-              callbacks,
-            )
-          } catch (error) {
-            console.error("Error fetching DDL for retry:", error)
+          if (!schemaData) return
+          const ddlResult = await quest.showDDL(
+            schemaData.tableName,
+            schemaData.kind,
+          )
+          if (!stillOwnsRetry()) return
+          const ddl =
+            ddlResult?.type === QuestDB.Type.DQL
+              ? (ddlResult.data?.[0] as { ddl?: string } | undefined)?.ddl
+              : undefined
+          if (!ddl) {
             toast.error("Failed to fetch table schema for retry")
+            return
           }
+          config = createSchemaExplainFlowConfig({
+            ...commonConfig,
+            tableName: schemaData.tableName,
+            schema: ddl,
+            kindLabel: getTableKindLabel(schemaData.kind),
+            schemaDisplayData: schemaData,
+          })
           break
         }
-
-        case "ask_request":
         default: {
-          const canReplay =
-            userMessage.readAccess === "restricted" ||
-            hasLiveAiRead(aiAssistantSettings, currentModel)
-          const userText =
-            userMessage.displayUserMessage ??
-            (canReplay && typeof userMessage.content === "string"
-              ? userMessage.content
-              : READ_CONTEXT_WITHHELD)
-
-          const historyUpToFailed = messages.filter(
-            (message) => !failedRoundMessageIdSet.has(message.id),
-          )
-
-          const hasAssistantMessages = historyUpToFailed.some(
-            (msg) => msg.role === "assistant",
-          )
-
-          void executeAIFlow(
-            createChatFlowConfig({
-              conversationId,
-              userMessage: userText,
-              currentSQL: userMessage.sql || currentSQL,
-              conversationHistory: historyUpToFailed,
-              isFirstMessage: !hasAssistantMessages,
-              ...commonConfig,
-            }),
-            callbacks,
-          )
-          break
+          const canReplay = canReplayMessage(userMessage, {
+            canRead: hasLiveReadForModel(aiAssistantSettings, currentModel),
+            canAccessSchema: channel?.canAccessSchema ?? hasSchemaAccess,
+          })
+          config = {
+            type: "chat",
+            ...commonConfig,
+            userMessage:
+              userMessage.displayUserMessage ??
+              (canReplay && typeof userMessage.content === "string"
+                ? userMessage.content
+                : READ_CONTEXT_WITHHELD),
+            ...(userMessage.images?.length && { images: userMessage.images }),
+            ...(userMessage.agentCommand && { agentCommand: true }),
+            currentSQL: userMessage.sql,
+          }
         }
       }
-    },
-    [
-      chatWindowState.activeConversationId,
-      canUse,
-      aiStatus,
-      messages,
-      removeMessages,
-      currentModel,
-      apiKey,
-      aiAssistantSettings,
-      quest,
-      tables,
-      hasSchemaAccess,
-      abortController,
-      addMessage,
-      updateMessage,
-      setStatus,
-      setIsStreaming,
-      persistMessages,
-      updateConversationName,
-      updateMessagesWithCompaction,
-      bindConversationToNotebook,
-      buildNotebookFlowContext,
-      currentSQL,
-    ],
-  )
+      if (!stillOwnsRetry()) return
+      // Replace the failed turn only when its replacement is added. Until
+      // then it may be the only record that a restored agent had Read.
+      // Hidden user notes can record decisions on earlier suggestions made
+      // after the failure. Only replace the question and its response records.
+      const replacedIds = new Set([userMessage.id])
+      for (const message of messages.slice(userMessageIndex + 1)) {
+        if (message.role !== "user") replacedIds.add(message.id)
+      }
+      void runTurn(
+        { ...config, canDispatch: () => !!stillOwnsRetry() },
+        {
+          replaceOnRetry: replacedIds,
+          onUserMessageAccepted: () => {
+            // Commands after the failure now precede the replacement request.
+            setCommandNotes((current) => {
+              const notes = current[conversationId]
+              if (!notes) return current
+              const afterMessageId = lastVisibleMessageId(historyUpToFailed)
+              return {
+                ...current,
+                [conversationId]: notes.map((note) =>
+                  note.afterMessageId !== null &&
+                  replacedIds.has(note.afterMessageId)
+                    ? { ...note, afterMessageId }
+                    : note,
+                ),
+              }
+            })
+          },
+        },
+      )
+    } catch (error) {
+      if (!stillOwnsRetry()) return
+      console.error("Could not prepare retry:", error)
+      toast.error("Could not prepare the retry. The failed message was kept.")
+    }
+  }
 
   const explainButtonRef = useRef<HTMLDivElement | null>(null)
 
   const handleExplainQuery = useCallback(() => {
-    const button = explainButtonRef.current?.querySelector(
+    if (isOperationBlocking()) return false
+    const button = explainButtonRef.current?.querySelector<HTMLButtonElement>(
       'button[data-hook="button-explain-query"]',
-    ) as HTMLButtonElement
-    button?.click()
-  }, [])
+    )
+    if (!button?.isConnected || button.disabled) return false
+    button.click()
+    return true
+  }, [isOperationBlocking])
 
   const handleKeyDown = useCallback(
     (e: KeyboardEvent) => {
@@ -886,10 +1179,9 @@ const AIChatWindow: React.FC = () => {
       if (!((e.metaKey || e.ctrlKey) && (e.key === "e" || e.key === "E"))) {
         return
       }
-      e.preventDefault()
-      handleExplainQuery()
+      if (handleExplainQuery()) e.preventDefault()
     },
-    [shouldShowExplainButton],
+    [shouldShowExplainButton, handleExplainQuery],
   )
 
   useEffect(() => {
@@ -914,12 +1206,15 @@ const AIChatWindow: React.FC = () => {
   }, [])
 
   useEffect(() => {
-    if (hasAutoFocusedRef.current) return
-    if (isHistoryOpen || isLoadingMessages) return
+    if (activeSidebar?.type !== "aiChat") {
+      hasAutoFocusedRef.current = false
+      return
+    }
+    if (hasAutoFocusedRef.current || isHistoryOpen || isLoadingMessages) return
     if (!chatInputRef.current) return
     chatInputRef.current.focus()
     hasAutoFocusedRef.current = true
-  }, [isHistoryOpen, isLoadingMessages])
+  }, [activeSidebar?.type, isHistoryOpen, isLoadingMessages, conversationId])
 
   const handleNewChat = useCallback(async () => {
     hasAutoFocusedRef.current = false
@@ -986,7 +1281,10 @@ const AIChatWindow: React.FC = () => {
               title={isHistoryOpen ? "Back to chat" : "Chat history"}
               aria-label={isHistoryOpen ? "Back to chat" : "Chat history"}
               aria-pressed={isHistoryOpen}
-              disabled={!hasConversations || isBlockingAIStatus(aiStatus)}
+              disabled={
+                !hasConversations ||
+                (conversationLocked && !returningToActiveChat)
+              }
               data-hook="chat-window-history"
             >
               <ClockCounterClockwiseIcon size={16} weight="bold" />
@@ -1009,21 +1307,56 @@ const AIChatWindow: React.FC = () => {
             </ChatPanel>
           ) : isHistoryOpen ? (
             <ChatHistoryView
+              conversationLocked={conversationLocked}
               currentConversationId={
                 chatWindowState.previousConversationId ?? null
               }
+              onDeleteTargetChange={setDeleteTarget}
+              onConfirmDelete={confirmDeleteConversation}
             />
           ) : (
-            <ChatPanel>
+            <ChatPanel data-chat-panel="">
+              {conversation && initialQuery && (
+                <InitialQueryContainer $withCommandNotes={shouldShowMessages}>
+                  <InitialQueryBox data-hook="chat-initial-query-box">
+                    <InitialQueryEditor data-hook="chat-lite-editor">
+                      <LiteEditor
+                        value={initialQuery}
+                        maxHeight={216}
+                        onOpenInEditor={() =>
+                          handleOpenInEditor(
+                            { type: "code", value: initialQuery },
+                            true,
+                          )
+                        }
+                      />
+                    </InitialQueryEditor>
+                  </InitialQueryBox>
+                  {shouldShowExplainButton && (
+                    <ButtonContainer ref={explainButtonRef}>
+                      <ExplainQueryButton
+                        conversationId={conversation.id}
+                        queryText={initialQuery}
+                      />
+                      {shouldShowFixButton && (
+                        <FixQueryButton conversationId={conversation.id} />
+                      )}
+                    </ButtonContainer>
+                  )}
+                </InitialQueryContainer>
+              )}
               {shouldShowMessages ? (
                 <ChatMessages
                   messages={messages}
+                  commandNotes={activeCommandNotes}
                   onAcceptChange={handleAcceptChange}
                   onRejectChange={handleRejectChange}
                   onRunQuery={handleRunQuery}
                   onOpenInEditor={handleOpenInEditor}
                   onApplyToEditor={handleApplyToEditor}
                   onRetry={handleRetry}
+                  getRetryDisabledReason={getRetryDisabledReason}
+                  retryLabel={retryLabel}
                   onCancelQuery={handleCancelQuery}
                   runningQueryKey={runningQueryKey}
                   queryNotifications={queryNotifications}
@@ -1034,52 +1367,36 @@ const AIChatWindow: React.FC = () => {
                   scrollToMessageId={scrollToMessageId}
                   onScrollToMessageComplete={handleScrollToMessageComplete}
                 />
-              ) : currentSQL && currentSQL.trim() ? (
-                <InitialQueryContainer>
-                  <InitialQueryBox data-hook="chat-initial-query-box">
-                    <InitialQueryEditor data-hook="chat-lite-editor">
-                      <LiteEditor
-                        value={currentSQL.trim()}
-                        maxHeight={216}
-                        onOpenInEditor={() =>
-                          handleOpenInEditor(
-                            { type: "code", value: currentSQL.trim() },
-                            true,
-                          )
-                        }
-                      />
-                    </InitialQueryEditor>
-                  </InitialQueryBox>
-                  {(shouldShowExplainButton || shouldShowFixButton) && (
-                    <ButtonContainer ref={explainButtonRef}>
-                      {shouldShowExplainButton && (
-                        <ExplainQueryButton
-                          conversationId={conversation!.id}
-                          queryText={currentSQL.trim()}
-                        />
-                      )}
-                      {shouldShowFixButton && <FixQueryButton />}
-                    </ButtonContainer>
-                  )}
-                </InitialQueryContainer>
-              ) : (
+              ) : !initialQuery ? (
                 <BlankChatContainer data-hook="chat-blank-state">
                   <BlankChatHeading>
                     Leverage AI directly in your database
                   </BlankChatHeading>
                   <BlankChatSubheading>
-                    Our AI Assistant is a specialized programming and support
-                    agent that makes you more effective and helps you solve
-                    problems as you interface with your QuestDB database. Start
-                    a conversation.
+                    {currentModel === LOCAL_AGENT_MODEL && localAgentChannel
+                      ? `Ask ${localAgentChannel.info.label} to analyze your data, monitor your instance or build a dashboard.`
+                      : "Our AI Assistant is a specialized programming and support agent that makes you more effective and helps you solve problems as you interface with your QuestDB database. Start a conversation."}
                   </BlankChatSubheading>
                 </BlankChatContainer>
-              )}
+              ) : null}
               <ChatInput
                 ref={chatInputRef}
-                onSend={handleSendMessage}
-                isSubmitting={isSubmitting}
-                disabled={!canUse || isBlockingAIStatus(aiStatus)}
+                queue={chatQueue}
+                setQueue={setChatQueue}
+                sendingImmediately={Boolean(
+                  conversationId &&
+                    queued &&
+                    !queued.waitingFor &&
+                    !queued.preparationFailed &&
+                    canDispatchQueued(conversationId, queued),
+                )}
+                conversationId={chatWindowState.activeConversationId}
+                contextUsage={contextUsage}
+                chatTokens={chatTokens}
+                onCommandNote={addCommandNote}
+                disabled={!canUse}
+                localAgentTransportReady={localAgentTransportReady}
+                questionDrafts={questionDrafts.current}
                 placeholder={getPlaceholder()}
                 contextSQL={queryInfo.queryText}
                 contextTableId={conversation?.tableId}

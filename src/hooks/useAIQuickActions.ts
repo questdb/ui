@@ -3,11 +3,13 @@ import { useSelector } from "react-redux"
 import { toast } from "../components"
 import { QuestContext } from "../providers"
 import { useAIConversationActions } from "../providers/AIConversationProvider"
-import { isBlockingAIStatus, useAIStatus } from "../providers/AIStatusProvider"
+import { useConversationTurn } from "../providers/AIConversationProvider/useConversationTurn"
+import { useLocalAgentChannel } from "../utils/localAgent/LocalAgentContext"
+import { useAIStatus } from "../providers/AIStatusProvider"
 import {
-  executeAIFlow,
   createSchemaExplainFlowConfig,
   createHealthIssueFlowConfig,
+  localAgentDispatchError,
 } from "../utils/ai/executeAIFlow"
 import { getDocsSectionByUrl } from "../utils/questdbDocsRetrieval"
 import { ISSUE_DOCS_URLS } from "../scenes/Schema/TableDetailsDrawer/healthCheck"
@@ -44,14 +46,15 @@ type SchemaDisplayData = {
 export const useAIQuickActions = () => {
   const { quest } = useContext(QuestContext)
   const tables = useSelector(selectors.query.getTables)
+  const localAgentChannel = useLocalAgentChannel()
   const {
-    setStatus,
-    abortController,
+    getOperationSignal,
     canUse,
+    unavailableReason,
     hasSchemaAccess,
     currentModel,
     apiKey,
-    status,
+    isOperationBlocking,
     aiAssistantSettings,
   } = useAIStatus()
 
@@ -59,15 +62,27 @@ export const useAIQuickActions = () => {
     findConversationByTableId,
     createConversation,
     openChatWindow,
-    addMessage,
-    removeMessages,
-    updateMessage,
     updateConversationName,
-    persistMessages,
-    setIsStreaming,
-    getLastRoundMessages,
     setScrollToMessageId,
   } = useAIConversationActions()
+  const runTurn = useConversationTurn()
+
+  // Bind to the selected channel before preparation; never look up a new
+  // destination after waiting for schema, docs, or the conversation store.
+  const canContinue = (abortSignal: AbortSignal) => {
+    if (
+      isOperationBlocking() ||
+      abortSignal.aborted ||
+      abortSignal !== getOperationSignal()
+    )
+      return false
+    const unavailable = localAgentDispatchError(currentModel, localAgentChannel)
+    if (unavailable) {
+      toast.error(unavailable)
+      return false
+    }
+    return true
+  }
 
   const getTableSchema = async (
     tableName: string,
@@ -93,13 +108,12 @@ export const useAIQuickActions = () => {
     kind: TableKind,
     schemaDisplayData?: Omit<SchemaDisplayData, "tableName" | "kind">,
   ) => {
-    if (isBlockingAIStatus(status)) {
+    const abortSignal = getOperationSignal()
+    if (!canContinue(abortSignal)) {
       return
     }
     if (!canUse) {
-      toast.error(
-        "AI Assistant is not enabled. Please configure your API key in settings.",
-      )
+      toast.error(unavailableReason)
       return
     }
     if (!hasSchemaAccess) {
@@ -108,7 +122,7 @@ export const useAIQuickActions = () => {
     }
 
     const schema = await getTableSchema(name, kind)
-    if (!schema) {
+    if (!schema || !canContinue(abortSignal)) {
       return
     }
 
@@ -116,8 +130,9 @@ export const useAIQuickActions = () => {
 
     if (existingConversation) {
       await openChatWindow(existingConversation.id)
+      if (!canContinue(abortSignal)) return
 
-      const result = await executeAIFlow(
+      const result = await runTurn(
         createSchemaExplainFlowConfig({
           conversationId: existingConversation.id,
           tableName: name,
@@ -130,21 +145,14 @@ export const useAIQuickActions = () => {
           },
           settings: { model: currentModel, apiKey },
           aiAssistantSettings,
+          localAgentChannel,
+          canDispatch: () => canContinue(abortSignal),
           questClient: quest,
           tables,
           hasSchemaAccess,
-          abortSignal: abortController?.signal,
+          abortSignal,
           useLastMessage: true,
         }),
-        {
-          addMessage,
-          removeMessages,
-          updateMessage,
-          setStatus,
-          setIsStreaming,
-          persistMessages,
-          getLastRoundMessages,
-        },
       )
 
       if (result.cached && result.cachedMessageId) {
@@ -153,14 +161,16 @@ export const useAIQuickActions = () => {
       return
     }
 
-    const conversation = await createConversation({
+    const conversation = createConversation({
       tableId: id,
     })
+    if (!canContinue(abortSignal)) return
 
     void updateConversationName(conversation.id, `${name} schema explanation`)
     await openChatWindow(conversation.id)
+    if (!canContinue(abortSignal)) return
 
-    void executeAIFlow(
+    void runTurn(
       createSchemaExplainFlowConfig({
         conversationId: conversation.id,
         tableName: name,
@@ -173,19 +183,13 @@ export const useAIQuickActions = () => {
         },
         settings: { model: currentModel, apiKey },
         aiAssistantSettings,
+        localAgentChannel,
+        canDispatch: () => canContinue(abortSignal),
         questClient: quest,
         tables,
         hasSchemaAccess,
-        abortSignal: abortController?.signal,
+        abortSignal,
       }),
-      {
-        addMessage,
-        removeMessages,
-        updateMessage,
-        setStatus,
-        setIsStreaming,
-        persistMessages,
-      },
     )
   }
 
@@ -196,13 +200,12 @@ export const useAIQuickActions = () => {
     trendSamples?: TimestampedSample[],
     diagnosticContext?: HealthIssueDiagnosticContext,
   ) => {
-    if (isBlockingAIStatus(status)) {
+    const abortSignal = getOperationSignal()
+    if (!canContinue(abortSignal)) {
       return
     }
     if (!canUse) {
-      toast.error(
-        "AI Assistant is not enabled. Please configure your API key in settings.",
-      )
+      toast.error(unavailableReason)
       return
     }
     if (!hasSchemaAccess) {
@@ -224,6 +227,7 @@ export const useAIQuickActions = () => {
       toast.error(`Cannot fetch details for table '${tableName}'`)
       return
     }
+    if (!canContinue(abortSignal)) return
     const tableDetails = QuestDB.stringifyWithBigInts(
       tableDetailsResponse.data[0],
       2,
@@ -245,12 +249,14 @@ export const useAIQuickActions = () => {
       monitoringDocs = "Documentation unavailable"
     }
 
+    if (!canContinue(abortSignal)) return
     const existingConversation = findConversationByTableId(tableId)
 
     if (existingConversation) {
       await openChatWindow(existingConversation.id)
+      if (!canContinue(abortSignal)) return
 
-      const result = await executeAIFlow(
+      const result = await runTurn(
         createHealthIssueFlowConfig({
           conversationId: existingConversation.id,
           tableName,
@@ -268,21 +274,14 @@ export const useAIQuickActions = () => {
           trendSamples,
           settings: { model: currentModel, apiKey },
           aiAssistantSettings,
+          localAgentChannel,
+          canDispatch: () => canContinue(abortSignal),
           questClient: quest,
           tables,
           hasSchemaAccess,
-          abortSignal: abortController?.signal,
+          abortSignal,
           useLastMessage: true,
         }),
-        {
-          addMessage,
-          removeMessages,
-          updateMessage,
-          setStatus,
-          setIsStreaming,
-          persistMessages,
-          getLastRoundMessages,
-        },
       )
 
       if (result.cached && result.cachedMessageId) {
@@ -291,17 +290,19 @@ export const useAIQuickActions = () => {
       return
     }
 
-    const conversation = await createConversation({
+    const conversation = createConversation({
       tableId,
     })
+    if (!canContinue(abortSignal)) return
 
     void updateConversationName(
       conversation.id,
       `${tableName}: ${issue.message}`,
     )
     await openChatWindow(conversation.id)
+    if (!canContinue(abortSignal)) return
 
-    void executeAIFlow(
+    void runTurn(
       createHealthIssueFlowConfig({
         conversationId: conversation.id,
         tableName,
@@ -319,19 +320,13 @@ export const useAIQuickActions = () => {
         trendSamples,
         settings: { model: currentModel, apiKey },
         aiAssistantSettings,
+        localAgentChannel,
+        canDispatch: () => canContinue(abortSignal),
         questClient: quest,
         tables,
         hasSchemaAccess,
-        abortSignal: abortController?.signal,
+        abortSignal,
       }),
-      {
-        addMessage,
-        removeMessages,
-        updateMessage,
-        setStatus,
-        setIsStreaming,
-        persistMessages,
-      },
     )
   }
 

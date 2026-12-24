@@ -14,7 +14,19 @@ import {
 import { db } from "../../../src/store/db"
 import { EXPECTED_MCP_VERSION } from "../../../src/utils/mcp/protocolVersion"
 import type { ToolCallMessage } from "../../../src/utils/mcp/types"
-import type { ModelToolsClient } from "../../../src/utils/ai/aiAssistant"
+import type {
+  ModelToolsClient,
+  StatusCallback,
+} from "../../../src/utils/ai/aiAssistant"
+import { STATE_STALE_MESSAGE } from "../../../src/utils/notebooks/notebookToolMessages"
+import {
+  bridgeTools,
+  requiresFreshNotebookRead,
+} from "../../../src/utils/tools/tools"
+import {
+  toolErrorDetail,
+  toolStatusOf,
+} from "../../../src/utils/tools/toolStatus"
 import type { MetaToolContext } from "../../../src/utils/mcp/metaResolvers"
 import type { UserActionDigest } from "../../../src/providers/AIConversationProvider/types"
 import {
@@ -216,6 +228,30 @@ describe("dispatchMCPTool — state-freshness gate", () => {
       expect(textOf(out.content[0])).toMatch(/STATE_STALE/)
     }
     expect(vi.mocked(mockedDispatchTool)).not.toHaveBeenCalled()
+  })
+
+  it.each(
+    bridgeTools.map(({ name }) => name).filter(requiresFreshNotebookRead),
+  )("shows one failed chat step when a user edit blocks %s", async (name) => {
+    // Given a user edit since the agent's last read
+    const setStatus = vi.fn<Parameters<StatusCallback>, void>()
+    const context = { ...ctx("stale"), setStatus }
+
+    // When the agent attempts the change
+    const out = await dispatchMCPTool(makeCall(name, { buffer_id: 1 }), context)
+
+    // Then the agent gets the refusal and the same call ends with its reason
+    expect(out.isError).toBe(true)
+    expect(textOf(out.content[0])).toContain(STATE_STALE_MESSAGE)
+    expect(mockedDispatchTool).not.toHaveBeenCalled()
+    expect(setStatus.mock.calls).toHaveLength(2)
+    const callId = setStatus.mock.calls[0][1]?.callId
+    expect(callId).toBeTypeOf("string")
+    const status = toolStatusOf(name)
+    expect(setStatus.mock.calls).toEqual([
+      [status, { callId }],
+      [status, { callId, failed: toolErrorDetail(STATE_STALE_MESSAGE) }],
+    ])
   })
 
   // create_notebook is exempt from the freshness gate so a fresh console (no

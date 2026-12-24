@@ -490,27 +490,11 @@ describe("ai assistant", () => {
       cy.getAIIconInLine(1).click()
       cy.getByDataHook("ai-chat-window").should("be.visible")
       cy.getByDataHook("chat-input-textarea").should("be.visible") // Wait for loading
-      const firstAnswer = createResponseGate()
-      cy.intercept("POST", PROVIDERS.openai.endpoint, async (req) => {
-        if (isTitleRequest("openai", req.body)) {
-          req.reply(createChatTitleResponse("openai"))
-          return
-        }
-        req.alias = "chat1"
-        await firstAnswer.promise
-        req.reply(
-          createResponse(
-            "openai",
-            createFinalResponseData("openai", "First query answer"),
-          ),
-        )
-      })
+      interceptAIChatRequest("openai", "chat1")
       cy.getByDataHook("chat-input-textarea").type("Explain first query", {
         force: true,
       })
       cy.getByDataHook("chat-send-button").click()
-      cy.getAIIconInLine(1, "highlight").should("be.visible")
-      cy.then(() => firstAnswer.release())
       cy.waitForAIResponse("@chat1")
 
       // Then - First query should have active state, second should still be noChat
@@ -661,6 +645,54 @@ describe("ai assistant", () => {
 
     beforeEach(() => {
       cy.loadConsoleWithAuth(false, getOpenAIConfiguredSettings())
+    })
+
+    it("uses the model selected in another tab while the schema menu is open", () => {
+      // Given an open menu and a second same-origin storage writer
+      const key = "ai.assistant.settings"
+      interceptAIRequestWithResponse(
+        "openai",
+        createFinalResponseData("openai", "Updated model"),
+        "explainWithCurrentModel",
+      )
+      cy.refreshSchema()
+      cy.getByDataHook("schema-table-title")
+        .contains("test_trades")
+        .should("be.visible")
+      cy.openChat()
+      cy.getByDataHook("chat-model-picker").should(
+        "have.attr",
+        "aria-label",
+        "Model: GPT 5 Mini",
+      )
+      cy.getByDataHook("schema-table-title")
+        .contains("test_trades")
+        .rightclick()
+      cy.getByDataHook("table-context-menu-explain-schema").should("be.visible")
+
+      // When the model changes before the user clicks Explain
+      cy.window().then((win) => {
+        const frame = win.document.createElement("iframe")
+        frame.hidden = true
+        win.document.body.appendChild(frame)
+        const storage = frame.contentWindow.localStorage
+        const settings = JSON.parse(storage.getItem(key))
+        storage.setItem(
+          key,
+          JSON.stringify({ ...settings, selectedModel: "openai:gpt-5" }),
+        )
+      })
+      cy.getByDataHook("chat-model-picker").should(
+        "have.attr",
+        "aria-label",
+        "Model: GPT 5",
+      )
+      cy.getByDataHook("table-context-menu-explain-schema").click()
+
+      // Then the request matches the selection shown in the picker
+      cy.wait("@explainWithCurrentModel")
+        .its("request.body.model")
+        .should("equal", "gpt-5")
     })
 
     it("should show processing status and display valid schema explanation", () => {
@@ -837,16 +869,14 @@ describe("ai assistant", () => {
         .should("be.visible")
         .should("contain", assistantResponse)
 
-      // Hover on assistant header to reveal token display
-      cy.getByDataHook("assistant-header").realHover()
-
-      // Then both validations and the suggestion contribute to token usage
-      cy.get(".token-display")
+      // Both validations and the suggestion contribute to the completed answer.
+      cy.getByDataHook("chat-token-usage")
         .should("be.visible")
-        .should("contain", "500")
-        .should("contain", "250")
-        .should("contain", "input")
-        .should("contain", "output")
+        .should("contain", "500/250")
+        .realHover()
+      cy.contains("Input/output tokens for completed answers").should(
+        "be.visible",
+      )
     })
   })
 
@@ -1166,6 +1196,28 @@ describe("ai assistant", () => {
         .should("have.length", 1)
         .and("contain", "Test retry message")
     })
+  })
+
+  it("keeps a successful chat run when Accept formats the SQL in a new tab", () => {
+    // Given a saved one-line suggestion that the editor splits across lines
+    const sql = "select x from long_sequence(1)"
+    loadConsoleWithChats([createChat({ sql })], {
+      buffers: [{ value: "select 7;" }],
+    })
+    openSavedChat()
+    cy.getByDataHook("message-action-run-sql").click()
+    cy.getByDataHook("success-notification").should("contain", sql)
+
+    // When the suggestion opens in its own tab
+    cy.getByDataHook("message-action-accept").click()
+    cy.getByDataHook("diff-status-accepted").should("contain", "Accepted")
+    cy.getByDataHook("chat-context-badge").click()
+
+    // Then the formatted query already has its success check without a rerun
+    cy.getEditorContent().should(($editor) => {
+      expect($editor.val().trim()).to.equal("select x\nfrom long_sequence(1);")
+    })
+    cy.getRunIconInLine(1).should("have.class", "success")
   })
 
   describe("run query from chat", () => {
@@ -1691,8 +1743,8 @@ describe("custom providers", () => {
     cy.getByDataHook("ai-settings-save").click()
 
     // Then
-    cy.getByDataHook("ai-settings-model-dropdown").click()
-    cy.getByDataHook("ai-settings-model-item").should("have.length", 4)
+    cy.openModelPicker()
+    cy.getByDataHook("chat-model-picker-option").should("have.length", 4)
     cy.get("body").type("{esc}")
 
     // When
@@ -1706,8 +1758,8 @@ describe("custom providers", () => {
     cy.getByDataHook("ai-settings-save").click()
 
     // Then
-    cy.getByDataHook("ai-settings-model-dropdown").click()
-    cy.getByDataHook("ai-settings-model-item")
+    cy.openModelPicker()
+    cy.getByDataHook("chat-model-picker-option")
       .should("have.length", 1)
       .should("contain", "gpt-4o")
     cy.get("body").type("{esc}")
@@ -1722,7 +1774,7 @@ describe("custom providers", () => {
     })
 
     // When
-    cy.getByDataHook("ai-chat-button").click()
+    cy.openChat()
     cy.getByDataHook("chat-input-textarea").type("Use the replacement provider")
     cy.getByDataHook("chat-send-button").click()
     cy.wait("@survivingProviderChat")
@@ -1803,8 +1855,8 @@ describe("custom providers", () => {
       .should("be.visible")
       .should("contain", "Response from Ollama")
 
-    cy.getByDataHook("ai-settings-model-dropdown").click()
-    cy.getByDataHook("ai-settings-model-item-label")
+    cy.openModelPicker()
+    cy.getByDataHook("chat-model-picker-option-label")
       .contains("GPT 5 Mini")
       .click()
 

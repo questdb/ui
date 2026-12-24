@@ -1,0 +1,475 @@
+import type {
+  AiAssistantAPIError,
+  GeneratedSQL,
+  StatusCallback,
+  StreamingCallback,
+} from "../ai/aiAssistant"
+import type {
+  AgentPromptImage,
+  AgentToolContent,
+  AgentUpdate,
+} from "./protocol"
+import type { ContextUsage } from "../ai/aiAssistant"
+import { stopReasonNotice } from "./noticeTranscript"
+import { questionRecordText, type QuestionRecord } from "./questionTranscript"
+import { AIOperationStatus } from "../../providers/AIStatusProvider"
+import { classifyAgentToolCall, questdbToolName } from "./agentToolCalls"
+import { toolStatusOf } from "../tools/toolStatus"
+import { normalizeSql } from "../formatSql"
+import type { StatusArgs } from "../../providers/AIStatusProvider"
+import { trackEvent } from "../../modules/ConsoleEventTracker"
+import { ConsoleEvent } from "../../modules/ConsoleEventTracker/events"
+import {
+  connectCommandOf,
+  restartCommandOf,
+  consoleUrlOf,
+} from "../../components/ConnectCodingAgent/connectCommand"
+import { chatAgentNames, chatAgentOf } from "./chatAgents"
+import type { AgentInfo } from "./protocol"
+import { DEFAULT_AGENT_LABEL } from "../mcp/pairValidation"
+import {
+  getLocalAgentChannel,
+  isCurrentLocalAgentChannel,
+  type LocalAgentChannel,
+  type LocalAgentPrompt,
+  type LocalAgentUpdate,
+  type NotebookRead,
+} from "./localAgentChannel"
+
+type LocalAgentTurnParams = {
+  channel: LocalAgentChannel | null
+  conversationId: string
+  userMessage: string
+  restorePrompt?: () => string
+  onModelConfirmed?: (label: string) => void
+  canRead?: boolean
+  canAccessSchema?: boolean
+  images?: AgentPromptImage[]
+  notebookRead: NotebookRead | null
+  setStatus: StatusCallback
+  streaming: StreamingCallback
+  onPromptAccepted?: () => void
+  abortSignal?: AbortSignal
+}
+
+export type LocalAgentTurnError = AiAssistantAPIError & {
+  // Console-authored terminal command to show alongside a connection error.
+  command?: string
+}
+
+// Names the agent and the exact command that starts it again, as the
+// connect dialog does. The command is carried separately so untrusted
+// error text is never parsed into a copyable command. A custom agent
+// (--agent-command) has no command the console could write.
+const notConnected = (info: AgentInfo | null): LocalAgentTurnError => {
+  const names = chatAgentNames(info?.label ?? DEFAULT_AGENT_LABEL)
+  const url =
+    typeof window === "undefined" ? null : consoleUrlOf(window.location)
+  const command = !url
+    ? null
+    : info
+      ? restartCommandOf(url, chatAgentOf(info), info.cwd)
+      : connectCommandOf(url, "npx")
+  if (command) {
+    return {
+      type: "network",
+      message: `${names.subject} is not connected. Start it${info ? " again" : ""}, then accept the connection:`,
+      command,
+    }
+  }
+  const message = info
+    ? `${names.subject} is not connected. Run the connect command you started it with again, in your terminal.`
+    : `${names.subject} is not connected. Run the connect command in your terminal, then accept the connection.`
+  return { type: "network", message }
+}
+
+const ABORTED: AiAssistantAPIError = {
+  type: "aborted",
+  message: "Operation has been cancelled",
+}
+
+// After the user stops a turn the agent may still report work for a moment;
+// none of it may reopen the status the stop just closed.
+// A step with what its call reported: content replaces what it showed, and
+// null content leaves it.
+const withToolContent = (
+  step: StatusArgs,
+  content: AgentToolContent[] | null,
+): StatusArgs => {
+  if (content === null) return step
+  const { output: _output, diffs: _diffs, ...rest } = step
+  const output = content
+    .flatMap((item) => (item.type === "text" ? [item.text] : []))
+    .join("\n\n")
+  const diffs = content.flatMap((item) =>
+    item.type === "diff"
+      ? [
+          {
+            path: item.path,
+            oldText: item.oldText,
+            newText: item.newText,
+            ...(item.truncated && { truncated: true }),
+          },
+        ]
+      : [],
+  )
+  return {
+    ...rest,
+    ...(output && { output }),
+    ...(diffs.length > 0 && { diffs }),
+  }
+}
+
+const SECTION_BREAK = "\n\n"
+const NO_MESSAGE = Symbol()
+
+const createUpdateHandler = (
+  setStatus: StatusCallback,
+  streaming: StreamingCallback,
+  abortSignal: AbortSignal | undefined,
+  { info, sessionId }: LocalAgentChannel,
+) => {
+  // Keep answers separate even after another message starts. The bridge
+  // can still repeat a pending question, including after a reconnect.
+  let markdown = { text: "" }
+  let parts: { text: string; record?: QuestionRecord }[] = [markdown]
+  const transcript = (end = parts.length) =>
+    parts
+      .slice(0, end)
+      .map((part) => part.text)
+      .filter(Boolean)
+      .join(SECTION_BREAK)
+  let lastMessageId: string | null | typeof NO_MESSAGE = NO_MESSAGE
+  let isThinking = false
+  const reportedToolCalls = new Set<string>()
+  // The step each of the agent's own tool calls shows, to update it.
+  const ownToolSteps = new Map<string, StatusArgs>()
+  let contextUsage: ContextUsage | null = null
+  // The agent's plan, as one step updated in place.
+  let planStep: StatusArgs | null = null
+
+  const handlePlan = (entries: { content: string; status: string }[]) => {
+    if (abortSignal?.aborted) return
+    const step: StatusArgs = { plan: entries, callId: "plan" }
+    if (planStep) {
+      setStatus(AIOperationStatus.Planning, { ...step, replaces: planStep })
+    } else {
+      handleStatus(AIOperationStatus.Planning, step)
+      setStatus(AIOperationStatus.Planning, { ...step, ended: true })
+    }
+    planStep = step
+  }
+
+  const handleStatus: StatusCallback = (status, args) => {
+    if (abortSignal?.aborted) return
+    isThinking = false
+    setStatus(status, args)
+  }
+
+  const handleMessageChunk = (messageId: string | null, text: string) => {
+    const newMessage = messageId !== lastMessageId
+    const afterQuestion =
+      Boolean(parts.at(-1)?.record) && (newMessage || messageId === null)
+    isThinking = false
+    lastMessageId = messageId
+    // The bridge assigns one ID per Gemini reset. A notice alone doesn't
+    // interrupt Markdown: the same message may still finish an open fence.
+    const reset =
+      newMessage &&
+      info.id === "gemini" &&
+      /^gemini-retry-\d+$/.test(messageId ?? "")
+    if (reset || afterQuestion) {
+      const interrupted = reset ? transcript() : undefined
+      // A retry replaces the agent's prose, not the user's answers.
+      if (reset) parts = parts.filter((part) => part.record)
+      const before = transcript().length
+      markdown = { text }
+      parts.push(markdown)
+      streaming.onTextChunk(text, {
+        startSection: true,
+        interrupted,
+        at: before ? before + SECTION_BREAK.length : 0,
+      })
+      return
+    }
+    const chunk = newMessage && markdown.text ? SECTION_BREAK + text : text
+    markdown.text += chunk
+    streaming.onTextChunk(chunk)
+  }
+
+  const handleThoughtChunk = (text: string) => {
+    const chunk = isThinking ? text : text.trimStart()
+    if (!chunk) return
+    isThinking = true
+    streaming.onThinkingChunk?.(chunk)
+  }
+
+  const announceToolCall = (
+    toolCall: Extract<AgentUpdate, { kind: "tool_call" }>,
+  ) => {
+    switch (classifyAgentToolCall(toolCall)) {
+      case "questdb": {
+        // Shown while the agent prepares the call; the console's own status
+        // for it replaces this once the call arrives.
+        const status = toolStatusOf(questdbToolName(toolCall) ?? "")
+        if (status) handleStatus(status, { transient: true })
+        return
+      }
+      case "review":
+        handleStatus(AIOperationStatus.ReviewingToolCall, { transient: true })
+        return
+      case "lookup":
+        handleStatus(AIOperationStatus.LoadingTools, { transient: true })
+        return
+      case "own": {
+        const step: StatusArgs = withToolContent(
+          {
+            name: toolCall.title,
+            ...(toolCall.toolKind && { toolKind: toolCall.toolKind }),
+            callId: toolCall.toolCallId,
+          },
+          toolCall.content,
+        )
+        ownToolSteps.set(toolCall.toolCallId, step)
+        handleStatus(AIOperationStatus.UsingAgentTools, step)
+        return
+      }
+    }
+  }
+
+  // A finished tool ends its step: until the agent's next step, "Working"
+  // shows. QuestDB tools fail through the console's dispatch, which marks
+  // them; the agent's own tools are marked here.
+  const handleToolCallUpdate = (
+    update: Extract<AgentUpdate, { kind: "tool_call_update" }>,
+  ) => {
+    // Agents stream a call's input after announcing it: a shell call starts
+    // as "bash" and its title grows into the command. Its output and the
+    // files it changes come the same way. The step follows them.
+    const announced = ownToolSteps.get(update.toolCallId)
+    if (announced && !abortSignal?.aborted) {
+      const step = withToolContent(
+        update.title ? { ...announced, name: update.title } : announced,
+        update.content,
+      )
+      if (JSON.stringify(step) !== JSON.stringify(announced)) {
+        ownToolSteps.set(update.toolCallId, step)
+        setStatus(AIOperationStatus.UsingAgentTools, {
+          ...step,
+          replaces: announced,
+        })
+      }
+    }
+    if (update.status !== "completed" && update.status !== "failed") return
+    if (!reportedToolCalls.has(update.toolCallId)) return
+    reportedToolCalls.delete(update.toolCallId)
+    if (abortSignal?.aborted) return
+    const step = ownToolSteps.get(update.toolCallId)
+    ownToolSteps.delete(update.toolCallId)
+    if (step) {
+      setStatus(
+        AIOperationStatus.UsingAgentTools,
+        update.status === "failed"
+          ? { ...step, failed: update.error ?? "" }
+          : { ...step, ended: true },
+      )
+    }
+    handleStatus(AIOperationStatus.GeneratingResponse, { transient: true })
+  }
+
+  const handleToolCall = (
+    toolCall: Extract<AgentUpdate, { kind: "tool_call" }>,
+  ) => {
+    const { toolCallId, status } = toolCall
+    if (reportedToolCalls.has(toolCallId)) return
+    reportedToolCalls.add(toolCallId)
+    announceToolCall(toolCall)
+    // Some calls are reported once, when they are over, like Codex's views
+    // of an image: no update follows to end their step.
+    if (status === "completed" || status === "failed") {
+      handleToolCallUpdate({
+        kind: "tool_call_update",
+        toolCallId,
+        title: null,
+        status,
+        error: null,
+        content: null,
+      })
+    }
+  }
+
+  const handleUpdate = (update: LocalAgentUpdate): void => {
+    if (abortSignal?.aborted) return
+    switch (update.kind) {
+      case "message_chunk":
+        handleMessageChunk(update.messageId, update.text)
+        return
+      case "question_record":
+        parts.push({
+          record: update.record,
+          text: questionRecordText(update.record),
+        })
+        streaming.onQuestionRecord?.(update.record, transcript)
+        return
+      case "question_retracted": {
+        const index = parts.findIndex((part) => part.record === update.record)
+        if (index < 0) return
+        // Only later Markdown moves: one answer and its blank line disappear.
+        const removed =
+          parts[index].text && index < parts.indexOf(markdown)
+            ? {
+                start: transcript(index).length,
+                length: parts[index].text.length + SECTION_BREAK.length,
+              }
+            : undefined
+        parts.splice(index, 1)
+        streaming.onQuestionRetracted?.(update.record, removed)
+        return
+      }
+      case "thought_chunk":
+        handleThoughtChunk(update.text)
+        return
+      case "tool_call":
+        handleToolCall(update)
+        return
+      case "tool_call_update":
+        handleToolCallUpdate(update)
+        return
+      case "plan":
+        handlePlan(update.entries)
+        return
+      case "usage":
+        contextUsage = { used: update.used, size: update.size, sessionId }
+        streaming.onContextUsage?.(contextUsage)
+        return
+      case "notice": {
+        // This is a structured bridge event, but its wire fields still need
+        // to be safe to pass directly to the transcript renderer.
+        const { severity, title, description } = update
+        if (
+          (severity === "info" ||
+            severity === "warning" ||
+            severity === "error") &&
+          typeof title === "string"
+        ) {
+          streaming.onNotice?.({
+            severity,
+            title,
+            description: typeof description === "string" ? description : null,
+          })
+        }
+        return
+      }
+      default:
+        return
+    }
+  }
+
+  return {
+    handleUpdate,
+    handleStatus,
+    reply: transcript,
+    contextUsage: () => contextUsage,
+  }
+}
+
+export const runLocalAgentTurn = async ({
+  channel,
+  conversationId,
+  userMessage,
+  restorePrompt,
+  onModelConfirmed,
+  canRead,
+  canAccessSchema,
+  images,
+  notebookRead,
+  setStatus,
+  streaming,
+  onPromptAccepted,
+  abortSignal,
+}: LocalAgentTurnParams): Promise<GeneratedSQL | LocalAgentTurnError> => {
+  // A stale channel still names the agent to start again.
+  const staleInfo = channel?.info ?? null
+  if (!isCurrentLocalAgentChannel(channel)) return notConnected(staleInfo)
+
+  const startedAt = Date.now()
+  const { handleUpdate, handleStatus, reply, contextUsage } =
+    createUpdateHandler(setStatus, streaming, abortSignal, channel)
+  // The answer shows the agent's last suggest_query as its suggested change.
+  let suggestedSql = ""
+  const prompt: LocalAgentPrompt = {
+    conversationId,
+    text: userMessage,
+    canRead,
+    canAccessSchema,
+    images,
+    notebookRead,
+    signal: abortSignal,
+    onAccepted: onPromptAccepted,
+    onUpdate: handleUpdate,
+    onToolStatus: handleStatus,
+    onSuggestedQuery: (sql) => {
+      suggestedSql = sql
+    },
+  }
+  let result = await channel.prompt({
+    ...prompt,
+    continuesSession: !!restorePrompt,
+  })
+  // Only the bridge knows whether reopening succeeded. A fresh session
+  // refuses the abbreviated prompt before dispatch, so retry it once using
+  // the same turn's access limits and the channel's live permission checks.
+  if (
+    result.outcome === "failed" &&
+    result.needsHistory &&
+    restorePrompt &&
+    !abortSignal?.aborted &&
+    isCurrentLocalAgentChannel(channel)
+  ) {
+    result = await channel.prompt({ ...prompt, text: restorePrompt() })
+  }
+
+  void trackEvent(ConsoleEvent.LOCAL_AGENT_TURN, {
+    agent: channel.info.id,
+    outcome: result.outcome === "failed" ? "failed" : result.stopReason,
+    durationMs: Date.now() - startedAt,
+  })
+
+  if (result.outcome === "completed") {
+    if (result.modelName !== undefined && !abortSignal?.aborted) {
+      const label = channel.info.label
+      onModelConfirmed?.(
+        result.modelName ? `${result.modelName} · ${label}` : label,
+      )
+    }
+    const notice = stopReasonNotice(result.stopReason)
+    if (notice) streaming.onNotice?.(notice)
+  }
+  if (
+    abortSignal?.aborted ||
+    (result.outcome === "completed" && result.stopReason === "cancelled")
+  ) {
+    return ABORTED
+  }
+  if (result.outcome === "failed") {
+    setStatus(null)
+    // Once no agent is connected, a turn the connection loss ended says how
+    // to start the agent again. A channel that replaced it is connected.
+    if ("connectionLost" in result && getLocalAgentChannel() === null) {
+      return notConnected(channel.info)
+    }
+    return { type: "unknown", message: result.error }
+  }
+  setStatus(null)
+  // An agent's answer shows how full its context is. Agents count tokens
+  // each their own way, so those are not shown.
+  const usage = contextUsage()
+  return {
+    // Formatted, as an API model's suggestion is and as Accept writes it: the
+    // chat then recognizes a query the user already accepted.
+    sql: suggestedSql.trim() ? normalizeSql(suggestedSql) : null,
+    explanation: reply(),
+    ...(result.stopReason !== "end_turn" && { incomplete: true }),
+    ...(usage && { contextUsage: usage }),
+  }
+}
