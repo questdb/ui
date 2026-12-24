@@ -442,6 +442,192 @@ describe("runLocalAgentTurn", () => {
     },
   )
 
+  it.each([
+    ["completed", null, { ended: true }],
+    ["failed", "ENOENT", { failed: "ENOENT" }],
+  ] as const)(
+    "waits for parallel agent tools to finish before transitioning to GeneratingResponse when the first %s",
+    async (firstStatus, firstError, firstOutcome) => {
+      // Given two concurrent agent tools running in parallel
+      const bridge = createFakeBridge()
+      activeChannel = connectChannel(bridge.client).channel
+      const { turn, setStatus } = startTurn()
+      bridge.update({
+        ...toolCall("t1", "Read schema.sql"),
+        status: "in_progress",
+      })
+      bridge.update({
+        ...toolCall("t2", "yarn test"),
+        status: "in_progress",
+      })
+
+      // When t1 settles while t2 is still running, streams progress, and finishes later
+      bridge.update({
+        kind: "tool_call_update",
+        toolCallId: "t1",
+        title: null,
+        status: firstStatus,
+        error: firstError,
+        content: null,
+      })
+      bridge.update({
+        kind: "tool_call_update",
+        toolCallId: "t2",
+        title: null,
+        status: "in_progress",
+        error: null,
+        content: [{ type: "text", text: "running..." }],
+      })
+
+      // Then UsingAgentTools remains active with no premature GeneratingResponse
+      const step1 = {
+        name: "Read schema.sql",
+        toolKind: "execute",
+        callId: "t1",
+      }
+      const step2 = { name: "yarn test", toolKind: "execute", callId: "t2" }
+      const step2WithOutput = { ...step2, output: "running..." }
+      expect(setStatus.mock.calls).toEqual([
+        [AIOperationStatus.UsingAgentTools, step1],
+        [AIOperationStatus.UsingAgentTools, step2],
+        [AIOperationStatus.UsingAgentTools, { ...step1, ...firstOutcome }],
+        [
+          AIOperationStatus.UsingAgentTools,
+          { ...step2WithOutput, replaces: step2 },
+        ],
+      ])
+
+      // When t2 completes and the turn ends
+      bridge.update({
+        kind: "tool_call_update",
+        toolCallId: "t2",
+        title: null,
+        status: "completed",
+        error: null,
+        content: null,
+      })
+      bridge.endTurn({
+        outcome: "completed",
+        stopReason: "end_turn",
+        usage: null,
+      })
+      await turn
+
+      // Then GeneratingResponse is emitted only once the last tool finishes
+      expect(setStatus.mock.calls).toEqual([
+        [AIOperationStatus.UsingAgentTools, step1],
+        [AIOperationStatus.UsingAgentTools, step2],
+        [AIOperationStatus.UsingAgentTools, { ...step1, ...firstOutcome }],
+        [
+          AIOperationStatus.UsingAgentTools,
+          { ...step2WithOutput, replaces: step2 },
+        ],
+        [
+          AIOperationStatus.UsingAgentTools,
+          { ...step2WithOutput, ended: true },
+        ],
+        [AIOperationStatus.GeneratingResponse, { transient: true }],
+        [null],
+      ])
+    },
+  )
+
+  it("keeps a running QuestDB tool active while parallel tools and one-shot lookups settle", async () => {
+    // Given two parallel QuestDB query tools
+    const bridge = createFakeBridge()
+    const { channel } = connectChannel(bridge.client)
+    activeChannel = channel
+    const { turn, setStatus } = startTurn()
+    bridge.update({
+      ...toolCall("q1", "mcp.questdb_console.run_query"),
+      status: "in_progress",
+    })
+    bridge.update({
+      ...toolCall("q2", "mcp.questdb_console.run_query"),
+      status: "in_progress",
+    })
+    const query1 = channel.captureToolRequest(bridge.client, CONVERSATION_ID)
+    const query2 = channel.captureToolRequest(bridge.client, CONVERSATION_ID)
+    const reportQuery1 =
+      query1?.stopped === false ? query1.setStatus : undefined
+    const reportQuery2 =
+      query2?.stopped === false ? query2.setStatus : undefined
+    reportQuery1?.(AIOperationStatus.RunningQuery, { content: "SELECT 1" })
+    reportQuery2?.(AIOperationStatus.RunningQuery, { content: "SELECT 2" })
+
+    // When q1 finishes and an already-completed lookup is reported while q2 still runs
+    reportQuery1?.(AIOperationStatus.RunningQuery, {
+      content: "SELECT 1",
+      ended: true,
+    })
+    bridge.update({
+      kind: "tool_call_update",
+      toolCallId: "q1",
+      title: null,
+      status: "completed",
+      error: null,
+      content: null,
+    })
+    bridge.update({
+      ...toolCall("lookup-1", "tool_search 'questdb_console'"),
+      status: "completed",
+    })
+
+    // Then neither GeneratingResponse nor LoadingTools interrupts q2
+    const callId1 = setStatus.mock.calls[2]?.[1]?.callId
+    const callId2 = setStatus.mock.calls[3]?.[1]?.callId
+    expect(callId1).toBeTypeOf("string")
+    expect(callId2).toBeTypeOf("string")
+    const beforeQ2Completes = [
+      [AIOperationStatus.RunningQuery, { transient: true }],
+      [AIOperationStatus.RunningQuery, { transient: true }],
+      [
+        AIOperationStatus.RunningQuery,
+        { content: "SELECT 1", callId: callId1 },
+      ],
+      [
+        AIOperationStatus.RunningQuery,
+        { content: "SELECT 2", callId: callId2 },
+      ],
+      [
+        AIOperationStatus.RunningQuery,
+        { content: "SELECT 1", callId: callId1, ended: true },
+      ],
+    ]
+    expect(setStatus.mock.calls).toEqual(beforeQ2Completes)
+
+    // When q2 completes and the turn ends
+    reportQuery2?.(AIOperationStatus.RunningQuery, {
+      content: "SELECT 2",
+      ended: true,
+    })
+    bridge.update({
+      kind: "tool_call_update",
+      toolCallId: "q2",
+      title: null,
+      status: "completed",
+      error: null,
+      content: null,
+    })
+    bridge.endTurn({
+      outcome: "completed",
+      stopReason: "end_turn",
+      usage: null,
+    })
+    await turn
+
+    // Then GeneratingResponse is emitted right after q2 finishes
+    expect(setStatus.mock.calls).toEqual([
+      ...beforeQ2Completes,
+      [
+        AIOperationStatus.RunningQuery,
+        { content: "SELECT 2", callId: callId2, ended: true },
+      ],
+      [AIOperationStatus.GeneratingResponse, { transient: true }],
+      [null],
+    ])
+  })
+
   it("reports how full the agent's context gets, and returns the latest", async () => {
     // Given
     const bridge = createFakeBridge()

@@ -6,6 +6,7 @@ import type {
 } from "../ai/aiAssistant"
 import type {
   AgentPromptImage,
+  AgentToolCallStatus,
   AgentToolContent,
   AgentUpdate,
 } from "./protocol"
@@ -123,6 +124,11 @@ const withToolContent = (
   }
 }
 
+const isTerminalToolCallStatus = (
+  status: AgentToolCallStatus | null,
+): status is "completed" | "failed" =>
+  status === "completed" || status === "failed"
+
 const SECTION_BREAK = "\n\n"
 const NO_MESSAGE = Symbol()
 
@@ -210,7 +216,25 @@ const createUpdateHandler = (
   const announceToolCall = (
     toolCall: Extract<AgentUpdate, { kind: "tool_call" }>,
   ) => {
-    switch (classifyAgentToolCall(toolCall)) {
+    const kind = classifyAgentToolCall(toolCall)
+    if (kind === "own") {
+      const step: StatusArgs = withToolContent(
+        {
+          name: toolCall.title,
+          ...(toolCall.toolKind && { toolKind: toolCall.toolKind }),
+          callId: toolCall.toolCallId,
+        },
+        toolCall.content,
+      )
+      ownToolSteps.set(toolCall.toolCallId, step)
+      handleStatus(AIOperationStatus.UsingAgentTools, step)
+      return
+    }
+    // Transient preparation/housekeeping statuses apply only while the call is
+    // still running; skipping them when already terminal avoids overwriting an
+    // active sibling tool's status.
+    if (isTerminalToolCallStatus(toolCall.status)) return
+    switch (kind) {
       case "questdb": {
         // Shown while the agent prepares the call; the console's own status
         // for it replaces this once the call arrives.
@@ -224,25 +248,13 @@ const createUpdateHandler = (
       case "lookup":
         handleStatus(AIOperationStatus.LoadingTools, { transient: true })
         return
-      case "own": {
-        const step: StatusArgs = withToolContent(
-          {
-            name: toolCall.title,
-            ...(toolCall.toolKind && { toolKind: toolCall.toolKind }),
-            callId: toolCall.toolCallId,
-          },
-          toolCall.content,
-        )
-        ownToolSteps.set(toolCall.toolCallId, step)
-        handleStatus(AIOperationStatus.UsingAgentTools, step)
-        return
-      }
     }
   }
 
-  // A finished tool ends its step: until the agent's next step, "Working"
-  // shows. QuestDB tools fail through the console's dispatch, which marks
-  // them; the agent's own tools are marked here.
+  // A finished tool ends its step: once no other tool calls remain in flight,
+  // "Working" shows until the agent's next step. QuestDB tools fail through
+  // the console's dispatch, which marks them; the agent's own tools are
+  // marked here.
   const handleToolCallUpdate = (
     update: Extract<AgentUpdate, { kind: "tool_call_update" }>,
   ) => {
@@ -263,7 +275,7 @@ const createUpdateHandler = (
         })
       }
     }
-    if (update.status !== "completed" && update.status !== "failed") return
+    if (!isTerminalToolCallStatus(update.status)) return
     if (!reportedToolCalls.has(update.toolCallId)) return
     reportedToolCalls.delete(update.toolCallId)
     if (abortSignal?.aborted) return
@@ -277,7 +289,9 @@ const createUpdateHandler = (
           : { ...step, ended: true },
       )
     }
-    handleStatus(AIOperationStatus.GeneratingResponse, { transient: true })
+    if (reportedToolCalls.size === 0) {
+      handleStatus(AIOperationStatus.GeneratingResponse, { transient: true })
+    }
   }
 
   const handleToolCall = (
@@ -289,7 +303,7 @@ const createUpdateHandler = (
     announceToolCall(toolCall)
     // Some calls are reported once, when they are over, like Codex's views
     // of an image: no update follows to end their step.
-    if (status === "completed" || status === "failed") {
+    if (isTerminalToolCallStatus(status)) {
       handleToolCallUpdate({
         kind: "tool_call_update",
         toolCallId,
