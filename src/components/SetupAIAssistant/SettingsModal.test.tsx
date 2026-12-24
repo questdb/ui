@@ -29,6 +29,7 @@ const agentBridge = vi.hoisted(() => ({
   permissions: null as Permissions | null,
   pairedAgent: null as PendingPairAgent | null,
   setPermissions: vi.fn(),
+  disconnect: vi.fn(),
 }))
 vi.mock("../../providers/MCPBridgeProvider", async (importOriginal) => {
   const actual =
@@ -39,6 +40,7 @@ vi.mock("../../providers/MCPBridgeProvider", async (importOriginal) => {
       const outside = actual.useMCPBridge()
       return {
         ...outside,
+        disconnect: agentBridge.disconnect,
         ...(agentBridge.permissions
           ? {
               permissions: agentBridge.permissions,
@@ -57,6 +59,7 @@ beforeEach(() => {
   agentBridge.permissions = null
   agentBridge.pairedAgent = null
   agentBridge.setPermissions.mockReset()
+  agentBridge.disconnect.mockReset()
 })
 
 const pairedAgent: LocalAgentSnapshot = {
@@ -292,6 +295,89 @@ describe("the coding agent tab", () => {
       expect(storedSettings().selectedModel).toBe(LOCAL_AGENT_MODEL)
     },
   )
+
+  it("stages agent disconnect until Save Settings and discards it on Cancel or Escape", async () => {
+    // Given a connected agent with Write permissions and a configured OpenAI provider
+    modelServer().reply = () => Response.json({ data: [] })
+    agentBridge.permissions = {
+      grantSchemaAccess: true,
+      read: true,
+      write: true,
+    }
+    const channel = {
+      getSnapshot: () => pairedAgent,
+      subscribe: () => () => undefined,
+      isTransportReady: () => true,
+    } as unknown as LocalAgentChannel
+    renderAISettings(
+      <LocalAgentContext.Provider value={channel}>
+        <ReopenableSettings />
+      </LocalAgentContext.Provider>,
+      { ...configuredOpenAI, selectedModel: LOCAL_AGENT_MODEL },
+    )
+    expect(getByHook("ai-settings-local-agent")).toBeVisible()
+    expect(getByHook("ai-settings-provider-local-agent")).toHaveTextContent(
+      "Test local agentConnected",
+    )
+
+    // When the user edits agent permissions and clicks Disconnect agent
+    await selectPermission("read")
+    await userEvent.click(getByHook("ai-settings-disconnect-agent"))
+
+    // Then disconnect is staged in draft preview without calling disconnect yet
+    expect(agentBridge.disconnect).not.toHaveBeenCalled()
+    expect(getByHook("ai-settings-provider-local-agent")).toHaveTextContent(
+      "AgentNot connected",
+    )
+    expect(getByHook("ai-settings-api-key")).toBeVisible()
+    expect(getByHook("ai-settings-save")).toBeEnabled()
+    await userEvent.click(getByHook("ai-settings-provider-local-agent"))
+    expect(getByHook("ai-settings-connect-agent")).toBeVisible()
+    expect(queryByHook("ai-settings-local-agent")).not.toBeInTheDocument()
+
+    // When the user cancels and reopens settings
+    await userEvent.click(getByHook("ai-settings-cancel"))
+    await userEvent.click(
+      screen.getByRole("button", { name: "Reopen settings" }),
+    )
+
+    // Then the staged disconnect is discarded and the agent remains connected
+    expect(agentBridge.disconnect).not.toHaveBeenCalled()
+    expect(agentBridge.setPermissions).not.toHaveBeenCalled()
+    expect(getByHook("ai-settings-local-agent")).toBeVisible()
+    expect(getByHook("ai-settings-provider-local-agent")).toHaveTextContent(
+      "Test local agentConnected",
+    )
+    expect(getByHook("permissions-trigger")).toHaveTextContent("Write")
+
+    // When the user clicks Disconnect agent and dismisses via Escape
+    await userEvent.click(getByHook("ai-settings-disconnect-agent"))
+    await userEvent.keyboard("{Escape}")
+    await userEvent.click(
+      screen.getByRole("button", { name: "Reopen settings" }),
+    )
+
+    // Then the staged disconnect is still discarded
+    expect(agentBridge.disconnect).not.toHaveBeenCalled()
+    expect(getByHook("ai-settings-local-agent")).toBeVisible()
+
+    // When the user stages agent disconnect, edits OpenAI permissions, and saves
+    await selectPermission("read")
+    await userEvent.click(getByHook("ai-settings-disconnect-agent"))
+    await selectPermission("read")
+    await userEvent.click(getByHook("ai-settings-save"))
+
+    // Then Save Settings invokes disconnect and commits the other saved edits
+    expect(agentBridge.disconnect).toHaveBeenCalledTimes(1)
+    expect(agentBridge.setPermissions).not.toHaveBeenCalled()
+    await waitFor(() =>
+      expect(storedSettings().providers?.openai).toMatchObject({
+        grantSchemaAccess: true,
+        read: true,
+        write: false,
+      }),
+    )
+  })
 
   it.each([
     [
