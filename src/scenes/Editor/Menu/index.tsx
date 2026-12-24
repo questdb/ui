@@ -188,7 +188,7 @@ const Menu = () => {
           <BookDemoButton
             href="https://questdb.com/enterprise/contact"
             target="_blank"
-            rel="noreferrer"
+            rel="noopener"
             prefixIcon={<CalendarCheckIcon size={17} weight="bold" />}
           >
             Book a demo

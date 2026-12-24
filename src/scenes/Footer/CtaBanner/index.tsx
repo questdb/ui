@@ -194,7 +194,7 @@ const CtaBanner = ({ onClick, ref }: Props) => (
       <EnterpriseLink
         href="https://questdb.com/enterprise"
         target="_blank"
-        rel="noopener noreferrer"
+        rel="noopener"
         trailingIcon={<ArrowUpRightIcon size={16} weight="bold" />}
       >
         Explore Enterprise
