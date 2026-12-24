@@ -5,6 +5,7 @@ import type { AiAssistantSettings } from "../../providers/LocalStorageProvider/t
 import type { ConversationMessage } from "../../providers/AIConversationProvider/types"
 import { createUserActionDigestState } from "../../providers/AIConversationProvider/userActionDigest"
 import type { MCPBridgeClient } from "../mcp/MCPBridgeClient"
+import { EXPECTED_MCP_VERSION } from "../mcp/protocolVersion"
 import type {
   AgentInboundMessage,
   AgentOutboundMessage,
@@ -293,7 +294,7 @@ describe("an agent prompt the user stops before the agent answers", () => {
       dispatched = true,
     ) =>
       deliver({
-        v: "0.6.0",
+        v: EXPECTED_MCP_VERSION,
         type: "agent_turn_end",
         conversationId: prompt.conversationId,
         turnId: prompt.turnId,
@@ -307,7 +308,7 @@ describe("an agent prompt the user stops before the agent answers", () => {
     // The bridge refuses a prompt while the agent still runs a stopped turn.
     const refuse = (prompt: AgentPromptMessage) =>
       deliver({
-        v: "0.6.0",
+        v: EXPECTED_MCP_VERSION,
         type: "agent_turn_end",
         conversationId: prompt.conversationId,
         turnId: prompt.turnId,

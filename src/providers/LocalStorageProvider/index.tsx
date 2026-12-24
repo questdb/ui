@@ -58,6 +58,7 @@ import {
   RunWithSelectionMode,
 } from "./types"
 import { onReasoningUnsupported } from "../../utils/ai/reasoningFallback"
+import { parseAiAssistantSettings } from "../../utils/ai/settings"
 
 export const DEFAULT_AI_ASSISTANT_SETTINGS: AiAssistantSettings = {
   modelValueFormat: AI_MODEL_VALUE_FORMAT,
@@ -117,26 +118,9 @@ type ContextProps = {
   updateNotebookOnboarding: (patch: Partial<NotebookOnboarding>) => void
 }
 
-const getAiAssistantSettings = (): AiAssistantSettings => {
-  try {
-    const stored = getValue(StoreKey.AI_ASSISTANT_SETTINGS)
-    if (stored) {
-      const parsed = JSON.parse(stored) as AiAssistantSettings
-      return {
-        modelValueFormat: parsed.modelValueFormat,
-        selectedModel: parsed.selectedModel,
-        providers: parsed.providers || {},
-        ...(parsed.customProviders && {
-          customProviders: parsed.customProviders,
-        }),
-        ...(parsed.localAgent && { localAgent: parsed.localAgent }),
-      }
-    }
-  } catch {
-    return defaultConfig.aiAssistantSettings
-  }
-  return defaultConfig.aiAssistantSettings
-}
+const getAiAssistantSettings = (): AiAssistantSettings =>
+  parseAiAssistantSettings(getValue(StoreKey.AI_ASSISTANT_SETTINGS)) ??
+  defaultConfig.aiAssistantSettings
 
 const defaultValues: ContextProps = {
   editorCol: 1,

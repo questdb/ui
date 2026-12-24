@@ -1,5 +1,6 @@
 import { afterEach, describe, expect, it, vi } from "vitest"
 import type { MCPBridgeClient } from "../mcp/MCPBridgeClient"
+import { EXPECTED_MCP_VERSION } from "../mcp/protocolVersion"
 import type {
   AgentInboundMessage,
   AgentOutboundMessage,
@@ -48,7 +49,7 @@ const connectAgent = () => {
         msg.type === "agent_prompt" && msg.conversationId === conversationId,
     )
     deliver({
-      v: "0.6.0",
+      v: EXPECTED_MCP_VERSION,
       type: "agent_turn_end",
       conversationId,
       turnId: prompt?.type === "agent_prompt" ? prompt.turnId : "none",

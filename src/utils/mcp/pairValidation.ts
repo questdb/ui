@@ -17,7 +17,7 @@ const MAX_AGENT_CWD_LENGTH = 4096
 export const DEFAULT_AGENT_LABEL = "Agent"
 // Control and bidirectional-override characters could hide or reorder the
 // text the dialog shows.
-const UNSAFE_DISPLAY_RE =
+export const UNSAFE_DISPLAY_RE =
   // eslint-disable-next-line no-control-regex
   /[\u0000-\u001f\u007f-\u009f\u061c\u200e\u200f\u202a-\u202e\u2066-\u2069]/g
 

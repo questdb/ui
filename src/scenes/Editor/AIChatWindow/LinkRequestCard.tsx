@@ -9,6 +9,7 @@ import {
   useDrawerEscape,
 } from "../../../components/Drawer/escapeClaim"
 import type { AgentQuestionMessage } from "../../../utils/localAgent/protocol"
+import { UNSAFE_DISPLAY_RE } from "../../../utils/mcp/pairValidation"
 import {
   AnswerSendError,
   Card,
@@ -49,12 +50,6 @@ const Note = styled.p`
   font-size: 1.2rem;
   color: ${({ theme }) => theme.color.contentSecondary};
 `
-
-// Control and bidirectional-override characters could hide or reorder an
-// unparsed link shown in the fallback error state.
-const UNSAFE_DISPLAY_RE =
-  // eslint-disable-next-line no-control-regex
-  /[\u0000-\u001f\u007f-\u009f\u061c\u200e\u200f\u202a-\u202e\u2066-\u2069]/g
 
 const stripUnsafeDisplay = (value: string): string =>
   value.replace(UNSAFE_DISPLAY_RE, "")

@@ -8,6 +8,7 @@ import {
   getUtilityModel,
   hasSchemaAccess,
   makeModelValue,
+  parseAiAssistantSettings,
   parseModelValue,
   providerForModel,
   stripModelNamespace,
@@ -608,4 +609,55 @@ describe("buildListingMetadata", () => {
     expect(metadata.modelLabels).toEqual({ "claude-opus-5": "Claude Opus 5" })
     expect(metadata.utilityModel).toBe("anthropic:claude-haiku-4-5")
   })
+})
+
+describe("parseAiAssistantSettings", () => {
+  it("preserves supported fields, defaults missing providers, and drops unknown keys", () => {
+    // Given serialized settings carrying localAgent, customProviders, and an extraneous field
+    const raw = JSON.stringify({
+      modelValueFormat: AI_MODEL_VALUE_FORMAT,
+      selectedModel: LOCAL_AGENT_MODEL,
+      customProviders: {
+        local: {
+          type: "openai-chat-completions",
+          name: "Local",
+          baseURL: "http://localhost:11434/v1",
+          contextWindow: 100_000,
+          models: ["llama3"],
+        },
+      },
+      localAgent: { apiModel: "local:llama3" },
+      unexpectedField: "ignored",
+    })
+
+    // When parsed
+    const parsed = parseAiAssistantSettings(raw)
+
+    // Then known settings fields are preserved and providers defaults to {}
+    expect(parsed).toEqual({
+      modelValueFormat: AI_MODEL_VALUE_FORMAT,
+      selectedModel: LOCAL_AGENT_MODEL,
+      providers: {},
+      customProviders: {
+        local: {
+          type: "openai-chat-completions",
+          name: "Local",
+          baseURL: "http://localhost:11434/v1",
+          contextWindow: 100_000,
+          models: ["llama3"],
+        },
+      },
+      localAgent: { apiModel: "local:llama3" },
+    })
+  })
+
+  it.each(["", "not json", "null", "[]", '"str"', "42"])(
+    "returns null for empty, malformed, or non-object input (%s)",
+    (raw) => {
+      // Given an unusable stored string
+      // When parsed
+      // Then it returns null so callers fall back to defaults
+      expect(parseAiAssistantSettings(raw)).toBeNull()
+    },
+  )
 })

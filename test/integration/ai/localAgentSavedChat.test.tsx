@@ -43,6 +43,7 @@ import type {
   AgentUpdate,
 } from "../../../src/utils/localAgent/protocol"
 import type { MCPBridgeClient } from "../../../src/utils/mcp/MCPBridgeClient"
+import { EXPECTED_MCP_VERSION } from "../../../src/utils/mcp/protocolVersion"
 
 // The editor's chart library reads the pixel ratio at import time.
 vi.hoisted(() => {
@@ -97,7 +98,7 @@ const mockAgent = (
   bridge.channel = channel
   registerLocalAgentChannel(channel)
   deliver({
-    v: "0.6.0",
+    v: EXPECTED_MCP_VERSION,
     type: "agent_status",
     state: "ready",
     config: null,

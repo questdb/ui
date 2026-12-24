@@ -351,11 +351,15 @@ export const getAiPermissions = (
   }
 }
 
-export const readLiveAiAssistantSettings = (): AiAssistantSettings | null => {
+export const parseAiAssistantSettings = (
+  raw: string,
+): AiAssistantSettings | null => {
+  if (!raw) return null
   try {
-    const stored = getValue(StoreKey.AI_ASSISTANT_SETTINGS)
-    if (!stored) return null
-    const parsed = JSON.parse(stored) as AiAssistantSettings
+    const parsed = JSON.parse(raw) as AiAssistantSettings
+    if (!parsed || typeof parsed !== "object" || Array.isArray(parsed)) {
+      return null
+    }
     return {
       modelValueFormat: parsed.modelValueFormat,
       selectedModel: parsed.selectedModel,
@@ -369,6 +373,9 @@ export const readLiveAiAssistantSettings = (): AiAssistantSettings | null => {
     return null
   }
 }
+
+export const readLiveAiAssistantSettings = (): AiAssistantSettings | null =>
+  parseAiAssistantSettings(getValue(StoreKey.AI_ASSISTANT_SETTINGS))
 
 export const readLiveAiPermissions = (
   fallback: Permissions,

@@ -47,7 +47,7 @@ const createFakeBridge = () => {
     deliver: (msg: AgentOutboundMessage) => deliver(msg),
     update: (update: AgentUpdate) =>
       deliver({
-        v: "0.6.0",
+        v: EXPECTED_MCP_VERSION,
         type: "agent_update",
         conversationId: CONVERSATION_ID,
         turnId: turnId(),
@@ -55,7 +55,7 @@ const createFakeBridge = () => {
       }),
     endTurn: (result: AgentTurnResult, forTurn = turnId()) =>
       deliver({
-        v: "0.6.0",
+        v: EXPECTED_MCP_VERSION,
         type: "agent_turn_end",
         conversationId: CONVERSATION_ID,
         turnId: forTurn,
@@ -846,7 +846,7 @@ describe("runLocalAgentTurn", () => {
     // When the agent streams prose, asks a question, gets an answer, and continues with null messageId
     bridge.update({ kind: "message_chunk", messageId: null, text: "Before." })
     bridge.deliver({
-      v: "0.6.0",
+      v: EXPECTED_MCP_VERSION,
       type: "agent_question",
       conversationId: CONVERSATION_ID,
       requestId: "q1",
@@ -906,7 +906,7 @@ describe("runLocalAgentTurn", () => {
       text: "```sql\nSELECT 42",
     })
     bridge.deliver({
-      v: "0.6.0",
+      v: EXPECTED_MCP_VERSION,
       type: "agent_question",
       conversationId: CONVERSATION_ID,
       requestId: "q1",

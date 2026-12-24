@@ -8,10 +8,11 @@ import {
   DRAWER_ESCAPE_CLAIM,
   DRAWER_ESCAPE_EVENT,
 } from "../../../components/Drawer/escapeClaim"
+import { EXPECTED_MCP_VERSION } from "../../../utils/mcp/protocolVersion"
 import { LinkRequestCard } from "./LinkRequestCard"
 
 const question = {
-  v: "0.6.0",
+  v: EXPECTED_MCP_VERSION,
   type: "agent_question" as const,
   requestId: "r1",
   conversationId: "c1",
