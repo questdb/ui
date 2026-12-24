@@ -186,7 +186,7 @@ const catalogServer = () => {
         return Response.json(
           raw([{ ddl: `CREATE TABLE '${name}' (timestamp TIMESTAMP);` }]),
         )
-      if (query.startsWith("(show parameters)"))
+      if (query.includes("SHOW PARAMETERS"))
         return Response.json(
           raw([{ property_path: "cairo.sql.copy.root", value: "" }]),
         )

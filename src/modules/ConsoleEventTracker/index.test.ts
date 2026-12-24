@@ -154,7 +154,28 @@ describe("start", () => {
     import.meta.env.MODE = "production"
 
     await start(mockConfig)
-    expect(mockStartPipeline).toHaveBeenCalledWith(mockConfig)
+    expect(mockStartPipeline).toHaveBeenCalledWith(mockConfig, stop)
+
+    import.meta.env.MODE = originalMode
+  })
+
+  it("stops recording events once the pipeline finds the consent withdrawn", async () => {
+    // Given a started tracker
+    const originalMode = import.meta.env.MODE
+    import.meta.env.MODE = "production"
+    await start(mockConfig)
+    const [, onDisabled] = mockStartPipeline.mock.calls[0] as [
+      unknown,
+      () => void,
+    ]
+
+    // When the server reports telemetry disabled
+    onDisabled()
+    await trackEvent("query.exec")
+
+    // Then the pipeline stops and no event is stored for a later upload
+    expect(mockStopPipeline).toHaveBeenCalled()
+    expect(await db.events.count()).toBe(0)
 
     import.meta.env.MODE = originalMode
   })

@@ -1,7 +1,8 @@
 import { TelemetryTable } from "../consts"
 import type { TelemetryConfigShape } from "../store/Telemetry/types"
+import { Type, type Options } from "./questdb/types"
+import { getServerParameters } from "./questdb/serverParameters"
 import type { Client } from "./questdb/client"
-import type { Options } from "./questdb/types"
 
 // Housekeeping must not renew an idle login or count as user execution.
 export const TELEMETRY_QUERY_OPTIONS = {
@@ -10,20 +11,59 @@ export const TELEMETRY_QUERY_OPTIONS = {
 } as const satisfies Options
 
 // The startup read runs once per console, right after the auth check, like
-// the build version read: the login is not idle, and nothing retries the read.
-// Refused near expiry or after a failed renewal (e.g. every login of a token
-// that lives under 30 seconds), it would leave Metrics unavailable until the
-// next login. So it may renew the session like the console's other reads.
+// the build version read: the login is not idle, and only a lost connection
+// retries the read. Refused near expiry or after a failed renewal (e.g. every
+// login of a token that lives under 30 seconds), it would leave Metrics
+// unavailable until the next login. So it may renew the session like the
+// console's other reads.
 export const TELEMETRY_STARTUP_QUERY_OPTIONS = {
   background: true,
 } as const satisfies Options
 
-// Shared by startup telemetry and the instance-settings save path.
-export const queryTelemetryConfig = (
+// Report each successful delivery independently. A lost report must not
+// retry an accepted upload or prevent the next check.
+export const reportTelemetryDelivered = (quest: Pick<Client, "queryRaw">) => {
+  void quest
+    .queryRaw("select 1", {
+      ...TELEMETRY_QUERY_OPTIONS,
+      telemetry: "delivered",
+    })
+    .catch(() => {})
+}
+
+// Complete shutdown stops updating telemetry_config, so even its last enabled
+// row cannot grant permission. Distinguish opt-out from a failed read (retry).
+export const readTelemetryConfig = async (
   quest: Pick<Client, "query">,
   options: Options = TELEMETRY_QUERY_OPTIONS,
-) =>
-  quest.query<TelemetryConfigShape>(
-    `${TelemetryTable.CONFIG} limit -1`,
-    options,
+) => {
+  const [result, parameters] = await Promise.all([
+    quest.query<TelemetryConfigShape>(
+      `${TelemetryTable.CONFIG} limit -1`,
+      options,
+    ),
+    getServerParameters(quest, options),
+  ])
+  const disabled = parameters.disableCompletely
+  // Like the server (Boolean.parseBoolean), read any value but "true" as false.
+  // A missing or ambiguous value still cannot grant permission.
+  if (disabled?.toLowerCase() === "true") return
+  if (
+    typeof disabled !== "string" ||
+    result.type !== Type.DQL ||
+    result.count !== 1 ||
+    result.data.length !== 1 ||
+    typeof result.data[0].id !== "string" ||
+    !result.data[0].id ||
+    typeof result.data[0].enabled !== "boolean"
   )
+    throw new Error("Cannot verify telemetry configuration")
+
+  const prefix = parameters.systemTablePrefix
+  // Keep local parameters out of the config sent to the collector.
+  const walTable =
+    typeof prefix === "string" && !prefix.includes('"')
+      ? `${prefix}telemetry_wal`
+      : undefined
+  return { config: result.data[0], walTable }
+}

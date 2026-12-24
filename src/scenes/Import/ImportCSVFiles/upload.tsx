@@ -5,7 +5,7 @@ import { DropBox } from "./dropbox"
 import { Search2 } from "../../../components/icons"
 import { Import } from "../../../components/icons/import"
 import { Box, Button, Text, Heading } from "../../../components"
-import { Parameter } from "../../../utils"
+import { getCopyEnabled } from "../../../utils/questdb/serverParameters"
 import { QuestContext } from "../../../providers"
 
 const UploadIcon = styled(Import).attrs({ size: "60px" })`
@@ -60,24 +60,11 @@ export const Upload = ({
   const [copyEnabled, setCopyEnabled] = useState(false)
   const uploadInputRef = useRef<HTMLInputElement | null>(null)
 
-  const enableCopyIfParamExists = async () => {
-    try {
-      const result = await quest.query<Parameter>(
-        `(show parameters) where property_path ilike 'cairo.sql.copy.root'`,
-        { background: true },
-      )
-      if (result.type === "dql" && result.count > 0) {
-        setCopyEnabled(
-          result.data[0].value !== null && result.data[0].value !== "null",
-        )
-      }
-    } catch (ex) {
-      return
-    }
-  }
   useEffect(() => {
-    void enableCopyIfParamExists()
-  }, [])
+    void getCopyEnabled(quest)
+      .then(setCopyEnabled)
+      .catch(() => setCopyEnabled(false))
+  }, [quest])
 
   return (
     <DropBox

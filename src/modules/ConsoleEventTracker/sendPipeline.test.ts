@@ -1,4 +1,5 @@
 import "fake-indexeddb/auto"
+import { parameterRows } from "../../test/serverParameters"
 import { vi, describe, it, expect, beforeEach, afterEach } from "vitest"
 import type { MockInstance } from "vitest"
 import type { _internals as InternalsType } from "./sendPipeline"
@@ -44,8 +45,15 @@ vi.hoisted(() => {
   }
 })
 
-vi.mock("../../consts", () => ({
+vi.mock("../../consts", async (importOriginal) => ({
+  ...(await importOriginal<object>()),
   API: "https://test.questdb.io",
+}))
+
+const { mockQuery } = vi.hoisted(() => ({ mockQuery: vi.fn() }))
+
+vi.mock("../../utils/questdb/queryClient", () => ({
+  questClient: { query: mockQuery },
 }))
 
 let _internals: typeof InternalsType
@@ -67,6 +75,22 @@ const mockConfig = {
   instance_type: "",
   instance_desc: "",
 }
+
+const telemetryConfigResult = (enabled: boolean) => ({
+  type: "dql",
+  count: 1,
+  columns: [],
+  data: [{ ...mockConfig, enabled }],
+})
+
+const serverResponse =
+  (enabled: boolean, completelyOff = false) =>
+  (sql: string) =>
+    Promise.resolve(
+      sql.includes("SHOW PARAMETERS")
+        ? { type: "dql", count: 3, data: parameterRows(completelyOff) }
+        : telemetryConfigResult(enabled),
+    )
 
 const mockCheckLatestResponse = (lastUpdated: number | null) =>
   new Response(
@@ -99,6 +123,7 @@ beforeEach(async () => {
   fetchSpy = vi
     .spyOn(global, "fetch")
     .mockRejectedValue(new Error("unmocked fetch"))
+  mockQuery.mockImplementation(serverResponse(true))
 
   // Replace backoff with a no-op so tests run instantly
   originalBackoff = _internals.backoff
@@ -202,6 +227,44 @@ describe("run — happy path", () => {
         Object.defineProperty(globalThis, "navigator", originalNavigator)
       }
     }
+  })
+})
+
+describe("run — telemetry consent", () => {
+  it.each([false, true])(
+    "stops before the cursor lookup on opt-out (completely=%s)",
+    async (completely) => {
+      // Given an event to send and a server restarted with telemetry off
+      await db.events.add({ created: 100, name: "query.exec" })
+      mockQuery.mockImplementation(serverResponse(completely, completely))
+      _internals.setConfig(mockConfig)
+
+      // When the pipeline runs
+      await _internals.run()
+
+      // Then nothing reaches the telemetry endpoint, and the pipeline stops
+      expect(fetchSpy).not.toHaveBeenCalled()
+      expect(_internals.stopped).toBe(true)
+    },
+  )
+
+  it("keeps events until the consent can be read again", async () => {
+    // Given an event to send while the server cannot be reached
+    await db.events.add({ created: 100, name: "query.exec" })
+    mockQuery.mockRejectedValueOnce(new TypeError("Failed to fetch"))
+    _internals.setConfig(mockConfig)
+
+    // When the pipeline runs during and after the outage
+    await _internals.run()
+    const sentDuringOutage = fetchSpy.mock.calls.length
+    mockFullCycle()
+    await _internals.run()
+
+    // Then it sends only after reading that telemetry is still enabled
+    expect(sentDuringOutage).toBe(0)
+    expect(_internals.stopped).toBe(false)
+    expect(fetchSpy).toHaveBeenCalledTimes(2)
+    expect(await db.events.count()).toBe(0)
   })
 })
 
@@ -356,9 +419,50 @@ describe("run — IDB cleanup failure", () => {
 
     deleteSpy.mockRestore()
   })
+
+  it("drops events the collector already has, so the interval stops retrying them", async () => {
+    // Given events left behind by a cleanup that failed after their upload
+    await db.events.add({ created: 100, name: "a" })
+    await db.events.add({ created: 200, name: "b" })
+    fetchSpy.mockResolvedValueOnce(mockCheckLatestResponse(200))
+    _internals.setConfig(mockConfig)
+
+    // When the pipeline runs
+    await _internals.run()
+
+    // Then it sends nothing again and leaves no event for the next run
+    expect(fetchSpy).toHaveBeenCalledOnce()
+    expect(await db.events.count()).toBe(0)
+  })
 })
 
 describe("run — stopPipeline", () => {
+  it("does not recheck telemetry after stopping during retry backoff", async () => {
+    // Given a failed cursor lookup
+    _internals.setConfig(mockConfig)
+    fetchSpy.mockResolvedValueOnce(mockSendResponse(503))
+    _internals.backoff = (attempt) => {
+      if (attempt === 1) stopPipeline()
+      return Promise.resolve()
+    }
+
+    // When the tracker stops before the next attempt
+    await _internals.run()
+
+    // Then only the initial attempt read the config and contacted the collector
+    expect(_internals.stopped).toBe(true)
+    expect(mockQuery).toHaveBeenCalledTimes(2)
+    expect(mockQuery).toHaveBeenCalledWith("telemetry_config limit -1", {
+      background: true,
+      refreshAuth: false,
+    })
+    expect(mockQuery).toHaveBeenCalledWith(
+      expect.stringContaining("SHOW PARAMETERS"),
+      { background: true, refreshAuth: false },
+    )
+    expect(fetchSpy).toHaveBeenCalledOnce()
+  })
+
   it("stops retrying when stopPipeline is called", async () => {
     await db.events.add({ created: 100, name: "a" })
 
@@ -409,6 +513,7 @@ describe("run — ongoing guard", () => {
     await _internals.run()
 
     // Resolve first run's checkLatest, then let it complete
+    await vi.waitFor(() => expect(fetchSpy).toHaveBeenCalledOnce())
     fetchSpy.mockResolvedValueOnce(mockSendResponse(200))
     resolveFirst(mockCheckLatestResponse(0))
     await firstRun

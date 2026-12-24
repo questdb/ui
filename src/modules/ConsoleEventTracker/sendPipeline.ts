@@ -4,6 +4,8 @@ import { API as DEFAULT_API } from "../../consts"
 const API: string =
   (import.meta.env.VITE_TELEMETRY_DEV as string) || DEFAULT_API
 import { StoreKey } from "../../utils/localStorage/types"
+import { questClient } from "../../utils/questdb/queryClient"
+import { readTelemetryConfig } from "../../utils/telemetryQueries"
 import * as telemetryDb from "./db"
 import type { TelemetryConfigShape } from "../../store/Telemetry/types"
 
@@ -104,6 +106,7 @@ let stopped = false
 let ongoing = false
 let checkAttempt = 0
 let sendAttempt = 0
+let onDisabled = () => stopPipeline()
 
 const run = async (): Promise<void> => {
   if (!config?.id || ongoing) return
@@ -114,6 +117,19 @@ const run = async (): Promise<void> => {
   while (!sent && !stopped) {
     const attempt = Math.max(checkAttempt, sendAttempt)
     await backoff(attempt)
+    if (stopped) break
+
+    let current
+    try {
+      current = await readTelemetryConfig(questClient)
+    } catch {
+      break
+    }
+    if (stopped) break
+    if (!current?.config.enabled) {
+      onDisabled()
+      break
+    }
 
     let cursor: number | null = null
     try {
@@ -132,7 +148,12 @@ const run = async (): Promise<void> => {
     if (stopped) break
 
     const entries = await telemetryDb.getEntriesAfter(cursor, MAX_BATCH_SIZE)
-    if (entries.length === 0 || stopped) break
+    if (stopped) break
+    if (entries.length === 0) {
+      // Events up to the cursor were delivered already, or would never be sent.
+      await telemetryDb.deleteEntriesUpTo(cursor)
+      break
+    }
 
     try {
       const { ok, status } = await sendEntries(entries, clientId)
@@ -158,8 +179,12 @@ const run = async (): Promise<void> => {
   ongoing = false
 }
 
-export const startPipeline = (telemetryConfig: TelemetryConfigShape): void => {
+export const startPipeline = (
+  telemetryConfig: TelemetryConfigShape,
+  stopTracking: () => void,
+): void => {
   config = telemetryConfig
+  onDisabled = stopTracking
   stopped = false
   ongoing = false
   checkAttempt = 0

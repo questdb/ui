@@ -18,6 +18,7 @@ import { Subject } from "rxjs"
 import { takeUntil } from "rxjs/operators"
 import { ThemeProvider } from "styled-components"
 import { darkTheme } from "../../../src/theme"
+import { parameterResponse } from "../../../src/test/serverParameters"
 import rootReducer from "../../../src/store/reducers"
 import rootEpic from "../../../src/store/epics"
 import selectors from "../../../src/store/selectors"
@@ -51,12 +52,17 @@ afterEach(() => {
 })
 
 describe("Authenticated telemetry startup", () => {
-  for (const [release, enabled] of [
-    ["OSS", false],
-    ["EE", false],
-    ["OSS", true],
+  for (const [release, enabled, completelyOff] of [
+    ["OSS", false, false],
+    ["EE", false, false],
+    ["OSS", true, false],
+    ["EE", true, false],
+    ["OSS", false, true],
+    ["OSS", true, true],
+    ["EE", true, true],
+    ["EE", false, true],
   ] as const) {
-    it(`${release} ${enabled ? "starts enabled telemetry with server metadata" : "does not upload disabled SQL or console events"}`, async () => {
+    it(`${release} respects enabled=${enabled} and disable.completely=${completelyOff} after authentication`, async () => {
       // Given
       vi.useFakeTimers({
         toFake: [
@@ -71,6 +77,7 @@ describe("Authenticated telemetry startup", () => {
         path: string
         body: Record<string, unknown>
         sql: string | null
+        delivery: string | null
       }> = []
       let authenticate!: () => void
       const authentication = new Promise<void>((resolve) => {
@@ -86,6 +93,7 @@ describe("Authenticated telemetry startup", () => {
               ? (JSON.parse(init.body as string) as Record<string, unknown>)
               : {},
             sql: url.searchParams.get("query"),
+            delivery: url.searchParams.get("telemetry"),
           })
           if (url.pathname === "/settings")
             return Response.json({
@@ -103,6 +111,8 @@ describe("Authenticated telemetry startup", () => {
           if (url.pathname === "/exec") {
             const sql = url.searchParams.get("query")
             if (sql === "SELECT 1") await authentication
+            if (sql?.includes("SHOW PARAMETERS"))
+              return parameterResponse(completelyOff)
             if (sql === "telemetry_config limit -1")
               return Response.json({
                 columns: ["id", "enabled", "version", "os", "package"].map(
@@ -160,16 +170,47 @@ describe("Authenticated telemetry startup", () => {
         ),
       ).toHaveLength(0)
 
+      expect(requests.some((r) => r.sql?.includes("SHOW PARAMETERS"))).toBe(
+        false,
+      )
       // When
       act(() => authenticate())
+      const byPath = (path: string) =>
+        requests.filter((request) => request.path === path)
+      const parameterReads = () =>
+        requests.filter((r) => r.sql?.includes("SHOW PARAMETERS"))
+
+      // Then the last persisted config must not authorize any collector call.
+      if (completelyOff) {
+        await vi.waitFor(() =>
+          expect(
+            requests.some((r) => r.sql === "telemetry_config limit -1"),
+          ).toBe(true),
+        )
+        await trackEvent("help_open")
+        await act(async () => {
+          await vi.advanceTimersByTimeAsync(3_600_001)
+        })
+        expect(
+          requests.filter(
+            (r) =>
+              [
+                "/config",
+                "/add-ent",
+                "/add",
+                "/console-events-config",
+                "/add-console-events",
+              ].includes(r.path) || r.delivery,
+          ),
+        ).toEqual([])
+        expect(parameterReads()).toHaveLength(1)
+        expect(store.getState().telemetry.config).toBeUndefined()
+        return
+      }
       await vi.waitFor(() =>
         expect(store.getState().telemetry.config?.id).toBe("mock-id-123"),
       )
-
-      // Then
       expect(document.querySelector("output")).toHaveTextContent("mock-id-123")
-      const byPath = (path: string) =>
-        requests.filter((request) => request.path === path)
       if (enabled) {
         await vi.waitFor(() => expect(byPath("/config")).toHaveLength(1))
         await vi.waitFor(() =>
@@ -192,8 +233,32 @@ describe("Authenticated telemetry startup", () => {
         await vi.advanceTimersByTimeAsync(3_600_001)
       })
       expect(byPath("/add")).toHaveLength(0)
+      if (enabled) expect(parameterReads().length).toBeGreaterThan(1)
+      else expect(parameterReads()).toHaveLength(1)
+      for (const { body } of [...byPath("/config"), ...byPath("/add-ent")])
+        expect(Object.keys(body).sort()).toEqual(
+          [
+            "id",
+            "enabled",
+            "version",
+            "os",
+            "package",
+            ...(body.sender ? ["sender", "releaseType"] : []),
+          ].sort(),
+        )
+      for (const { body } of byPath("/add-ent"))
+        expect(body.sender).toBe("console")
+      for (const { body } of byPath("/config"))
+        expect(body).not.toHaveProperty("sender")
+      // /config returns an invalid cursor, but a successful metadata upload
+      // still reports delivery independently of usage.
+      expect(requests.filter((r) => r.delivery === "delivered")).toHaveLength(
+        enabled || release === "EE" ? 1 : 0,
+      )
       expect(
-        requests.filter((request) => request.sql?.includes("with tel as")),
+        requests.filter((request) =>
+          request.sql?.includes("FROM telemetry WHERE"),
+        ),
       ).toHaveLength(0)
       if (!enabled) {
         expect(byPath("/config")).toHaveLength(0)

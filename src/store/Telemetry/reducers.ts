@@ -24,8 +24,6 @@
 
 import { TelemetryAction, TelemetryAT, TelemetryStateShape } from "../../types"
 
-const yearOffset = 24 * 60 * 60 * 1000 * 31 * 12
-
 export const initialState: TelemetryStateShape = {}
 
 const telemetry = (
@@ -37,19 +35,6 @@ const telemetry = (
       return {
         ...state,
         config: action.payload,
-      }
-    }
-
-    case TelemetryAT.SET_REMOTE_CONFIG: {
-      return {
-        ...state,
-        remoteConfig: {
-          cta: false,
-          lastUpdated: new Date(
-            new Date().getTime() - yearOffset,
-          ).toISOString(),
-          ...action.payload,
-        },
       }
     }
 

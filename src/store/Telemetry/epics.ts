@@ -23,30 +23,44 @@
  ******************************************************************************/
 
 import { Epic, ofType } from "redux-observable"
+import { defer, EMPTY, merge, of, timer, Observable } from "rxjs"
 import {
-  delay,
-  map,
-  switchMap,
-  withLatestFrom,
-  retryWhen,
-  tap,
   catchError,
-  scan,
-  delayWhen,
+  filter,
+  ignoreElements,
+  map,
+  mergeMap,
+  repeat,
+  retry,
+  switchMap,
   takeUntil,
+  takeWhile,
+  tap,
 } from "rxjs/operators"
-import {
-  defer,
-  EMPTY,
-  from,
-  NEVER,
-  of,
-  timer,
-  throwError,
-  Observable,
-} from "rxjs"
+import { API } from "../../consts"
 import { authSessionState } from "../../modules/OAuth2/authSessionState"
 import { isSessionEnded } from "../../modules/OAuth2/session"
+import actions from "../actions"
+import {
+  StoreAction,
+  StoreShape,
+  TelemetryAction,
+  TelemetryAT,
+  TelemetryConfigShape,
+} from "../../types"
+import { fromFetch } from "../../utils/fromFetch"
+import * as QuestDB from "../../utils/questdb"
+import { questClient as quest } from "../../utils/questdb/queryClient"
+import {
+  sendServerInfoTelemetry,
+  getTelemetryTimestamp,
+} from "../../utils/telemetry"
+import {
+  readTelemetryConfig,
+  reportTelemetryDelivered,
+  TELEMETRY_STARTUP_QUERY_OPTIONS,
+} from "../../utils/telemetryQueries"
+import { readBatch } from "./usage"
 
 const sessionEnded$ = new Observable<void>((subscriber) =>
   authSessionState.onEnd(() => subscriber.next()),
@@ -55,31 +69,17 @@ const sessionEnded$ = new Observable<void>((subscriber) =>
 const MAX_RETRIES = 5
 const RETRY_BASE_DELAY_MS = 1000
 const RETRY_MAX_DELAY_MS = 30000
-const TELEMETRY_INTERVAL_MS = 36e5 // 1 hour
+const TELEMETRY_INTERVAL_MS = 36e5
+const METADATA_INTERVAL_MS = 24 * TELEMETRY_INTERVAL_MS
 
-import { API, TelemetryTable } from "../../consts"
-import actions from "../actions"
-import selectors from "../selectors"
-import {
-  StoreAction,
-  StoreShape,
-  TelemetryAction,
-  TelemetryAT,
-} from "../../types"
+const retryDelay = (attempt: number) =>
+  timer(Math.min(RETRY_BASE_DELAY_MS * 2 ** (attempt - 1), RETRY_MAX_DELAY_MS))
 
-import { fromFetch } from "../../utils"
-import * as QuestDB from "../../utils/questdb"
-import { questClient as quest } from "../../utils/questdb/queryClient"
-import {
-  sendServerInfoTelemetry,
-  getTelemetryTimestamp,
-} from "../../utils/telemetry"
-
-import {
-  queryTelemetryConfig,
-  TELEMETRY_QUERY_OPTIONS,
-  TELEMETRY_STARTUP_QUERY_OPTIONS,
-} from "../../utils/telemetryQueries"
+const isConnectionError = (error: unknown) =>
+  !!error &&
+  typeof error === "object" &&
+  "connectionError" in error &&
+  error.connectionError === true
 
 export const getServerInfo: Epic<StoreAction, TelemetryAction, StoreShape> = (
   action$,
@@ -87,198 +87,164 @@ export const getServerInfo: Epic<StoreAction, TelemetryAction, StoreShape> = (
   action$.pipe(
     ofType<StoreAction, TelemetryAT.START>(TelemetryAT.START),
     switchMap(() =>
-      from(queryTelemetryConfig(quest, TELEMETRY_STARTUP_QUERY_OPTIONS)).pipe(
+      defer(() =>
+        readTelemetryConfig(quest, TELEMETRY_STARTUP_QUERY_OPTIONS),
+      ).pipe(
+        // Without the config, Metrics stays unavailable until the next login.
+        retry({
+          count: MAX_RETRIES,
+          delay: (error: unknown, attempt) => {
+            if (!isConnectionError(error)) throw error
+            return retryDelay(attempt)
+          },
+        }),
         // Keep the root epic alive so a later login/START can retry.
         catchError(() => EMPTY),
         takeUntil(sessionEnded$),
       ),
     ),
-    switchMap((response) => {
-      if (response.type === QuestDB.Type.DQL) {
-        return of(actions.telemetry.setConfig(response.data[0]))
-      }
-
-      return NEVER
-    }),
+    map((current) =>
+      actions.telemetry.setConfig(current?.config, current?.walTable),
+    ),
   )
 
-export const getLatestTelemetryTimestamp: Epic<
-  StoreAction,
-  TelemetryAction,
-  StoreShape
-> = (action$, state$) =>
-  action$.pipe(
-    ofType<StoreAction, TelemetryAT.SET_CONFIG>(TelemetryAT.SET_CONFIG),
-    withLatestFrom(state$),
-    switchMap(([_, state]) => {
-      const serverInfo = selectors.telemetry.getConfig(state)
-      if (serverInfo) {
-        void sendServerInfoTelemetry(serverInfo)
-      }
-      return getTelemetryTimestamp(serverInfo).pipe(takeUntil(sessionEnded$))
-    }),
-    map((response) => {
-      // Start the loop even if fetching remote config fails.
-      // startTelemetry will handle missing lastUpdated by scheduling next check.
-      return actions.telemetry.setRemoteConfig(
-        response.error ? {} : response.data,
+class UploadError extends Error {}
+
+const sendUsage = (
+  id: string,
+  walTable: string,
+  { columns, dataset }: Pick<QuestDB.RawDqlResult, "columns" | "dataset">,
+) =>
+  // A restart during the query or retry backoff can change consent or identity.
+  defer(() => readTelemetryConfig(quest)).pipe(
+    switchMap((current) => {
+      if (!current?.config.enabled) return of(false)
+      const { config } = current
+      if (config.id !== id || current.walTable !== walTable) return EMPTY
+      const { version, os, package: pkg } = config
+      return fromFetch<{ _: void }>(
+        `${API}/add`,
+        {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({
+            sender: "console",
+            columns,
+            dataset,
+            id,
+            version,
+            os,
+            package: pkg,
+          }),
+        },
+        false,
+      ).pipe(
+        map((response) => {
+          if (response.error) throw new UploadError("Telemetry request failed")
+          return true
+        }),
       )
     }),
+    retry({
+      count: MAX_RETRIES,
+      delay: (error: unknown, attempt) => {
+        if (!(error instanceof UploadError)) throw error
+        return retryDelay(attempt)
+      },
+    }),
   )
+
+const sendMetadata = (config: TelemetryConfigShape) =>
+  defer(() => sendServerInfoTelemetry(config, quest)).pipe(
+    tap((sent) => {
+      if (sent) reportTelemetryDelivered(quest)
+    }),
+    catchError(() => EMPTY),
+    ignoreElements(),
+  )
+
+const usageLoop = (
+  initialConfig: TelemetryConfigShape,
+  initialWalTable?: string,
+) => {
+  let first = true
+  // The server skips its daily metadata upload while this page reports
+  // deliveries. metadata$ uploads metadata when this loop starts.
+  let metadataSentAt = Date.now()
+  const dailyMetadata = (config: TelemetryConfigShape) => {
+    if (Date.now() - metadataSentAt < METADATA_INTERVAL_MS) return EMPTY
+    metadataSentAt = Date.now()
+    return sendMetadata(config)
+  }
+  return defer(() => {
+    if (!first) return readTelemetryConfig(quest)
+    first = false
+    return of({ config: initialConfig, walTable: initialWalTable })
+  }).pipe(
+    switchMap((current) => {
+      if (!current?.config.enabled) return of(false)
+      const { config, walTable } = current
+      if (!walTable) return dailyMetadata(config)
+      return merge(
+        dailyMetadata(config),
+        getTelemetryTimestamp(config).pipe(
+          switchMap((since) => readBatch(quest, walTable, since)),
+          switchMap((batch) => {
+            // Only a verified empty check or a successful upload reports delivery.
+            if (!batch) return EMPTY
+            return batch.dataset.length
+              ? sendUsage(config.id, walTable, batch)
+              : of(true)
+          }),
+        ),
+      )
+    }),
+    catchError((error: unknown) =>
+      error &&
+      typeof error === "object" &&
+      (("status" in error && error.status === 401) || isSessionEnded(error))
+        ? of(false)
+        : EMPTY,
+    ),
+    // Wait after completion; never overlap cycles or retain a browser cursor.
+    repeat({ delay: TELEMETRY_INTERVAL_MS }),
+    takeWhile((enabled) => enabled),
+    tap(() => reportTelemetryDelivered(quest)),
+  )
+}
 
 export const startTelemetry: Epic<StoreAction, TelemetryAction, StoreShape> = (
   action$,
-  state$,
-) =>
-  action$.pipe(
-    ofType<StoreAction, TelemetryAT.SET_REMOTE_CONFIG>(
-      TelemetryAT.SET_REMOTE_CONFIG,
-    ),
-    withLatestFrom(state$),
-    switchMap(([_, state]) => {
-      const remoteConfig = selectors.telemetry.getRemoteConfig(state)
-
-      if (!remoteConfig?.lastUpdated) {
-        // No lastUpdated yet, schedule next check in 1 hour
-        return of({ type: "skip" as const, remoteConfig })
-      }
-
-      const ts = new Date(remoteConfig.lastUpdated).toISOString()
-      return from(
-        quest.queryRaw(
-          `with tel as (
-            SELECT cast(created as long), event, origin
-            FROM ${TelemetryTable.MAIN}
-            WHERE created > '${ts}'
-            LIMIT -10000
-          )
-          SELECT cast(created as long), cast(1000 as short), cast(case when sm >= 0 then sm else 32767 end as short) FROM (
-            SELECT created, cast(ceil(sum(rowCount) / 1000.0) as short) sm
-            FROM ${TelemetryTable.WAL}
-            WHERE created > '${ts}' and rowCount > 0
-            SAMPLE BY 1h align to calendar
-          )
-          UNION ALL
-          SELECT cast(created as long), cast(2000 as short), cast(case when sm >= 0 then sm else 32767 end as short) FROM (
-            SELECT created, cast(count() as short) sm
-            FROM ${TelemetryTable.WAL}
-            WHERE created > '${ts}' and rowCount > 0
-            SAMPLE BY 1h align to calendar
-          )
-          UNION ALL
-          SELECT cast(created as long), cast(3000 as short), cast(case when sm >= 0 then sm else 32767 end as short) FROM (
-            SELECT created, cast(max(latency) / 1000.0 as short) sm
-            FROM ${TelemetryTable.WAL}
-            WHERE created > '${ts}' and rowCount > 0
-            SAMPLE BY 1h align to calendar
-           )
-           UNION ALL
-           SELECT * FROM tel
-           `
-            .replace(/\s+/g, " ")
-            .trim(),
-          TELEMETRY_QUERY_OPTIONS,
-        ),
-      ).pipe(
-        map((result) => ({ type: "data" as const, result, remoteConfig })),
-        // Keep the root listener alive for a later login, but stop the old
-        // session's loop on authentication failure. Transient failures retry.
-        catchError((error: unknown) =>
-          error &&
-          typeof error === "object" &&
-          (("status" in error && error.status === 401) || isSessionEnded(error))
-            ? of({ type: "stop" as const })
-            : of({ type: "skip" as const, remoteConfig }),
-        ),
-        takeUntil(sessionEnded$),
-      )
-    }),
-    withLatestFrom(state$),
-    switchMap(([payload, state]) => {
-      if (payload.type === "stop") return EMPTY
-      const config = selectors.telemetry.getConfig(state)
-
-      if (payload.type === "skip") {
-        // No lastUpdated, schedule next check
-        return of(null).pipe(
-          delay(TELEMETRY_INTERVAL_MS),
-          takeUntil(sessionEnded$),
-          map(() =>
-            actions.telemetry.setRemoteConfig(payload.remoteConfig ?? {}),
-          ),
-        )
-      }
-
-      const { result, remoteConfig } = payload
-
-      if (
-        config?.id != null &&
-        result.type === QuestDB.Type.DQL &&
-        result.count > 0
-      ) {
-        return defer(() =>
-          fromFetch<{ _: void }>(
-            `${API}/add`,
-            {
-              method: "POST",
-              headers: {
-                "Content-Type": "application/json",
-              },
-              body: JSON.stringify({
-                columns: result.columns,
-                dataset: result.dataset,
-                id: config.id,
-                version: config.version,
-                os: config.os,
-                package: config.package,
-              }),
-            },
-            false,
-          ),
-        ).pipe(
-          tap((response) => {
-            if (response.error) {
-              throw new Error("Telemetry request failed")
-            }
-          }),
-          retryWhen((errors) =>
-            errors.pipe(
-              scan((retryCount) => retryCount + 1, 0),
-              delayWhen((retryCount) => {
-                if (retryCount > MAX_RETRIES) {
-                  return throwError(() => new Error("Max retries exceeded"))
-                }
-                const delayMs = Math.min(
-                  RETRY_BASE_DELAY_MS * Math.pow(2, retryCount - 1),
-                  RETRY_MAX_DELAY_MS,
-                )
-                return timer(delayMs)
-              }),
-            ),
-          ),
-          map(() => {
-            const timestamp = result.dataset[result.count - 1][0] as string
-            return { ...remoteConfig, lastUpdated: timestamp }
-          }),
-          catchError(() => of(remoteConfig)),
-          delay(TELEMETRY_INTERVAL_MS),
-          takeUntil(sessionEnded$),
-          map((cfg) => actions.telemetry.setRemoteConfig(cfg ?? {})),
-        )
-      }
-
-      // No data to send, but still schedule next check in 1 hour
-      return of(null).pipe(
-        delay(TELEMETRY_INTERVAL_MS),
-        takeUntil(sessionEnded$),
-        map(() => actions.telemetry.setRemoteConfig(remoteConfig ?? {})),
-      )
-    }),
+) => {
+  const config$ = action$.pipe(
+    ofType<StoreAction, TelemetryAT.SET_CONFIG>(TelemetryAT.SET_CONFIG),
   )
+
+  // Retry can reload the same config while an earlier metadata upload is
+  // still in flight. Report both successes, but keep only one usage loop.
+  const metadata$ = config$.pipe(
+    mergeMap(({ payload: config }) =>
+      config
+        ? sendMetadata(config).pipe(
+            takeUntil(sessionEnded$),
+            takeUntil(
+              config$.pipe(filter((next) => next.payload?.id !== config.id)),
+            ),
+          )
+        : EMPTY,
+    ),
+  )
+  const usage$ = config$.pipe(
+    switchMap(({ payload: config, walTable }) =>
+      config?.enabled
+        ? usageLoop(config, walTable).pipe(takeUntil(sessionEnded$))
+        : EMPTY,
+    ),
+  )
+  return merge(metadata$, usage$).pipe(ignoreElements())
+}
 
 export default [
   getServerInfo,
-  ...(import.meta.env.MODE === "development"
-    ? []
-    : [getLatestTelemetryTimestamp, startTelemetry]),
+  ...(import.meta.env.MODE === "development" ? [] : [startTelemetry]),
 ]
