@@ -25,7 +25,7 @@ import {
   validateBufferSchema,
 } from "../../../src/scenes/Editor/Monaco/importTabs"
 import { Notebook } from "../../../src/scenes/Editor/Notebook"
-import { createValidateWithGlobals } from "../../../src/scenes/Editor/Notebook/declareUtils"
+import { createImportValidateFor } from "../../../src/utils/notebooks/importRunValidation"
 import { NotebookToolbar } from "../../../src/scenes/Editor/Notebook/NotebookToolbar"
 import { NotebookWorkspaceBridge } from "../../../src/scenes/Editor/Notebook/NotebookWorkspaceBridge"
 import { useSharedNotebookLink } from "../../../src/scenes/Editor/useSharedNotebookLink"
@@ -960,13 +960,12 @@ it("imports Preview but not Fullscreen, runs marked reads once on live open, and
     },
   }
   expect(validateBufferSchema([raw])).toBe(true)
-  const imported = sanitizeBuffer(raw)
+  const { buffer: imported } = sanitizeBuffer(raw, [])
   const id = await db.buffers.add(imported)
   await act(() =>
     requestImportedNotebookRuns([{ ...imported, id }], {
       candidatesOf: () => cellsShowingResults(raw.notebookViewState.cells),
-      validateFor: (variables) =>
-        createValidateWithGlobals(server.quest, () => variables),
+      validateFor: createImportValidateFor(server.quest),
       run: editor.runImportedNotebookCells,
     }),
   )

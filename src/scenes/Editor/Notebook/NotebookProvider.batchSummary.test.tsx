@@ -8,10 +8,12 @@ import { renderComponent } from "../../../test/component"
 import {
   NotebookProvider,
   useNotebookActions,
-  useNotebookState,
   type NotebookActions,
-  type NotebookState,
 } from "./NotebookProvider"
+import {
+  useNotebookState,
+  type NotebookState,
+} from "../../../test/notebookState"
 import { QuestContext } from "../../../providers/QuestProvider"
 import { questClient } from "../../../utils/questdb/queryClient"
 import { QueryExecutionManager } from "../../../utils/questdb/queryExecutionManager"

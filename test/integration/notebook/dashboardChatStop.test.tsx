@@ -1,5 +1,6 @@
 // @vitest-environment jsdom
 import { READ_DETAILS_WITHHELD } from "../../../src/utils/tools/agentReadPolicy"
+import { heldValues } from "../../../src/scenes/Editor/Notebook/variables/variableSelection"
 import React from "react"
 import { act, fireEvent, screen, waitFor } from "@testing-library/react"
 import { expect, it, vi } from "vitest"
@@ -18,10 +19,9 @@ import {
 } from "../../../src/providers/AIStatusProvider"
 import { AIConversationProvider } from "../../../src/providers/AIConversationProvider"
 import { ChatInput } from "../../../src/scenes/Editor/AIChatWindow/ChatInput"
-import {
-  NotebookProvider,
-  useNotebookState,
-} from "../../../src/scenes/Editor/Notebook/NotebookProvider"
+import { NotebookProvider } from "../../../src/scenes/Editor/Notebook/NotebookProvider"
+import { useNotebookState } from "../../../src/test/notebookState"
+import { expressions } from "../../../src/test/variables"
 import { CellBottomContent } from "../../../src/scenes/Editor/Notebook/cells/CellBottomContent"
 import { useCellRefresh } from "../../../src/scenes/Editor/Notebook/cellRefresh/CellRefreshContext"
 import { CellRefreshEngine } from "../../../src/scenes/Editor/Notebook/cellRefresh/cellRefreshEngine"
@@ -57,7 +57,7 @@ const noop = () => undefined
 const bufferId = 908
 const gridId = "station-grid"
 const sourceId = "station-picker"
-const initialVars = [{ name: "station", value: "'east'" }]
+const initialVars = expressions({ station: "'east'" })
 const sourceSql =
   "select 'east' as station, 4 as reading union all select 'west', 9"
 const dependentSql = "select @station as station"
@@ -99,7 +99,9 @@ const Dashboard = () => {
   return (
     <>
       <Button onClick={reveal}>Reveal cells</Button>
-      <output data-testid="binding">{settings.variables?.[0]?.value}</output>
+      <output data-testid="binding">
+        {heldValues(settings.variables?.[0])[0]}
+      </output>
       {cells.map((cell) => (
         <CellBottomContent
           key={cell.id}
@@ -289,7 +291,7 @@ it("Chat Stop during mounted run validation cancels the run and its queued selec
   expect(dependentCalls()).toHaveLength(0)
 
   fireEvent.click(west)
-  expect(west).toHaveAttribute("aria-pressed", "true")
+  await waitFor(() => expect(west).toHaveAttribute("aria-pressed", "true"))
   expect(screen.getByTestId("binding")).toHaveTextContent("'west'")
   expect(variablesChanged).toHaveBeenCalledWith(false)
   expect(validationSignal?.aborted).toBe(false)

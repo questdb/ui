@@ -16,7 +16,7 @@ import { downloadQueryResult } from "../../../../utils/downloadQueryResult"
 import { useNotebookTelemetry } from "../useNotebookTelemetry"
 import { ConsoleEvent } from "../../../../modules/ConsoleEventTracker/events"
 import { useNotebookActions } from "../NotebookProvider"
-import { renderVariablesParameter } from "../declareUtils"
+import { savedVariablesParameter, variablesParameterFor } from "../declareUtils"
 import { ActionButton, ActionsBar, FreezeToggle } from "./styles"
 
 const preventFocusSteal = (e: React.MouseEvent) => e.preventDefault()
@@ -40,7 +40,7 @@ export const ResultActionsBar: React.FC<Props> = ({
   isRunning,
   onReRun,
 }) => {
-  const { getVariables } = useNotebookActions()
+  const { getCellDeclareEntries } = useNotebookActions()
   const trackEvent = useNotebookTelemetry(cellId)
   const [isCopied, setIsCopied] = useState(false)
 
@@ -87,11 +87,12 @@ export const ResultActionsBar: React.FC<Props> = ({
         : ConsoleEvent.GRID_CSV_DOWNLOAD,
       { source: "notebook" },
     )
-    downloadQueryResult(
-      data.query,
-      format,
-      renderVariablesParameter(getVariables())?.text,
-    )
+    // A restored result can be visible before the notebook has its values.
+    // Only legacy results need a fresh lookup.
+    const variables =
+      savedVariablesParameter(data.query, data.effectiveQuery) ??
+      variablesParameterFor(data.query, getCellDeclareEntries(cellId))?.text
+    downloadQueryResult(data.query, format, variables || undefined)
   }
 
   return (

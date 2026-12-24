@@ -49,6 +49,8 @@ vi.mock("../NotebookProvider", () => ({
     setVariableValues: () => undefined,
     updateSettings: () => undefined,
     getVariables: () => [],
+    declareVariables: () => undefined,
+    getCellDeclareEntries: () => [],
   }),
 }))
 vi.mock("../../../../modules/ConsoleEventTracker", () => ({
@@ -209,6 +211,7 @@ const QUERY_VARIATIONS = {
   // Role columns are each type's own (ROLES); a role chart redrawn with other
   // columns is a refresh of its axes.
   ohlc: [(_, q) => void (q.ohlc = q.ohlc && { ...q.ohlc, close: "open" })],
+  volume: [(_, q) => void (q.volume = "size")],
   heatmap: [
     (_, q) => void (q.heatmap = q.heatmap && { y: "side", value: "size" }),
   ],

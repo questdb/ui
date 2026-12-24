@@ -35,6 +35,7 @@ import { interactionsToSave } from "../interactions/interactionsToSave"
 import { QuestContext } from "../../../../providers/QuestProvider"
 import type {
   CellInteractions,
+  DeclareEntry,
   NotebookVariable,
 } from "../../../../store/notebook"
 import { RuleRow } from "./RuleRow"
@@ -80,7 +81,7 @@ export type GridSettingsSave = {
   highlight: HighlightConfig | null
   formats: ColumnFormats | undefined
   interactions: CellInteractions | undefined
-  newVariables: NotebookVariable[]
+  newVariables: DeclareEntry[]
 }
 
 type Props = {
@@ -101,6 +102,8 @@ type Props = {
   interactions?: CellInteractions
   // The notebook's variables, for the Interactions section.
   variables?: NotebookVariable[]
+  // The values the cell's statements are sent now, to check a new variable.
+  getDeclareEntries?: () => DeclareEntry[]
   // A value per column of the current result, for format previews.
   samples?: Record<string, unknown>
   // Open on this section, and in Formats on this column.
@@ -127,8 +130,9 @@ export const highlightToSave = (
     ? null
     : { identityColumns, rules }
 
-const NO_CREATED: Partial<Record<VariableSlot, NotebookVariable>> = {}
+const NO_CREATED: Partial<Record<VariableSlot, DeclareEntry>> = {}
 const NO_VARIABLES: NotebookVariable[] = []
+const NO_ENTRIES = (): DeclareEntry[] => []
 const DEFAULT_MARK_RULE: NewRowRule = {
   id: "mark-new-rows",
   kind: "newRow",
@@ -158,6 +162,7 @@ export const HighlightSettingsDrawer: React.FC<Props> = ({
   formats: savedFormats,
   interactions: savedInteractions,
   variables = NO_VARIABLES,
+  getDeclareEntries = NO_ENTRIES,
   samples = {},
   focus,
   defaultIdentity = [],
@@ -349,10 +354,7 @@ export const HighlightSettingsDrawer: React.FC<Props> = ({
   // A Save or Clear rules that waits (the regex engine, the database check
   // of new variables) belongs to this session, and to the draft and
   // variables it checked.
-  const variablesKey = useMemo(
-    () => JSON.stringify(variables.map((v) => [v.name, v.value])),
-    [variables],
-  )
+  const variablesKey = useMemo(() => JSON.stringify(variables), [variables])
   const session = useDraftSession({
     open,
     config: {
@@ -511,7 +513,7 @@ export const HighlightSettingsDrawer: React.FC<Props> = ({
     if (newVariablesInUse(interactionDraft).length > 0) {
       const server = await session.wait(
         ticket,
-        serverInteractionErrors(interactionDraft, live.variables, (q) =>
+        serverInteractionErrors(interactionDraft, getDeclareEntries(), (q) =>
           quest.validateQuery(q),
         ),
       )

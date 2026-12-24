@@ -1,9 +1,7 @@
+import type { CapturedExecution } from "../variables/captureExecution"
 import { trackNotebookExecution } from "../../../../modules/ConsoleEventTracker/notebookExecutionEvents"
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest"
-import type {
-  ExecuteSingle,
-  QueryExecResult,
-} from "../../../../hooks/useQueryExecution"
+import type { QueryExecResult } from "../../../../hooks/useQueryExecution"
 import type {
   AutoRefresh,
   CellResult,
@@ -132,10 +130,17 @@ const makeDeps = () => {
         _options?: { background?: boolean },
       ) => Promise.resolve(dqlResult(sql)),
     ),
-    // Each round takes its executor here; it sends through the executeSingle
-    // the test installed.
-    executorForRun: (): ExecuteSingle => (sql, signal, limit, options) =>
-      deps.executeSingle(sql, signal, limit, options),
+    // Each round captures its execution here; it sends through the
+    // executeSingle and validateWithGlobals the test installed.
+    captureExecution: (): Promise<CapturedExecution> =>
+      Promise.resolve({
+        executeSingle: (sql, signal, limit, options) =>
+          deps.executeSingle(sql, signal, limit, options),
+        validateWithGlobals: (sql, signal) =>
+          deps.validateWithGlobals(sql, signal) as ReturnType<
+            CapturedExecution["validateWithGlobals"]
+          >,
+      }),
     validateWithGlobals: vi.fn().mockResolvedValue(dqlValidation),
     setCellResult: vi.fn((cellId: string, result: CellResult | undefined) => {
       cellResults.set(cellId, result)
@@ -172,7 +177,9 @@ const makeDeps = () => {
     onSnapshotPersisted: vi.fn<[string, SingleQueryResult[]], void>(),
     // No variable model unless a test gives one: a result's binding is its
     // effective SQL, and a statement reads what the test selected.
-    statementBinding: vi.fn<[string], string | undefined>(() => undefined),
+    statementBinding: vi.fn<[string, string], string | undefined>(
+      () => undefined,
+    ),
     resultBinding: vi.fn((result: SingleQueryResult) =>
       result.type === "dql" ? result.effectiveQuery : undefined,
     ),
@@ -262,6 +269,122 @@ describe("CellRefreshEngine", () => {
     delete (globalThis as { document?: unknown }).document
     vi.useRealTimers()
     vi.clearAllMocks()
+  })
+
+  it("uses one captured variable snapshot for every statement in a refresh round", async () => {
+    // Given
+    const executeSingle = vi.fn((sql: string) =>
+      Promise.resolve(dqlResult(sql)),
+    )
+    const validateWithGlobals = vi.fn().mockResolvedValue(dqlValidation)
+    const captureExecution = vi
+      .fn()
+      .mockResolvedValue({ executeSingle, validateWithGlobals })
+    Object.assign(deps, { captureExecution })
+    // When
+    syncOnScreen([drawCell("c1", "select @a; select @a + 1", false)])
+    await flushAsync()
+    // Then
+    expect(captureExecution).toHaveBeenCalledTimes(1)
+    expect(captureExecution).toHaveBeenCalledWith(
+      "c1",
+      "select @a; select @a + 1",
+      expect.any(AbortSignal),
+      expect.any(Function),
+    )
+    expect(executeSingle).toHaveBeenCalledTimes(2)
+    // A refresh is a background read through the captured execution too.
+    for (const call of executeSingle.mock.calls) {
+      expect(call).toEqual([
+        expect.any(String),
+        expect.any(AbortSignal),
+        10_000,
+        { background: true },
+      ])
+    }
+    expect(validateWithGlobals).toHaveBeenCalledTimes(2)
+    expect(deps.executeSingle).not.toHaveBeenCalled()
+    expect(deps.validateWithGlobals).not.toHaveBeenCalled()
+  })
+
+  it("settles a round stopped while its variables load instead of rejecting", async () => {
+    // Given a draw cell whose variables never finish loading
+    const captureExecution = vi.fn(
+      (_cellId: string, _sql: string, signal: AbortSignal) =>
+        new Promise<never>((_, reject) =>
+          signal.addEventListener("abort", () =>
+            reject(new DOMException("Aborted", "AbortError")),
+          ),
+        ),
+    )
+    Object.assign(deps, { captureExecution })
+    syncOnScreen([drawCell("c1", "select @a", false)])
+    await flushAsync()
+    expect(engine.getState("c1")?.fetching).toBe(true)
+    // When the user stops the fetch
+    engine.cancelChartFetch("c1")
+    await flushAsync()
+    // Then the round is over and nothing ran
+    expect(engine.getState("c1")?.fetching).toBe(false)
+    expect(engine.getState("c1")?.fetchCancelled).toBe(true)
+    expect(deps.executeSingle).not.toHaveBeenCalled()
+  })
+
+  it("keeps a chart stopped before the values of its variables were known", async () => {
+    // Given a chart whose list is still loading: its values are not known, and
+    // its round waits for them
+    deps.statementBinding.mockReturnValue(undefined)
+    const captureExecution = vi.fn(
+      (_cellId: string, _sql: string, signal: AbortSignal) =>
+        new Promise<never>((_, reject) =>
+          signal.addEventListener("abort", () =>
+            reject(new DOMException("Aborted", "AbortError")),
+          ),
+        ),
+    )
+    Object.assign(deps, { captureExecution })
+    syncOnScreen([drawCell("c1", "select @a", false)])
+    await flushAsync()
+
+    // When the user stops it, and the list then loads
+    engine.cancelChartFetch("c1")
+    await flushAsync()
+    deps.statementBinding.mockReturnValue("loaded")
+    engine.variablesChanged()
+    await flushAsync()
+
+    // Then it stays stopped
+    expect(captureExecution).toHaveBeenCalledTimes(1)
+    expect(engine.getState("c1")?.fetchCancelled).toBe(true)
+
+    // And a value picked after that draws it
+    deps.statementBinding.mockReturnValue("picked")
+    engine.variablesChanged()
+    await flushAsync()
+    expect(captureExecution).toHaveBeenCalledTimes(2)
+  })
+
+  it("a manual refresh stopped while its variables load resolves", async () => {
+    // Given a draw cell with data whose variables never finish loading
+    const captureExecution = vi.fn(
+      (_cellId: string, _sql: string, signal: AbortSignal) =>
+        new Promise<never>((_, reject) =>
+          signal.addEventListener("abort", () =>
+            reject(new DOMException("Aborted", "AbortError")),
+          ),
+        ),
+    )
+    Object.assign(deps, { captureExecution })
+    syncOnScreen([drawCell("c1", "select @a", false)])
+    await flushAsync()
+    engine.cancelChartFetch("c1")
+    await flushAsync()
+    // When a manual refresh starts and is stopped the same way
+    const refresh = engine.refresh("c1")
+    await flushAsync()
+    engine.cancelChartFetch("c1")
+    // Then the refresh promise resolves instead of rejecting
+    await expect(refresh).resolves.toBeUndefined()
   })
 
   it("distinguishes initial loading from manual refresh and never reports poll ticks", async () => {
@@ -1788,7 +1911,7 @@ describe("CellRefreshEngine", () => {
   it("refetches unchanged Draw SQL with stale variable bindings during edit settle", async () => {
     syncOnScreen([drawCell("c1", "select 1;\nselect 2", false)])
     await flushAsync()
-    deps.statementBinding.mockImplementation((sql) =>
+    deps.statementBinding.mockImplementation((_cellId, sql) =>
       sql === "select 1" ? "new" : undefined,
     )
     deps.resultBinding.mockImplementation((result) =>
@@ -4655,7 +4778,7 @@ describe("CellRefreshEngine", () => {
       const fullSql = `select 1; ${dependent}`
       const partial = gridCell("g1", fullSql, ["select 1"], false)
       let selected = "Paris"
-      deps.statementBinding.mockImplementation((sql) =>
+      deps.statementBinding.mockImplementation((_cellId, sql) =>
         sql === dependent ? selected : undefined,
       )
       syncOnScreen([partial])

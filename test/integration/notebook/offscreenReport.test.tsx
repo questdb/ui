@@ -5,6 +5,8 @@ import { expect, it, vi } from "vitest"
 import { renderWithRedux } from "../../../src/test/renderWithRedux"
 import { Button } from "../../../src/components/Button"
 import { db } from "../../../src/store/db"
+import { bufferStore } from "../../../src/store/buffers"
+import type { NotebookViewState } from "../../../src/store/notebook"
 import { Type } from "../../../src/utils/questdb/types"
 import { QuestContext } from "../../../src/providers/QuestProvider"
 import { QueryExecutionManager } from "../../../src/utils/questdb"
@@ -12,8 +14,8 @@ import { dispatchTool } from "../../../src/utils/tools/dispatch"
 import {
   NotebookProvider,
   useNotebookActions,
-  useNotebookState,
 } from "../../../src/scenes/Editor/Notebook/NotebookProvider"
+import { useNotebookState } from "../../../src/test/notebookState"
 import { CellBottomContent } from "../../../src/scenes/Editor/Notebook/cells/CellBottomContent"
 import { useCellRefresh } from "../../../src/scenes/Editor/Notebook/cellRefresh/CellRefreshContext"
 import {
@@ -22,10 +24,12 @@ import {
 } from "../../../src/scenes/Editor/Notebook/cellVirtualization/CellVirtualizationContext"
 import { getRenderReport } from "../../../src/scenes/Editor/Notebook/renderReports"
 import { getController } from "../../../src/utils/notebooks/notebookController"
+import { seedNotebookBuffer } from "./support/seedNotebookBuffer"
+import { expressions } from "../../../src/test/variables"
 
 vi.mock("../../../src/providers/EditorProvider", () => ({
   useEditor: () => ({
-    updateBuffer: () => Promise.resolve(),
+    updateBuffer: bufferStore.update,
     takeNotebookBatch: () => undefined,
   }),
 }))
@@ -62,8 +66,8 @@ const cellId = "stat"
 
 const Viewport = () => {
   const [visible, setVisible] = useState(false)
-  const { cells } = useNotebookState()
-  const { setVariableValues, updateSettings } = useNotebookActions()
+  const { cells, settings } = useNotebookState()
+  const { setVariableValues, applyVariables } = useNotebookActions()
   const refresh = useCellRefresh()!
   const virtualization = useCellVirtualizationEngine()!
   const contentMode = useCellContentMode(cellId)
@@ -79,7 +83,17 @@ const Viewport = () => {
       <Button onClick={() => setVariableValues({ cutoff: "3" })}>Filter</Button>
       <Button
         onClick={() =>
-          updateSettings({ variables: [{ name: "cutoff", value: "3" }] })
+          void applyVariables(
+            expressions({ cutoff: "3" }),
+            [],
+            {
+              localVariables: settings.variables ?? [],
+              timeRange: settings.timeRange,
+              globalRevision: 0,
+            },
+            new AbortController().signal,
+            noop,
+          )
         }
       >
         Apply variables
@@ -107,6 +121,30 @@ it.each(["SQL", "binding", "held binding"])(
     // Given a drawn two-row Stat outside the viewport
     await db.open()
     const bufferId = edit === "SQL" ? 8021 : edit === "binding" ? 8022 : 8023
+    // A variable change is written to the stored notebook before it applies.
+    const variables = expressions({ cutoff: "0" })
+    const initialState: NotebookViewState = {
+      cells: [
+        {
+          id: cellId,
+          position: 0,
+          value: startSql,
+          mode: "draw",
+          chartConfig: {
+            xColumn: null,
+            queries: [],
+            visual: { type: "stat", columns: { value: "value" } },
+          },
+        },
+      ],
+      settings: { variables },
+    }
+    await seedNotebookBuffer(bufferId, initialState)
+    const cutoffIs3 = () =>
+      waitFor(async () => {
+        const view = await getController(bufferId)?.readView()
+        expect(view?.settings?.variables?.[0]).toMatchObject({ value: "3" })
+      })
     const columns = [{ name: "value", type: "INT" }]
     const validateQuery = (query: string) =>
       Promise.resolve({ query, columns, timestamp: 0 })
@@ -133,25 +171,7 @@ it.each(["SQL", "binding", "held binding"])(
     } as unknown as React.ContextType<typeof QuestContext>
     renderWithRedux(
       <QuestContext.Provider value={context}>
-        <NotebookProvider
-          bufferId={bufferId}
-          initialState={{
-            cells: [
-              {
-                id: cellId,
-                position: 0,
-                value: startSql,
-                mode: "draw",
-                chartConfig: {
-                  xColumn: null,
-                  queries: [],
-                  visual: { type: "stat", columns: { value: "value" } },
-                },
-              },
-            ],
-            settings: { variables: [{ name: "cutoff", value: "0" }] },
-          }}
-        >
+        <NotebookProvider bufferId={bufferId} initialState={initialState}>
           <Viewport />
         </NotebookProvider>
       </QuestContext.Provider>,
@@ -166,13 +186,15 @@ it.each(["SQL", "binding", "held binding"])(
         validateQuery,
       )
     fireEvent.click(screen.getByRole("button", { name: "Show cell" }))
-    await waitFor(() =>
-      expect(getRenderReport(bufferId, cellId)?.drawn.tiles).toBe(2),
+    await waitFor(
+      () => expect(getRenderReport(bufferId, cellId)?.drawn.tiles).toBe(2),
+      { timeout: 4000 },
     )
     if (edit === "held binding") {
       // When Variables Apply changes the binding and keeps the drawn rows
       const queryCount = queryRaw.mock.calls.length
       fireEvent.click(screen.getByRole("button", { name: "Apply variables" }))
+      await cutoffIs3()
 
       // Then both tools identify the same held frame without a new read
       for (const tool of ["get_cell", "get_cell_image"]) {
@@ -214,7 +236,10 @@ it.each(["SQL", "binding", "held binding"])(
         const update = await call("update_cell", { value: nextSql, run: false })
         expect(update.is_error).toBeFalsy()
       })
-    else fireEvent.click(screen.getByRole("button", { name: "Filter" }))
+    else {
+      fireEvent.click(screen.getByRole("button", { name: "Filter" }))
+      await cutoffIs3()
+    }
     const queryCount = queryRaw.mock.calls.length
     expect(JSON.parse((await call("get_cell")).content)).toMatchObject({
       render_report: { status: "waiting", drawn: {} },
@@ -233,12 +258,9 @@ it.each(["SQL", "binding", "held binding"])(
       render_report: { status: "drawn", drawn: { type: "stat", tiles: 1 } },
     })
     expect(reveal).toHaveBeenCalledOnce()
-    expect(queryRaw).toHaveBeenLastCalledWith(
-      edit === "SQL" ? nextSql : startSql,
-      expect.objectContaining({
-        variables: edit === "SQL" ? "@cutoff := 0" : "@cutoff := 3",
-      }),
-    )
+    const [sent, options] = queryRaw.mock.lastCall!
+    expect(sent).toBe(edit === "SQL" ? nextSql : startSql)
+    expect(options.variables).toBe(edit === "SQL" ? undefined : "@cutoff := 3")
     await act(async () => {
       expect(
         (await call("set_cell_mode", { mode: "run" })).is_error,

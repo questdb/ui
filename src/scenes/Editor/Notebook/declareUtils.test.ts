@@ -7,13 +7,13 @@ import {
   effectiveQueryOf,
   isValidVariableName,
   mapVariablesError,
-  normalizeVariables,
   parseDeclareBlock,
   renderDeclareBlock,
   renderVariablesParameter,
   stripLeadingAt,
   usesVariables,
   validateVariableShape,
+  variablesParameterFor,
 } from "./declareUtils"
 
 const vars = (values: Record<string, string>) =>
@@ -24,10 +24,10 @@ describe("affectedVariables", () => {
     const affected = affectedVariables(
       ["BASE"],
       [
-        { name: "base", value: "@third" },
-        { name: "second", value: "@BASE * 2" },
-        { name: "third", value: "@second + 1" },
-        { name: "quoted", value: "'@second'" },
+        { name: "base", kind: "expression", value: "@third" },
+        { name: "second", kind: "expression", value: "@BASE * 2" },
+        { name: "third", kind: "expression", value: "@second + 1" },
+        { name: "quoted", kind: "expression", value: "'@second'" },
       ],
     )
     expect(affected).toEqual(new Set(["base", "second", "third"]))
@@ -170,35 +170,6 @@ describe("stripLeadingAt", () => {
   })
   it("leaves names without @ untouched", () => {
     expect(stripLeadingAt("symbol")).toBe("symbol")
-  })
-})
-
-describe("normalizeVariables", () => {
-  it("preserves ordered variable arrays", () => {
-    expect(
-      normalizeVariables([
-        { name: "base", value: "10" },
-        { name: "derived", value: "@base + 1" },
-      ]),
-    ).toEqual(vars({ base: "10", derived: "@base + 1" }))
-  })
-
-  it("retains explicitly authored expressions through normalization", () => {
-    // Given variables saved by the settings editor
-    const authored = { name: "base", value: "10", valueAuthored: true as const }
-    // When a settings drawer normalizes variables before appending another one
-    const variables = normalizeVariables([
-      authored,
-      { name: "old", value: "10" },
-    ])
-    // Then only the known authoring action is carried forward
-    expect(variables).toEqual([authored, { name: "old", value: "10" }])
-  })
-
-  it("upgrades old object-shaped variables without crashing", () => {
-    expect(normalizeVariables({ x: "1", y: "@x + 1" })).toEqual(
-      vars({ x: "1", y: "@x + 1" }),
-    )
   })
 })
 
@@ -449,13 +420,6 @@ describe("renderVariablesParameter", () => {
     expect(text.split("\n")).toEqual(["@a := 1 -- one", ", @b := 2"])
   })
 
-  it("accepts the stored map form of the variables", () => {
-    // Given variables stored as a name-to-value map
-    // When rendered
-    // Then they are rendered like the list form
-    expect(renderVariablesParameter({ a: "1" })?.text).toBe("@a := 1")
-  })
-
   it("skips invalid names, and renders nothing without a valid one", () => {
     // Given variables with invalid names
     // When rendered
@@ -467,6 +431,25 @@ describe("renderVariablesParameter", () => {
     expect(renderVariablesParameter([])).toBe(undefined)
     expect(renderVariablesParameter(undefined)).toBe(undefined)
   })
+})
+
+describe("variablesParameterFor", () => {
+  const entries = vars({
+    ids: "(1, 2, 3)",
+    venue: "'X'",
+    sym: "concat(@venue, '-A')",
+  })
+
+  it("sends a statement the variables it reads, itself or through another", () => {
+    expect(variablesParameterFor("SELECT @SYM", entries)?.text).toBe(
+      "@venue := 'X'\n, @sym := concat(@venue, '-A')",
+    )
+  })
+
+  it.each(["SELECT 42", "SELECT '@ids' -- @venue\n"])(
+    "sends none to a statement that reads none: %s",
+    (sql) => expect(variablesParameterFor(sql, entries)).toBeUndefined(),
+  )
 })
 
 describe("effectiveQueryOf", () => {

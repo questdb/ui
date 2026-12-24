@@ -1,5 +1,13 @@
-import { READ_DETAILS_WITHHELD } from "../../../src/utils/tools/agentReadPolicy"
 import "../../../src/test/stubBrowserGlobals"
+import type { NotebookVariable } from "../../../src/store/notebook"
+import {
+  GLOBAL_OPTIONS_OWNER,
+  notebookOptionsOwner,
+  saveStoredOptions,
+} from "../../../src/store/notebookOptions"
+import type { VariableValuesEntry } from "../../../src/scenes/Editor/Notebook/variables/options/fetchVariableOptions"
+import { expressions } from "../../../src/test/variables"
+import { READ_DETAILS_WITHHELD } from "../../../src/utils/tools/agentReadPolicy"
 import type { Permissions } from "../../../src/utils/tools/permissions"
 import { beforeEach, describe, it, expect, vi } from "vitest"
 import {
@@ -76,6 +84,8 @@ const mountLive = (
     onRead?: () => void
     // Fires when duplicate_cell flushes live chart snapshots.
     onFlush?: () => void
+    // What the notebook reports once its query lists have loaded.
+    variableValues?: VariableValuesEntry[]
   } = {},
 ) => {
   const state: { parts: ViewParts } = {
@@ -147,6 +157,8 @@ const mountLive = (
       })
     },
     runCell: vi.fn(runCell),
+    syncVariableOptions: () => Promise.resolve([]),
+    waitForVariableOptions: () => Promise.resolve(opts.variableValues ?? []),
     flushChartSnapshots: () => {
       opts.onFlush?.()
       return Promise.resolve()
@@ -278,6 +290,17 @@ const validationArgs = { query: READING_SQL }
 // Each public tool gets a valid call so a schema rejection cannot stand in
 // for testing the handler. The registered catalog drives the cases below.
 const readOffInputs: Record<string, Record<string, unknown>> = {
+  get_global_variables: {},
+  apply_global_variables: {
+    // As a read without Read returns them: the hidden values are kept.
+    variables: [
+      { name: "region", value: null },
+      { name: "venue", selected: null },
+    ],
+    expected_revision: 1,
+    time_range: null,
+  },
+  set_cell_time_range: { ...CELL, time_shift: "-1d" },
   get_tables: {},
   get_table_schema: { table_name: "measurements" },
   get_table_details: { table_name: "measurements" },
@@ -363,10 +386,48 @@ const resultFixtures = [
   { state: "error", values: [], marker: "example run error" },
 ] as const
 
+// A value picked from the results, and a query list that loaded them.
+const pickedVariables = (
+  expression: string,
+  list: string,
+  { values }: (typeof resultFixtures)[number],
+): NotebookVariable[] => [
+  { name: expression, kind: "expression", value: String(values[0] ?? 0) },
+  {
+    name: list,
+    kind: "list",
+    source: { type: "query", query: READING_SQL },
+    sort: "none",
+    multi: true,
+    includeAll: true,
+    all: { mode: "list" },
+    selected: optionsOf(values.length > 0 ? values : [0]),
+  },
+]
+
+const optionsOf = (values: readonly number[]) =>
+  values.map((value) => ({ value: String(value), label: `reading ${value}` }))
+
 const mountReadOffFixture = async (
   fixture: (typeof resultFixtures)[number],
 ) => {
   const { state, marker, values } = fixture
+  await db.notebook_globals.put({
+    id: "globals",
+    variables: pickedVariables("region", "venue", fixture),
+    revision: 1,
+  })
+  await db.notebook_options.clear()
+  for (const [owner, name] of [
+    [GLOBAL_OPTIONS_OWNER, "venue"],
+    [notebookOptionsOwner(1), "pair"],
+  ])
+    await saveStoredOptions({
+      owner,
+      name,
+      options: optionsOf(values),
+      fetchedAt: values.length,
+    })
   const dataset = values.map((value) => [value])
   const results = [
     state === "error"
@@ -397,6 +458,11 @@ const mountReadOffFixture = async (
           queryCount: 1,
           results: [marker, ...values.map(String)],
         }),
+      settings: { variables: pickedVariables("desk", "pair", fixture) },
+      variableValues:
+        state === "error"
+          ? [{ name: "pair", error: marker }]
+          : [{ name: "pair", count: values.length, fetched_at: 1 }],
     },
   ).runCell
   await db.notebook_results.clear()
@@ -1537,12 +1603,17 @@ describe("dispatchTool — dashboard tools", () => {
   )
 
   it("carries a clicked variable through a full-Read snapshot replay after Read is removed", async () => {
-    const clicked = { name: "country", value: "'US'" }
+    const [clicked] = expressions({ country: "'US'" })
     const { state } = mountLive(1, [cell("c")], {
       settings: {
         variables: [
           clicked,
-          { name: "limit", value: "7", valueAuthored: true },
+          {
+            name: "limit",
+            kind: "expression",
+            value: "7",
+            valueAuthored: true,
+          },
         ],
       },
     })
@@ -1552,7 +1623,8 @@ describe("dispatchTool — dashboard tools", () => {
       name: string
       value: string | null
     }>
-    expect(variables[0]).toEqual({ name: "country", value: null })
+    expect(variables[0]).toMatchObject({ name: "country", value: null })
+    expect(variables[0]).not.toHaveProperty("authored")
     const validate = vi.fn((_query: string) => dqlValidator())
     const replay = await dispatchTool(
       "apply_notebook_state",
@@ -1574,7 +1646,7 @@ describe("dispatchTool — dashboard tools", () => {
     expect(parsed(replay)).not.toHaveProperty("variables_not_validated")
     expect(state.parts.settings.variables).toEqual([
       clicked,
-      { name: "limit", value: "8", valueAuthored: true },
+      { name: "limit", kind: "expression", value: "8", valueAuthored: true },
     ])
     const restricted = await call(
       "get_notebook_state",
@@ -1582,7 +1654,7 @@ describe("dispatchTool — dashboard tools", () => {
       SCHEMA_ONLY,
     )
     expect(restricted.content).not.toContain("'US'")
-    expect(parsed(restricted).variables).toEqual([
+    expect(parsed(restricted).variables).toMatchObject([
       { name: "country", value: null },
       { name: "limit", value: "8", authored: true },
     ])
@@ -1706,7 +1778,9 @@ describe("dispatchTool — dashboard tools", () => {
       position: 1,
       notebookViewState: {
         cells: [cell("stat", "SELECT 1", { mode: "draw" })],
-        settings: { variables: [{ name: "desk", value: "'London'" }] },
+        settings: {
+          variables: [{ name: "desk", kind: "expression", value: "'London'" }],
+        },
       },
     })
 
@@ -1730,9 +1804,9 @@ describe("dispatchTool — dashboard tools", () => {
       chartConfig: { visual },
       interactions: { click: { variable: "desk", column: "desk" } },
     })
-    expect(persisted?.settings?.variables).toEqual([
-      { name: "desk", value: "'London'" },
-    ])
+    expect(persisted?.settings?.variables).toEqual(
+      expressions({ desk: "'London'" }),
+    )
     expect(parsed(await call("get_cell", target))).toMatchObject({
       chart_config: { visual },
       interactions: { click: { variable: "desk", column: "desk" } },
@@ -1856,7 +1930,7 @@ describe("dispatchTool — dashboard tools", () => {
     // Then a structural read includes the expression without internal provenance
     expect(applied.is_error).not.toBe(true)
     expect(state.parts.settings.variables).toEqual([
-      { name: "lookback", value: "7", valueAuthored: true },
+      { name: "lookback", kind: "expression", value: "7", valueAuthored: true },
     ])
     const snapshot = await dispatchTool(
       "get_notebook_state",
@@ -1866,7 +1940,7 @@ describe("dispatchTool — dashboard tools", () => {
       permissions,
       dqlValidator,
     )
-    expect(parsed(snapshot).variables).toEqual([
+    expect(parsed(snapshot).variables).toMatchObject([
       { name: "lookback", value: "7", authored: true },
     ])
   })
@@ -1875,8 +1949,8 @@ describe("dispatchTool — dashboard tools", () => {
     // Given an authorized agent and a notebook with two older assignments
     const { state } = mountLive(1, [cell("c")])
     state.parts.settings.variables = [
-      { name: "filter", value: "7" },
-      { name: "start", value: "8" },
+      { name: "filter", kind: "expression", value: "7" },
+      { name: "start", kind: "expression", value: "8" },
     ]
     // When it saves them with another setting, renaming one variable
     const applied = await call("apply_notebook_state", {
@@ -1891,16 +1965,17 @@ describe("dispatchTool — dashboard tools", () => {
     // Then only the newly authored expression acquires the marker
     expect(applied.is_error).not.toBe(true)
     expect(state.parts.settings.variables).toEqual([
-      { name: "Filter", value: "7" },
-      { name: "next", value: "8" },
-      { name: "step", value: "2", valueAuthored: true },
+      ...expressions({ Filter: "7", next: "8" }),
+      { name: "step", kind: "expression", value: "2", valueAuthored: true },
     ])
   })
 
   it("recognizes an existing click variable regardless of case", async () => {
     // Given variables whose authored spelling differs from their bindings
     const { state } = mountLive(1, [cell("c")])
-    state.parts.settings.variables = [{ name: "Desk", value: "1" }]
+    state.parts.settings.variables = [
+      { name: "Desk", kind: "expression", value: "1" },
+    ]
     // When the bindings are saved
     const response = await call("set_cell_interactions", {
       buffer_id: 1,

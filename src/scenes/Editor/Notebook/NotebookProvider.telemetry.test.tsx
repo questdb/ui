@@ -9,9 +9,9 @@ import { renderComponent } from "../../../test/component"
 import {
   NotebookProvider,
   useNotebookActions,
-  useNotebookState,
   type NotebookActions,
 } from "./NotebookProvider"
+import { useNotebookState } from "../../../test/notebookState"
 import { useCellRunActions } from "./cells/useCellRunActions"
 // NotebookProvider adds its script run summary to the query log.
 import { Provider } from "react-redux"

@@ -19,9 +19,11 @@ export const requestCellRun = (
 ): void => {
   const { scopeKey } = request
   if (
-    gate?.kind === "autoRun" &&
-    gate.initiator === "user" &&
-    (questExecution.getActive(scopeKey) || questExecution.getPending(scopeKey))
+    signal?.aborted ||
+    (gate?.kind === "autoRun" &&
+      gate.initiator === "user" &&
+      (questExecution.getActive(scopeKey) ||
+        questExecution.getPending(scopeKey)))
   ) {
     request.onDismiss()
     return

@@ -1,4 +1,6 @@
 // @vitest-environment jsdom
+import "fake-indexeddb/auto"
+import { db } from "../../../store/db"
 import { Provider } from "react-redux"
 import { createStore } from "redux"
 import { rootReducer } from "../../../store"
@@ -6,13 +8,19 @@ import React from "react"
 import { act, waitFor } from "@testing-library/react"
 import { beforeEach, describe, expect, it, vi } from "vitest"
 import { renderComponent } from "../../../test/component"
-import type { CellResult, NotebookCell } from "../../../store/notebook"
+import type {
+  CellResult,
+  NotebookCell,
+  NotebookVariable,
+} from "../../../store/notebook"
 import { questClient } from "../../../utils/questdb/queryClient"
 import { MAX_ACTIVE_STATEMENT_REQUESTS } from "../../../utils/questdb/requestLimiter"
 import { dispatchTool } from "../../../utils/tools/dispatch"
 import { clearStatementClassCache } from "../../../utils/tools/permissions"
 import type { CellRefreshEngine } from "./cellRefresh/cellRefreshEngine"
 import { useCellRefresh } from "./cellRefresh/CellRefreshContext"
+import { statementKeysFor } from "./statementIdentity"
+import { createListVariable } from "./variables/variableDrafts"
 import {
   NotebookProvider,
   useNotebookActions,
@@ -193,31 +201,46 @@ const multiStatementRuns: MultiStatementRun[] = [
   },
 ]
 
-// A notebook with @sym = 'A' and one SQL cell of the given statements.
-const mountCell = (statements: string[], cell: Partial<NotebookCell> = {}) =>
-  renderComponent(
+const mountCell = async (
+  statements: string[],
+  cell: Partial<NotebookCell> = {},
+  sym: NotebookVariable = { name: "sym", kind: "expression", value: "'A'" },
+) => {
+  const initialState = {
+    cells: [
+      {
+        id: "c",
+        position: 0,
+        value: statements.map((sql) => `${sql};`).join("\n"),
+        ...cell,
+      },
+    ],
+    settings: { variables: [sym] },
+  }
+  // A variable change is written to the stored notebook before it applies.
+  await db.buffers.put({
+    id: BUFFER_ID,
+    label: "Notebook",
+    position: 0,
+    value: "",
+    notebookViewState: initialState,
+  })
+  return renderComponent(
     <Provider store={createStore(rootReducer)}>
-      <NotebookProvider
-        bufferId={BUFFER_ID}
-        initialState={{
-          cells: [
-            {
-              id: "c",
-              position: 0,
-              value: statements.map((sql) => `${sql};`).join("\n"),
-              ...cell,
-            },
-          ],
-          settings: { variables: [{ name: "sym", value: "'A'" }] },
-        }}
-      >
+      <NotebookProvider bufferId={BUFFER_ID} initialState={initialState}>
         <Probe />
       </NotebookProvider>
     </Provider>,
   )
+}
 
-const applySym = (value: string) =>
-  probe.actions?.updateSettings({ variables: [{ name: "sym", value }] })
+const applySym = (value: string) => {
+  void probe.actions?.updateVariable("sym", (variable) => ({
+    ...variable,
+    kind: "expression",
+    value,
+  }))
+}
 
 // Answers each query the server holds until the run ends.
 const finishRun = async (ended: () => boolean) => {
@@ -233,11 +256,58 @@ beforeEach(() => {
 })
 
 describe("NotebookProvider run variables", () => {
+  it("holds a stopped grid refresh at the binding captured after its list loaded", async () => {
+    // Given a grid with previous rows and a refresh waiting for All to load
+    const statements = selects(1)
+    const result = lastResultOf(statements)
+    Object.assign(result.results[0], {
+      effectiveQuery: `DECLARE @sym := 0\n${statements[0]}`,
+      dataset: [[0]],
+    })
+    await mountCell(
+      statements,
+      { result, autoRefresh: false },
+      {
+        ...createListVariable("sym"),
+        source: { type: "query", query: "SELECT x FROM symbols" },
+      },
+    )
+    await waitFor(() => expect(server.held).toHaveLength(1))
+    const engine = probe.engine!
+    act(() => {
+      engine.setVisible("c", true)
+      probe.actions!.refreshAllCells()
+    })
+    expect(engine.isRefreshing("c")).toBe(true)
+    await answerHeldQueries()
+    await waitFor(() => expect(server.sent).toEqual([undefined, "@sym := 1"]))
+
+    // When Stop aborts the read and even a late answer arrives
+    act(() => engine.cancelSlot("c", statementKeysFor(statements)[0]))
+    await answerHeldQueries()
+
+    // Then the grid keeps its old rows until an explicit refresh
+    expect(questClient.abort).toHaveBeenCalledWith(2)
+    expect(server.sent).toEqual([undefined, "@sym := 1"])
+    expect(engine.isRefreshing("c")).toBe(false)
+    expect(probe.actions!.getCellsSnapshot()[0].result).toEqual(result)
+    act(() => {
+      probe.actions!.refreshAllCells()
+    })
+    await waitFor(() =>
+      expect(server.sent).toEqual([undefined, "@sym := 1", "@sym := 1"]),
+    )
+    await answerHeldQueries()
+    expect(
+      probe.actions!.getCellsSnapshot()[0].result?.results[0],
+    ).toMatchObject({ dataset: [[1]] })
+  })
+
   it.each(multiStatementRuns)(
     "sends every statement of $name with the variables read at its start",
     async ({ statements, cell, sentBeforeChange, start }) => {
       // Given a run of several statements in flight with @sym = 'A'
-      mountCell(statements, cell)
+      await mountCell(statements, cell)
       let ended = false
       await act(async () => {
         void start()?.then(() => (ended = true))
@@ -251,24 +321,32 @@ describe("NotebookProvider run variables", () => {
 
       // Then every statement of the run, the write too, was sent with the
       // value read at its start
-      expect(server.sent.map(sentSym)).toEqual(statements.map(() => "'A'"))
+      expect(server.sent.map(sentSym)).toEqual(
+        statements.map((sql) => (sql.includes("@sym") ? "'A'" : null)),
+      )
     },
   )
 
-  it("sends a run started in the event that applied the variables with them", async () => {
-    // Given a cell that reads @sym, with @sym = 'A'
-    mountCell(["SELECT @sym AS s1"])
+  it.each([
+    ["a user's run", () => probe.actions?.runCell("c")],
+    ["an agent's run", agentRunsCell],
+  ])(
+    "sends %s started in the event that applied the variables with them",
+    async (_, start) => {
+      // Given a cell that reads @sym, with @sym = 'A'
+      await mountCell(["SELECT @sym AS s1"])
 
-    // When one event applies @sym = 'B' and runs the cell, before a render
-    let ended = false
-    await act(async () => {
-      applySym("'B'")
-      void probe.actions?.runCell("c").then(() => (ended = true))
-      await flushMicrotasks()
-    })
-    await finishRun(() => ended)
+      // When one event applies @sym = 'B' and runs the cell, before a render
+      let ended = false
+      await act(async () => {
+        applySym("'B'")
+        void start()?.then(() => (ended = true))
+        await flushMicrotasks()
+      })
+      await finishRun(() => ended)
 
-    // Then the statement is sent with the value just applied
-    expect(server.sent.map(sentSym)).toEqual(["'B'"])
-  })
+      // Then the statement is sent with the value just applied
+      expect(server.sent.map(sentSym)).toEqual(["'B'"])
+    },
+  )
 })

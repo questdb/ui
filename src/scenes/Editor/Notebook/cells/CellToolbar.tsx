@@ -1,8 +1,9 @@
-import React, { type Ref, useMemo, useState } from "react"
+import React, { type Ref, useMemo, useRef, useState } from "react"
 import { flushSync } from "react-dom"
 import styled, { css } from "styled-components"
 import { ChevronUp, ChevronDown, Reset } from "../../../../components/icons"
 import {
+  ClockIcon,
   DotsThreeVerticalIcon,
   CornersOutIcon,
   CornersInIcon,
@@ -125,6 +126,7 @@ type Props = {
   toolbarTier?: CellToolbarTier
   paneLayout?: CellPaneLayout
   chartZoomed?: boolean
+  onOpenTimeRange?: () => void
   chartFreshnessRef?: Ref<HTMLDivElement>
 }
 
@@ -141,6 +143,7 @@ export const CellToolbar: React.FC<Props> = ({
   toolbarTier,
   paneLayout,
   chartZoomed = false,
+  onOpenTimeRange,
   chartFreshnessRef,
 }) => {
   const { moveCellUp, moveCellDown, setMaximizedCellId, setCellRefresh } =
@@ -168,6 +171,9 @@ export const CellToolbar: React.FC<Props> = ({
   const autoRefreshBlocked = useCellFetchSelector(cellId, selectWriteBlocked)
   const copiedCells = useCopiedCells()
   const [menuOpen, setMenuOpen] = useState(false)
+  // The menu refocuses its trigger as it closes; a popover opened before that
+  // reads the focus move as an outside interaction. Open it from the close hook.
+  const openTimeRangeOnCloseRef = useRef(false)
   const [refreshMenuOpen, setRefreshMenuOpen] = useState(false)
   const moreActionsTooltip = useTriggerTooltip()
   const {
@@ -335,7 +341,15 @@ export const CellToolbar: React.FC<Props> = ({
             <DropdownMenu.Content
               align="end"
               sideOffset={4}
-              onCloseAutoFocus={keepFocusInAnotherCell(cellId)}
+              onCloseAutoFocus={(event) => {
+                if (!openTimeRangeOnCloseRef.current) {
+                  keepFocusInAnotherCell(cellId)(event)
+                  return
+                }
+                openTimeRangeOnCloseRef.current = false
+                event.preventDefault()
+                onOpenTimeRange?.()
+              }}
             >
               {showViewTable &&
                 (isNoneView ? (
@@ -445,6 +459,17 @@ export const CellToolbar: React.FC<Props> = ({
                   icon={<GearIcon size={16} />}
                 >
                   Grid settings
+                </DropdownMenu.Item>
+              )}
+              {!isMarkdown && onOpenTimeRange && (
+                <DropdownMenu.Item
+                  onSelect={() => {
+                    openTimeRangeOnCloseRef.current = true
+                  }}
+                  icon={<ClockIcon size={16} />}
+                  data-hook="cell-time-range-item"
+                >
+                  Cell time range
                 </DropdownMenu.Item>
               )}
 

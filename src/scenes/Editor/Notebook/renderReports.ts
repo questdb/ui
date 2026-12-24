@@ -2,8 +2,8 @@ import { readNotice } from "../../../utils/tools/agentReadPolicy"
 import isEqual from "lodash.isequal"
 import type {
   CellResult,
+  DeclareEntry,
   NotebookCell,
-  NotebookVariable,
   SingleQueryResult,
 } from "../../../store/notebook"
 import { getQueriesFromText, normalizeQueryText } from "../Monaco/utils"
@@ -89,7 +89,7 @@ export const visualReportSource = (
     NotebookCell,
     "result" | "formats" | "chartConfig" | "interactions"
   >,
-  variables: NotebookVariable[] | undefined,
+  entries: DeclareEntry[] | undefined,
   resultBinding: (result: SingleQueryResult) => string | undefined,
 ): VisualReportSource => ({
   statements: queries.map((sql, i) => {
@@ -98,7 +98,7 @@ export const visualReportSource = (
       sql: normalizeQueryText(sql),
       binding: result
         ? (resultBinding(result) ?? bindingKeys.of(sql, sql))
-        : bindingKeys.current(sql, variables),
+        : bindingKeys.current(sql, entries),
     }
   }),
   ...(cell.result && {
@@ -127,7 +127,7 @@ const matchesReportFrame = (
 export const matchingRenderReport = (
   report: RenderReport | undefined,
   cell: NotebookCell,
-  variables: NotebookVariable[] | undefined,
+  entries: DeclareEntry[] | undefined,
   savedFrameVersion?: ReportFrameVersion,
   heldStatements?: ReadonlySet<StatementKey>,
 ): RenderReport | undefined => {
@@ -152,7 +152,7 @@ export const matchingRenderReport = (
     return undefined
   const changed = queries.map(
     (query, i) =>
-      source.statements[i].binding !== bindingKeys.current(query, variables),
+      source.statements[i].binding !== bindingKeys.current(query, entries),
   )
   if (!changed.includes(true)) return report
   if (
@@ -174,7 +174,7 @@ const waitingSince = new WeakMap<RenderReport, number>()
 export const renderReportForCell = (
   report: RenderReport | undefined,
   cell: NotebookCell,
-  variables: NotebookVariable[] | undefined,
+  entries: DeclareEntry[] | undefined,
   savedFrameVersion?: ReportFrameVersion,
   heldStatements?: ReadonlySet<StatementKey>,
 ): RenderReport | undefined => {
@@ -183,7 +183,7 @@ export const renderReportForCell = (
   const matching = matchingRenderReport(
     report,
     cell,
-    variables,
+    entries,
     savedFrameVersion,
     heldStatements,
   )
@@ -215,14 +215,14 @@ export const renderReportForCell = (
 export const currentRenderReport = (
   bufferId: number,
   cell: NotebookCell,
-  variables: NotebookVariable[] | undefined,
+  entries: DeclareEntry[] | undefined,
   savedFrameVersion?: ReportFrameVersion,
   heldStatements?: ReadonlySet<StatementKey>,
 ): RenderReport | undefined =>
   renderReportForCell(
     getRenderReport(bufferId, cell.id),
     cell,
-    variables,
+    entries,
     savedFrameVersion,
     heldStatements,
   )

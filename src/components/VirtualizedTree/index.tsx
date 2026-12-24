@@ -25,6 +25,7 @@ export type NavigationOptions =
 export type VirtualizedTreeHandle = {
   navigateInTree: (options: NavigationOptions) => void
   scrollToIndex: (index: number) => void
+  focus: () => void
 }
 
 type VirtualizedTreeProps<T extends VirtualizedTreeItem> = {
@@ -38,6 +39,12 @@ type VirtualizedTreeProps<T extends VirtualizedTreeItem> = {
   setFocusedIndex: (index: number | null) => void
   className?: string
   style?: React.CSSProperties
+  initialTopMostItemIndex?: number
+  navigateWithTab?: boolean
+  accessibilityProps?: Pick<
+    React.HTMLAttributes<HTMLDivElement>,
+    "role" | "aria-label" | "aria-activedescendant" | "aria-multiselectable"
+  >
 }
 
 const Wrapper = styled.div`
@@ -64,6 +71,9 @@ function VirtualizedTreeComponent<T extends VirtualizedTreeItem>(
     setFocusedIndex,
     className,
     style,
+    initialTopMostItemIndex,
+    navigateWithTab = true,
+    accessibilityProps,
   } = props
 
   const virtuosoRef = useRef<VirtuosoHandle>(null)
@@ -79,24 +89,23 @@ function VirtualizedTreeComponent<T extends VirtualizedTreeItem>(
 
   const navigateInTree = useCallback(
     (options: NavigationOptions) => {
-      if (!virtuosoRef.current) {
+      if (!virtuosoRef.current || items.length === 0) {
         return
       }
       const { to } = options
 
       switch (to) {
+        // Focused before the scroll settles, which takes a while on a long
+        // list: an Enter right after Home or End acts on the item it went to.
         case "start":
-          virtuosoRef.current.scrollIntoView({
-            index: 0,
-            align: "start",
-            done: () => setFocusedIndex(0),
-          })
+          setFocusedIndex(0)
+          virtuosoRef.current.scrollIntoView({ index: 0, align: "start" })
           break
         case "end":
+          setFocusedIndex(items.length - 1)
           virtuosoRef.current.scrollIntoView({
             index: items.length - 1,
             align: "end",
-            done: () => setFocusedIndex(items.length - 1),
           })
           break
         case "next": {
@@ -171,12 +180,14 @@ function VirtualizedTreeComponent<T extends VirtualizedTreeItem>(
     () => ({
       navigateInTree,
       scrollToIndex,
+      focus: () => wrapperRef.current?.focus(),
     }),
     [navigateInTree, scrollToIndex],
   )
 
   const handleKeyDown = useCallback(
     (e: React.KeyboardEvent<HTMLDivElement>) => {
+      if (e.key === "Tab" && !navigateWithTab) return
       if (focusedIndex === null && items.length > 0) {
         if (
           [
@@ -243,11 +254,12 @@ function VirtualizedTreeComponent<T extends VirtualizedTreeItem>(
           break
       }
     },
-    [focusedIndex, items, onItemKeyDown, navigateInTree],
+    [focusedIndex, items, onItemKeyDown, navigateInTree, navigateWithTab],
   )
 
   return (
     <Wrapper
+      {...accessibilityProps}
       ref={wrapperRef}
       className={className}
       style={style}
@@ -262,6 +274,9 @@ function VirtualizedTreeComponent<T extends VirtualizedTreeItem>(
     >
       <Virtuoso
         totalCount={items.length}
+        {...(initialTopMostItemIndex !== undefined && {
+          initialTopMostItemIndex,
+        })}
         ref={virtuosoRef}
         rangeChanged={(newRange) => {
           rangeRef.current = newRange

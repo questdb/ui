@@ -10,9 +10,9 @@ import type { NotebookCell } from "../../../../store/notebook"
 import {
   NotebookProvider,
   useNotebookActions,
-  useNotebookState,
   type NotebookActions,
 } from "../NotebookProvider"
+import { useNotebookState } from "../../../../test/notebookState"
 import { NotebookToolbar } from "../NotebookToolbar"
 import { noteUserOpenedNotebook } from "./userOpenedNotebook"
 import {

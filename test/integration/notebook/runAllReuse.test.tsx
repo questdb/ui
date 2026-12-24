@@ -13,10 +13,8 @@ import { authSessionState } from "../../../src/modules/OAuth2/authSessionState"
 import { bufferStore, makeBuffer } from "../../../src/store/buffers"
 import { db } from "../../../src/store/db"
 import { StoreKey } from "../../../src/utils/localStorage/types"
-import {
-  useNotebookState,
-  type NotebookActions,
-} from "../../../src/scenes/Editor/Notebook/NotebookProvider"
+import { type NotebookActions } from "../../../src/scenes/Editor/Notebook/NotebookProvider"
+import { useNotebookState } from "../../../src/test/notebookState"
 import { CellBottomContent } from "../../../src/scenes/Editor/Notebook/cells/CellBottomContent"
 import { useCellVirtualizationEngine } from "../../../src/scenes/Editor/Notebook/cellVirtualization/CellVirtualizationContext"
 import {

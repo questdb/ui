@@ -74,10 +74,13 @@ import {
 } from "../DrawOutcomePane"
 import { registerCellChart } from "../cellChartImages"
 import { PaneEmptyState } from "../PaneEmptyState"
-import { withNewVariables } from "../interactions/InteractionsEditor"
-import { findVariable, normalizeVariables } from "../declareUtils"
-import type { NotebookVariable } from "../../../../store/notebook"
+import type { DeclareEntry } from "../../../../store/notebook"
+import {
+  useDeclaredVariables,
+  useHeldValues,
+} from "../variables/useDeclaredVariables"
 import { visualReportSource } from "../renderReports"
+import { fitVolumePane, hasVolumePane } from "../CellChart/volumePane"
 
 const NO_RESULTS: QueryExecResult[] = []
 const WAITING_FOR_RENDERER = notDrawn("waiting", DRAWING)
@@ -318,8 +321,16 @@ export const DrawCanvas: React.FC<Props> = ({
   const sharedTimePointer =
     preciseTimePointer || settings.chartSync?.crosshair === "tooltip"
   const formats = useMemo(() => cell.formats ?? {}, [cell.formats])
-  const { setVariableValues, updateCell, updateSettings, getVariables } =
-    useNotebookActions()
+  const {
+    setVariableValues,
+    updateCell,
+    declareVariables,
+    getCellDeclareEntries,
+  } = useNotebookActions()
+  const getDeclareEntries = useCallback(
+    () => getCellDeclareEntries(cell.id),
+    [getCellDeclareEntries, cell.id],
+  )
   // A save adds the variables the Interactions section created, then the
   // settings it changed: the drawer hands back the others as saved.
   const chartInstance = useRef<EChartsType | null>(null)
@@ -327,14 +338,8 @@ export const DrawCanvas: React.FC<Props> = ({
     { column: string | null; start: number; end: number } | undefined
   >(undefined)
   const saveSettings = useCallback(
-    (next: DrawSettings, newVariables: NotebookVariable[]) => {
-      if (newVariables.length > 0)
-        updateSettings({
-          variables: withNewVariables(
-            normalizeVariables(getVariables()),
-            newVariables,
-          ),
-        })
+    (next: DrawSettings, newVariables: DeclareEntry[]) => {
+      if (newVariables.length > 0) declareVariables(newVariables)
       const instance = chartInstance.current
       const before = savedSettings.chartConfig
       const after = next.chartConfig
@@ -353,18 +358,31 @@ export const DrawCanvas: React.FC<Props> = ({
       }
       onSettingsChange(changedSettings(savedSettings, next))
     },
-    [updateSettings, getVariables, onSettingsChange, savedSettings],
+    [declareVariables, onSettingsChange, savedSettings],
   )
   const visual = cell.chartConfig?.visual
   const refresh = useCellRefresh()
   const { result, chartConfig, interactions } = cell
-  const reportVariables = result ? undefined : settings.variables
+  const declared = useDeclaredVariables()
+  const clickVariableValues = useHeldValues(interactions?.click?.variable)
+  // Read from the provider, so the values the entries come from are listed.
+  const reportEntries = useMemo(
+    () => (result ? undefined : getDeclareEntries()),
+    [
+      result,
+      getDeclareEntries,
+      declared,
+      settings.timeRange,
+      cell.timeRange,
+      cell.timeShift,
+    ],
+  )
   const reportSource = useMemo(
     () =>
       visualReportSource(
         queries,
         { result, chartConfig, interactions, formats: cell.formats },
-        reportVariables,
+        reportEntries,
         (r) => refresh?.resultBinding(r),
       ),
     [
@@ -373,7 +391,7 @@ export const DrawCanvas: React.FC<Props> = ({
       chartConfig,
       interactions,
       cell.formats,
-      reportVariables,
+      reportEntries,
       refresh,
     ],
   )
@@ -416,7 +434,11 @@ export const DrawCanvas: React.FC<Props> = ({
         onPlottedQuery: (index) => plotted.push(index),
       },
     })
-    return { ...draw, plotted }
+    const warnings = [
+      ...resolution.axisWarnings.map(({ message }) => message),
+      ...(draw.guideWarnings ?? []),
+    ]
+    return { ...draw, plotted, warnings }
   }, [
     drawKind,
     results,
@@ -573,9 +595,7 @@ export const DrawCanvas: React.FC<Props> = ({
           ? shown.message
           : ""}
       </VisuallyHiddenStatus>
-      {!shown && preset?.guideWarnings && (
-        <GuideWarnings messages={preset.guideWarnings} />
-      )}
+      {!shown && preset && <GuideWarnings messages={preset.warnings} />}
       {!shown && preset && click && (
         <PieMarkSelection
           option={preset.option}
@@ -625,12 +645,7 @@ export const DrawCanvas: React.FC<Props> = ({
                 statementErrors={statementErrors}
                 formats={formats}
                 interactions={cell.interactions}
-                clickVariableValue={
-                  findVariable(
-                    settings.variables,
-                    cell.interactions?.click?.variable,
-                  )?.value
-                }
+                clickVariableValues={clickVariableValues}
                 queriesKey={queriesKey}
                 setVariables={setVariableValues}
                 live={live}
@@ -668,6 +683,7 @@ export const DrawCanvas: React.FC<Props> = ({
                   zoomScope={zoomScope}
                   isFocused={isFocused}
                   zoomGestures
+                  fit={hasVolumePane(preset.option) ? fitVolumePane : undefined}
                   animate={animatesAt(refreshIntervalMs)}
                   events={events}
                   onInstance={handleInstance}
@@ -695,6 +711,7 @@ export const DrawCanvas: React.FC<Props> = ({
         effective={resolution.effectiveConfig}
         statements={statements}
         onSave={saveSettings}
+        getDeclareEntries={getDeclareEntries}
         telemetry={notebookChartSettingsTelemetry}
       />
     </Wrapper>

@@ -17,10 +17,15 @@ export type ChartSettingsSavePayload = {
   kind?: DrawKind
 }
 
+export type ChartSettingsBlockReason =
+  | "ohlc_incomplete"
+  | "axis_bounds_invalid"
+  | "pie_value_missing"
+
 export type ChartSettingsTelemetry = {
   onCancel?: (method: ChartSettingsCancelMethod) => void
   onSave?: (payload: ChartSettingsSavePayload) => void
-  onSaveBlocked?: (reason: "ohlc_incomplete" | "pie_value_missing") => void
+  onSaveBlocked?: (reason: ChartSettingsBlockReason) => void
   onTypeChange?: (from: ChartType, to: ChartType) => void
   onResetAuto?: (chartType: ChartType) => void
 }

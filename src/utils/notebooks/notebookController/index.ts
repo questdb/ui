@@ -154,4 +154,5 @@ export {
   type AppliedNotebookState,
   type NotebookTransitionResult,
   type PastedCell,
+  type VariableSettingsDiff,
 } from "./notebookTransitions"

@@ -123,6 +123,7 @@ export const buildMonitoringDashboard = ({
       variables: [
         {
           name: "window_minutes",
+          kind: "expression",
           value: String(
             monitoringWindowMinutes(
               kind === "matview" ? refreshSchedule : undefined,
@@ -131,7 +132,13 @@ export const buildMonitoringDashboard = ({
         },
         // Only views keep a per-target incident log (refresh failures).
         ...(kind === "matview" && telemetryEnabled
-          ? [{ name: "incident_hours", value: "24" }]
+          ? [
+              {
+                name: "incident_hours",
+                kind: "expression" as const,
+                value: "24",
+              },
+            ]
           : []),
       ],
     },
@@ -146,7 +153,7 @@ export const rebuildMonitoringDashboard = (
   previous: NotebookViewState,
 ): NotebookViewState => {
   const variables = new Map(
-    previous.settings?.variables?.map(({ name, value }) => [name, value]),
+    previous.settings?.variables?.map((variable) => [variable.name, variable]),
   )
   const next = buildMonitoringDashboard({
     ...target,
@@ -192,10 +199,10 @@ export const rebuildMonitoringDashboard = (
         ...item,
         i: idMap.get(item.i) ?? item.i,
       })),
-      variables: next.settings?.variables?.map((variable) => ({
-        ...variable,
-        value: variables.get(variable.name) ?? variable.value,
-      })),
+      variables: next.settings?.variables?.map(
+        (variable) => variables.get(variable.name) ?? variable,
+      ),
+      timeRange: previous.settings?.timeRange,
     },
   }
 }

@@ -1,4 +1,5 @@
 // @vitest-environment jsdom
+import { heldValues } from "../../../src/scenes/Editor/Notebook/variables/variableSelection"
 import React from "react"
 import { act, fireEvent, screen, waitFor, within } from "@testing-library/react"
 import userEvent from "@testing-library/user-event"
@@ -9,7 +10,9 @@ import type {
   NotebookCell,
   NotebookViewState,
 } from "../../../src/store/notebook"
+import { seedNotebookBuffer } from "./support/seedNotebookBuffer"
 import { db } from "../../../src/store/db"
+import { bufferStore } from "../../../src/store/buffers"
 import { eventBus } from "../../../src/modules/EventBus"
 import { EventType } from "../../../src/modules/EventBus/types"
 import { DrawCanvas } from "../../../src/scenes/Editor/Notebook/DrawCanvas"
@@ -23,27 +26,31 @@ import { Button } from "../../../src/components/Button"
 import {
   NotebookProvider,
   useNotebookActions,
-  useNotebookState,
 } from "../../../src/scenes/Editor/Notebook/NotebookProvider"
+import { useNotebookState } from "../../../src/test/notebookState"
+import { expressions } from "../../../src/test/variables"
 import {
   captureReadSeq,
   createNotebookFreshness,
 } from "../../../src/utils/notebooks/notebookFreshness"
 
 const updateBuffer = vi.fn(
-  (_id: number, _patch: { notebookViewState: NotebookViewState }) =>
-    Promise.resolve(),
+  (id: number, patch: { notebookViewState: NotebookViewState }) =>
+    bufferStore.update(id, patch).then(() => undefined),
 )
 vi.mock("../../../src/providers/EditorProvider", () => ({
   useEditor: () => ({ updateBuffer, takeNotebookBatch: () => undefined }),
 }))
+
+const storedVariables = async (bufferId: number) =>
+  (await db.buffers.get(bufferId))?.notebookViewState?.settings?.variables
 
 const Selection = () => {
   const { setVariableValues } = useNotebookActions()
   const { settings } = useNotebookState()
   return (
     <>
-      <output>{settings.variables?.[0]?.value}</output>
+      <output>{heldValues(settings.variables?.[0])[0]}</output>
       <Button onClick={() => setVariableValues({ station: "'east'" })}>
         East
       </Button>
@@ -58,18 +65,22 @@ it("invalidates an agent's earlier notebook read only when a selection changes i
   await db.open()
   // Given an agent baselined the notebook with station set to east
   const bufferId = 91
-  renderWithRedux(
-    <NotebookProvider
-      bufferId={bufferId}
-      initialState={{
-        cells: [],
-        settings: {
-          variables: [
-            { name: "station", value: "'east'", valueAuthored: true },
-          ],
+  const initialState: NotebookViewState = {
+    cells: [],
+    settings: {
+      variables: [
+        {
+          name: "station",
+          kind: "expression",
+          value: "'east'",
+          valueAuthored: true,
         },
-      }}
-    >
+      ],
+    },
+  }
+  await seedNotebookBuffer(bufferId, initialState)
+  renderWithRedux(
+    <NotebookProvider bufferId={bufferId} initialState={initialState}>
       <Selection />
     </NotebookProvider>,
   )
@@ -83,32 +94,35 @@ it("invalidates an agent's earlier notebook read only when a selection changes i
 
   // When choosing another value, then the old variables cannot be replayed
   fireEvent.click(screen.getByRole("button", { name: "West" }))
-  expect(screen.getByRole("status")).toHaveTextContent("'west'")
+  await waitFor(() =>
+    expect(screen.getByRole("status")).toHaveTextContent("'west'"),
+  )
   expect(freshness.assertFresh(bufferId)).toBe("stale")
   // The selected expression is saved locally with its authored marker cleared.
-  await waitFor(() =>
-    expect(
-      updateBuffer.mock.lastCall?.[1].notebookViewState.settings?.variables,
-    ).toEqual([{ name: "station", value: "'west'" }]),
+  expect(await storedVariables(bufferId)).toEqual(
+    expressions({ station: "'west'" }),
   )
 })
 
 it("neither saves nor re-queries when a selection sets the value it already has", async () => {
   await db.open()
   // Given a notebook with station set to east
+  const initialState: NotebookViewState = {
+    cells: [],
+    settings: {
+      variables: [{ name: "station", kind: "expression", value: "'east'" }],
+    },
+  }
+  await seedNotebookBuffer(92, initialState)
   renderWithRedux(
-    <NotebookProvider
-      bufferId={92}
-      initialState={{
-        cells: [],
-        settings: { variables: [{ name: "station", value: "'east'" }] },
-      }}
-    >
+    <NotebookProvider bufferId={92} initialState={initialState}>
       <Selection />
     </NotebookProvider>,
   )
   await act(() => new Promise((resolve) => setTimeout(resolve, 50)))
   updateBuffer.mockClear()
+  const written = vi.fn()
+  db.buffers.hook("updating", written)
 
   // When the user selects east again
   fireEvent.click(screen.getByRole("button", { name: "East" }))
@@ -116,11 +130,16 @@ it("neither saves nor re-queries when a selection sets the value it already has"
 
   // Then nothing is written
   expect(updateBuffer).not.toHaveBeenCalled()
+  expect(written).not.toHaveBeenCalled()
+  db.buffers.hook("updating").unsubscribe(written)
 
   // When the user selects west, then the new value is saved
   fireEvent.click(screen.getByRole("button", { name: "West" }))
-  await act(() => new Promise((resolve) => setTimeout(resolve, 50)))
-  expect(updateBuffer).toHaveBeenCalled()
+  await waitFor(async () =>
+    expect(await storedVariables(92)).toEqual(
+      expressions({ station: "'west'" }),
+    ),
+  )
 })
 
 const ChartAndDependentCell = () => {
@@ -236,11 +255,7 @@ it("edits the click binding of an older time chart while preserving its variable
   // Given a saved time chart with both interactions
   const click = { variable: "picked" }
   const interactions = { click, brush: { from: "start", to: "end" } }
-  const variables = [
-    { name: "picked", value: "0" },
-    { name: "start", value: "now()" },
-    { name: "end", value: "now()" },
-  ]
+  const variables = expressions({ picked: "0", start: "now()", end: "now()" })
   const { drawer } = await openChartSettings(
     94,
     {
@@ -309,35 +324,34 @@ it("saves a chart variable's initial expression and sends it to dependent SQL be
       ),
     )
   })
-  renderWithRedux(
-    <NotebookProvider
-      bufferId={93}
-      initialState={{
-        cells: [
-          {
-            id: "chart",
-            mode: "draw",
-            position: 0,
-            value: source,
-            autoRefresh: false,
-            result: {
-              timestamp: 1,
-              activeResultIndex: 0,
-              results: [
-                {
-                  type: "dql",
-                  query: source,
-                  columns,
-                  dataset: [["rates", 3]],
-                  count: 1,
-                },
-              ],
+  const initialState: NotebookViewState = {
+    cells: [
+      {
+        id: "chart",
+        mode: "draw",
+        position: 0,
+        value: source,
+        autoRefresh: false,
+        result: {
+          timestamp: 1,
+          activeResultIndex: 0,
+          results: [
+            {
+              type: "dql",
+              query: source,
+              columns,
+              dataset: [["rates", 3]],
+              count: 1,
             },
-          },
-          { id: "dependent", position: 1, value: dependent },
-        ],
-      }}
-    >
+          ],
+        },
+      },
+      { id: "dependent", position: 1, value: dependent },
+    ],
+  }
+  await seedNotebookBuffer(93, initialState)
+  renderWithRedux(
+    <NotebookProvider bufferId={93} initialState={initialState}>
       <ChartAndDependentCell />
     </NotebookProvider>,
   )
@@ -372,14 +386,19 @@ it("saves a chart variable's initial expression and sends it to dependent SQL be
   await userEvent.click(drawer.getByRole("button", { name: "Save" }))
 
   // Then the same saved notebook contains both the binding and the authored value
-  await waitFor(() => {
-    const saved = updateBuffer.mock.lastCall?.[1].notebookViewState
-    expect(saved?.cells[0].interactions?.click).toEqual({
+  await waitFor(async () => {
+    const saved = (await db.buffers.get(93))?.notebookViewState
+    expect(saved?.cells[0]?.interactions?.click).toEqual({
       variable: "desk",
       column: "desk",
     })
     expect(saved?.settings?.variables).toEqual([
-      { name: "desk", value: "'rates'", valueAuthored: true },
+      {
+        name: "desk",
+        kind: "expression",
+        value: "'rates'",
+        valueAuthored: true,
+      },
     ])
   })
 

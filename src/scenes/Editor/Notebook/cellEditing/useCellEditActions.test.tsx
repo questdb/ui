@@ -1,4 +1,6 @@
 // @vitest-environment jsdom
+import type { NotebookVariable } from "../../../../store/notebook"
+import { expressions } from "../../../../test/variables"
 import React from "react"
 import { act, waitFor } from "@testing-library/react"
 import { beforeEach, describe, expect, it, vi } from "vitest"
@@ -16,7 +18,7 @@ const notebook = vi.hoisted(() => ({
   cells: [] as NotebookCell[],
   runCell: vi.fn(),
   pasteCells: vi.fn(),
-  variables: [] as { name: string; value: string }[],
+  variables: [] as NotebookVariable[],
 }))
 const toast = vi.hoisted(() => ({
   info: vi.fn(),
@@ -159,7 +161,7 @@ describe("useCellEditActions paste", () => {
   })
 
   it("matches destination variables ignoring case and keeps local declarations", () => {
-    notebook.variables = [{ name: "Since", value: "1" }]
+    notebook.variables = expressions({ Since: "1" })
     paste(
       payloadOf(
         {

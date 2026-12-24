@@ -21,9 +21,9 @@ const notebook = vi.hoisted(() => ({
   track: vi.fn(),
 }))
 vi.mock("./NotebookProvider", () => ({
-  useNotebookState: () => ({
+  useNotebookSettings: () => ({}),
+  useNotebookCellsState: () => ({
     cells: [],
-    settings: {},
     batchRun: null,
     batchSummary: null,
     notebookMode: notebook.mode,
@@ -61,9 +61,13 @@ vi.mock("../../../providers/AIStatusProvider", () => ({
 }))
 vi.mock("../../../modules/ConsoleEventTracker", () => ({ trackEvent: vi.fn() }))
 // The controls stand in by name; each has its own tests.
-vi.mock("./globals/VariablesPopover", async () => {
+vi.mock("./variables/editor/VariablesDialog", async () => {
   const { Button } = await import("../../../components")
-  return { VariablesPopover: () => <Button>Variables</Button> }
+  return { VariablesDialog: () => <Button>Variables</Button> }
+})
+vi.mock("./variables/NotebookTimeRangeControl", async () => {
+  const { Button } = await import("../../../components")
+  return { NotebookTimeRangeControl: () => <Button>Time range</Button> }
 })
 vi.mock("./NotebookRefreshControl", async () => {
   const { Button } = await import("../../../components")
@@ -123,6 +127,7 @@ describe("NotebookToolbar", () => {
       "Build with AI",
       "Duplicate notebook",
       "Export notebook",
+      "Time range",
       "Refresh all",
       "Fullscreen",
       "Edit",

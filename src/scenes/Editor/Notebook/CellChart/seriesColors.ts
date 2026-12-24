@@ -15,7 +15,7 @@ export const seriesHue = (
 
 type SeriesBinding =
   | { column: string; partition?: string; group?: string | null }
-  | { role: SeriesColorRole | "candle" }
+  | { role: SeriesColorRole | "candle" | "volume" }
 
 const SERIES_PREFIX = "notebook-series:"
 

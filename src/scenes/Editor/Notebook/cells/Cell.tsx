@@ -7,8 +7,10 @@ import { QuestContext } from "../../../../providers/QuestProvider"
 import {
   useNotebookActions,
   useNotebookBufferId,
-  useNotebookState,
+  useNotebookCellsState,
 } from "../NotebookProvider"
+import { useGlobalVariablesActions } from "../variables/globals/GlobalVariablesProvider"
+import { variableSuggestions } from "../variables/variableSuggestions"
 import { CellDragHeader } from "./CellDragHeader"
 import { CellRunDrawToggles } from "./CellRunDrawToggles"
 import { CellWideActions } from "./CellWideActions"
@@ -16,6 +18,8 @@ import { CellViewToggle } from "./CellViewToggle"
 import { CloseResultsButton } from "./CloseResultsButton"
 import { CellStopButton } from "./CellStopButton"
 import { CellNameLabel } from "./CellNameLabel"
+import { CellTimeControl } from "./time/CellTimeControl"
+import { CellTimeDialog } from "./time/CellTimeDialog"
 import { useChartLoading } from "./useChartLoading"
 import { useChartZoomed } from "./useChartZoomed"
 import { useCellToolbarTier } from "./useCellToolbarTier"
@@ -53,7 +57,7 @@ import {
 } from "../cellVirtualization/CellVirtualizationContext"
 import { useCellResultStatus } from "../resultHydration/CellResultHydrationContext"
 import { EditorShimmer } from "../cellVirtualization/EditorShimmer"
-import { useValidateWithGlobals } from "../globals/useValidateWithGlobals"
+import { useValidateWithGlobals } from "../variables/useValidateWithGlobals"
 import { useCellRunActions } from "./useCellRunActions"
 import { useNotebookTelemetry } from "../useNotebookTelemetry"
 import { ConsoleEvent } from "../../../../modules/ConsoleEventTracker/events"
@@ -143,16 +147,24 @@ const CellInner: React.FC<Props> = ({
   isMaximized,
   isRunning,
 }) => {
-  const { setCellSettings, updateCell, scheduleSqlEditDigest, setFocusedCell } =
-    useNotebookActions()
-  const { batchRun, firstRunCellIds } = useNotebookState()
+  const {
+    setCellSettings,
+    updateCell,
+    scheduleSqlEditDigest,
+    setFocusedCell,
+    getVariables,
+    getCellDeclareEntries,
+  } = useNotebookActions()
+  const { batchRun, firstRunCellIds } = useNotebookCellsState()
   const isGridLoading = firstRunCellIds.has(cell.id)
   const batchIndex = batchRun?.cellIds.indexOf(cell.id) ?? -1
   const inBatch = batchIndex !== -1
+  const globals = useGlobalVariablesActions()
   const theme = useTheme()
   const { quest } = React.useContext(QuestContext)
   const bufferIdForEvents = useNotebookBufferId()
   const trackEvent = useNotebookTelemetry(cell.id)
+  const [timeRangeOpen, setTimeRangeOpen] = useState(false)
   const isDrawMode = cell.mode === "draw"
 
   const { wrapperRef, wrapperHandlers } = useCellWrapperInteractions({
@@ -184,7 +196,7 @@ const CellInner: React.FC<Props> = ({
     [],
   )
 
-  const validateWithGlobals = useValidateWithGlobals()
+  const validateWithGlobals = useValidateWithGlobals(cell.id)
 
   // A run cell that had a persisted result (lastRunStatus is set, known
   // synchronously from the view state) reserves its result area from the FIRST
@@ -265,6 +277,12 @@ const CellInner: React.FC<Props> = ({
     onRunAll: () => runAll(),
     onContentHeightChange: handleContentHeightChange,
     validate: validateWithGlobals,
+    getVariableSuggestions: () =>
+      variableSuggestions(
+        globals.getVariables(),
+        getVariables() ?? [],
+        getCellDeclareEntries(cell.id),
+      ),
   })
 
   const { applyHighlight, clearHighlight } = useCellSelectionDecoration(
@@ -444,6 +462,7 @@ const CellInner: React.FC<Props> = ({
         toolbarTier={toolbarTier}
         paneLayout={paneLayout}
         chartZoomed={chartZoomed}
+        onOpenTimeRange={() => setTimeRangeOpen(true)}
         chartFreshnessRef={setChartFreshnessTarget}
         left={
           <CellNameLabel
@@ -460,6 +479,12 @@ const CellInner: React.FC<Props> = ({
         }
         right={
           <>
+            {toolbarTier === "compact" ? null : (
+              <CellTimeControl
+                cell={cell}
+                onClick={() => setTimeRangeOpen(true)}
+              />
+            )}
             {toolbarTier === "compact" ? null : view === "none" ? (
               // Neutral: action verbs (Run / Draw) — labelled only when expanded.
               <CellRunDrawToggles
@@ -516,6 +541,9 @@ const CellInner: React.FC<Props> = ({
           </>
         }
       />
+      {timeRangeOpen && (
+        <CellTimeDialog cell={cell} onClose={() => setTimeRangeOpen(false)} />
+      )}
       {!resultOnly && (
         <EditorContainer
           ref={editorContainerRef}

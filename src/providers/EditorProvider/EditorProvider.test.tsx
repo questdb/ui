@@ -828,6 +828,8 @@ describe("EditorProvider: agent tab tools in one batch", () => {
       readView: () => Promise.resolve(notebookView),
       mutate: vi.fn(),
       mutateWithResultStatus: vi.fn(),
+      syncVariableOptions: vi.fn(),
+      waitForVariableOptions: vi.fn(),
       runCell: vi.fn(),
     })
     const results: ToolResult[] = []
@@ -869,6 +871,8 @@ describe("EditorProvider: agent tab tools in one batch", () => {
         readView: () => Promise.resolve(notebookView),
         mutate: vi.fn(),
         mutateWithResultStatus: vi.fn(),
+        syncVariableOptions: vi.fn(),
+        waitForVariableOptions: vi.fn(),
         runCell: vi.fn(),
       })
       const results: ToolResult[] = []
@@ -1404,6 +1408,8 @@ describe("EditorProvider: agent tab tools while a script runs", () => {
             Promise.resolve(t.notebookViewState as NotebookViewState),
           mutate: vi.fn(),
           mutateWithResultStatus: vi.fn(),
+          syncVariableOptions: vi.fn(),
+          waitForVariableOptions: vi.fn(),
           runCell: vi.fn(),
         })
       }
@@ -2944,6 +2950,8 @@ describe("EditorProvider: example dashboards", () => {
       readView,
       mutate: vi.fn(),
       mutateWithResultStatus: vi.fn(),
+      syncVariableOptions: vi.fn(),
+      waitForVariableOptions: vi.fn(),
       runCell: vi.fn(),
     })
     try {
@@ -2980,6 +2988,8 @@ describe("EditorProvider: example dashboards", () => {
             readView: () => Promise.resolve(initial),
             mutate: vi.fn(),
             mutateWithResultStatus: vi.fn(),
+            syncVariableOptions: vi.fn(),
+            waitForVariableOptions: vi.fn(),
             runCell,
           }),
         )
@@ -4425,6 +4435,8 @@ describe("EditorProvider: one example opened by two console tabs at once", () =>
             readView: () => Promise.resolve(view),
             mutate: vi.fn(),
             mutateWithResultStatus: vi.fn(),
+            syncVariableOptions: vi.fn(),
+            waitForVariableOptions: vi.fn(),
             runCell,
           }),
       )

@@ -14,9 +14,9 @@ import { useCellVirtualizationEngine } from "./cellVirtualization/CellVirtualiza
 import {
   NotebookProvider,
   useNotebookActions,
-  useNotebookState,
   type NotebookActions,
 } from "./NotebookProvider"
+import { useNotebookState } from "../../../test/notebookState"
 import { saveNotebookColumnLayout } from "./notebookColumnLayoutStore"
 import {
   __resetNotebookUndoHistoryForTests,
@@ -666,7 +666,9 @@ describe("NotebookProvider undo wiring", () => {
         )
         await Promise.resolve()
       })
-      expect(probe.cellIds?.slice(0, 3)).toEqual(["b", "a", "c"])
+      await waitFor(() =>
+        expect(probe.cellIds?.slice(0, 3)).toEqual(["b", "a", "c"]),
+      )
       expect(peekUndoEntry(BUFFER_ID)).toBeUndefined()
       act(() => probe.edits?.deleteCell("b", "shortcut"))
       const userEntry = peekUndoEntry(BUFFER_ID)

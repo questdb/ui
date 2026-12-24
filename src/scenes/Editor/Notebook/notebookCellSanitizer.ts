@@ -28,6 +28,8 @@ import { sanitizeColumnFormats } from "../../../utils/formats/columnFormat"
 import { isHighlightHue } from "../../../components/ResultGrid/highlight/types"
 import { parseReference } from "./CellChart/chartReferences"
 import { isAutoRefresh } from "./notebookUtils"
+import { readCellTime } from "./variables/cellTime"
+import { hasExcessTimePrecision } from "./variables/timeRange"
 import {
   clampPaneHeight,
   foldLegacyMaximizedHeights,
@@ -55,6 +57,8 @@ export const validateNotebookCell = (
     return `cells[${index}].type: invalid value ${JSON.stringify(obj.type)}`
   if (obj.mode !== undefined && obj.mode !== "run" && obj.mode !== "draw")
     return `cells[${index}].mode: invalid value ${JSON.stringify(obj.mode)}`
+  if (obj.type !== "markdown" && hasExcessTimePrecision(obj.timeRange))
+    return `cells[${index}].timeRange: use at most six fractional digits`
 
   return true
 }
@@ -204,6 +208,7 @@ export const sanitizeNotebookCell = (
     )
     if (highlightConfig) cell.highlightConfig = highlightConfig
     if (isAutoRefresh(item.autoRefresh)) cell.autoRefresh = item.autoRefresh
+    Object.assign(cell, readCellTime(item, cell.type))
     const formats = sanitizeColumnFormats(item.formats)
     if (formats) cell.formats = formats
     const interactions = sanitizeInteractions(item.interactions)

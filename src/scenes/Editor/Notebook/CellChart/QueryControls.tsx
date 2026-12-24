@@ -187,6 +187,10 @@ const MiniField = styled(Field)`
   min-width: 0;
 `
 
+const VolumeField = styled(MiniField)`
+  grid-column: 1 / -1;
+`
+
 const IncompatibleNote = styled.div`
   display: flex;
   align-items: flex-start;
@@ -544,6 +548,18 @@ export const QueryControls: React.FC<QueryControlsProps> = ({
                   />
                 </MiniField>
               ))}
+              <VolumeField>
+                <FieldLabel>Volume</FieldLabel>
+                <SettingsSelect
+                  name={`volume-${idx}`}
+                  ariaLabel="Volume column"
+                  value={query.volume ?? ""}
+                  onValueChange={(value) =>
+                    onUpdateQuery({ volume: value || undefined })
+                  }
+                  options={[{ label: "None", value: "" }, ...numericOptions]}
+                />
+              </VolumeField>
             </OhlcGrid>
             {ohlcError && (
               <FieldError role="alert">

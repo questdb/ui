@@ -42,8 +42,9 @@ import { exportBuffers } from "../Monaco/exportTabs"
 import {
   useNotebookActions,
   useNotebookBufferId,
+  useNotebookCellsState,
   useNotebookPreview,
-  useNotebookState,
+  useNotebookSettings,
 } from "./NotebookProvider"
 import type { NotebookLayoutMode, NotebookMode } from "../../../store/notebook"
 import { BufferType, MAX_BUFFER_NAME_LENGTH } from "../../../store/buffers"
@@ -54,7 +55,8 @@ import {
   useAIStatus,
 } from "../../../providers/AIStatusProvider"
 import { emitUserAction } from "../../../utils/notebooks/notebookAIBridge"
-import { VariablesPopover } from "./globals/VariablesPopover"
+import { VariablesDialog } from "./variables/editor/VariablesDialog"
+import { NotebookTimeRangeControl } from "./variables/NotebookTimeRangeControl"
 import { NotebookRefreshControl } from "./NotebookRefreshControl"
 import { NotebookChartSyncControl } from "./NotebookChartSyncControl"
 import { NotebookLayoutToggle } from "./NotebookViewToggle"
@@ -73,7 +75,7 @@ const Toolbar = styled(Box).attrs({
 })<{ $batchActive?: boolean }>`
   display: grid;
   --notebook-identity-column: ${({ $batchActive }) =>
-    $batchActive ? "minmax(22rem, 1fr)" : "minmax(0, 1fr)"};
+    $batchActive ? "minmax(22rem, 1fr)" : "minmax(14rem, 1fr)"};
   grid-template-columns: var(--notebook-identity-column) max-content;
   gap: 1rem;
   width: 100%;
@@ -131,7 +133,7 @@ const BatchStatus = styled.span`
 `
 
 const NotebookBatchControls = () => {
-  const { batchRun, batchSummary } = useNotebookState()
+  const { batchRun, batchSummary } = useNotebookCellsState()
   const { stopBatchRun } = useNotebookActions()
   const status = batchRun?.stopping
     ? "Stopping…"
@@ -324,9 +326,9 @@ const FullscreenToggle = ({
 
 export const NotebookToolbar: React.FC = () => {
   const trackEvent = useNotebookTelemetry()
-  const { cells, settings, batchRun, notebookMode, fullscreen } =
-    useNotebookState()
-  const { updateSettings, setNotebookMode, setFullscreen } =
+  const { batchRun, notebookMode, fullscreen } = useNotebookCellsState()
+  const settings = useNotebookSettings()
+  const { updateSettings, setNotebookMode, setFullscreen, getCellsSnapshot } =
     useNotebookActions()
   const previewing = notebookMode === "preview"
   const { activeBuffer, buffers, duplicateNotebook, updateBuffer } = useEditor()
@@ -446,7 +448,7 @@ export const NotebookToolbar: React.FC = () => {
   const handleBuildWithAI = () => {
     if (typeof activeBuffer.id !== "number") return
     void trackEvent(ConsoleEvent.NOTEBOOK_BUILD_WITH_AI, {
-      cellCount: cells.length,
+      cellCount: getCellsSnapshot().length,
     })
     void openNotebookChat(activeBuffer.id)
   }
@@ -466,7 +468,7 @@ export const NotebookToolbar: React.FC = () => {
       void trackConsoleEvent(ConsoleEvent.NOTEBOOK_DUPLICATE, {
         sourceNotebookId,
         notebookId: copied?.id,
-        cellCount: cells.length,
+        cellCount: getCellsSnapshot().length,
         layoutMode: mode,
         outcome: copied ? "success" : "not_created",
       })
@@ -567,7 +569,8 @@ export const NotebookToolbar: React.FC = () => {
             <DownloadSimpleIcon size={18} />
           </Button>
         </TooltipButton>
-        {!previewing && <VariablesPopover />}
+        {!previewing && <VariablesDialog />}
+        <NotebookTimeRangeControl />
         {!previewing && <NotebookChartSyncControl />}
         <NotebookRefreshControl />
         {!previewing && <HistoryButtons />}

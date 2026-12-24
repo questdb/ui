@@ -1,3 +1,4 @@
+import { expressions } from "../../../../test/variables"
 import { describe, it, expect } from "vitest"
 import type {
   CellResult,
@@ -295,10 +296,10 @@ describe("cell clipboard payload", () => {
     const cell = sqlCell({ value: "SELECT * FROM trades WHERE ts < @to" })
     const settings: NotebookSettings = {
       variables: [
-        { name: "from", value: "now()" },
-        { name: "unused", value: "1" },
-        { name: "to", value: "@from + 1d" },
-        { name: "top", value: "10" },
+        { name: "from", kind: "expression", value: "now()" },
+        { name: "unused", kind: "expression", value: "1" },
+        { name: "to", kind: "expression", value: "@from + 1d" },
+        { name: "top", kind: "expression", value: "10" },
       ],
     }
 
@@ -318,7 +319,7 @@ describe("cell clipboard payload", () => {
   it("does not take variables for a markdown cell", () => {
     // Given a markdown cell that mentions a variable name
     const cell = sqlCell({ type: "markdown", value: "Uses @from" })
-    const settings = { variables: [{ name: "from", value: "now()" }] }
+    const settings = { variables: expressions({ from: "now()" }) }
 
     // When the cell goes through the clipboard
     const payload = roundTrip([cell], settings)

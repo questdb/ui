@@ -47,6 +47,8 @@ vi.mock("../NotebookProvider", () => ({
     setVariableValues: () => undefined,
     updateSettings: () => undefined,
     getVariables: () => [],
+    declareVariables: () => undefined,
+    getCellDeclareEntries: () => [],
   }),
 }))
 vi.mock("../../../../modules/ConsoleEventTracker", () => ({

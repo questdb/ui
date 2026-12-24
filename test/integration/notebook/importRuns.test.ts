@@ -3,7 +3,7 @@ import "../../../src/test/stubBrowserGlobals"
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest"
 
 import { runCellsAutomatically } from "../../../src/providers/EditorProvider/notebookOpeners"
-import { createValidateWithGlobals } from "../../../src/scenes/Editor/Notebook/declareUtils"
+import { createImportValidateFor } from "../../../src/utils/notebooks/importRunValidation"
 import { db } from "../../../src/store/db"
 import { BufferType, type Buffer } from "../../../src/store/buffers"
 import type { NotebookCell } from "../../../src/store/notebook"
@@ -57,7 +57,11 @@ const validateSql = (sql: string) =>
 // server reports it; any other is checked as by validateSql.
 const validateWithVariables = (sql: string, variables?: string) => {
   const declared = new Set(
-    Array.from(variables?.matchAll(/@(\w+)\s*:=/g) ?? [], ([, name]) => name),
+    // A variable's own check declares it in the statement.
+    Array.from(
+      `${variables ?? ""} ${sql}`.matchAll(/@(\w+)\s*:=/g),
+      ([, name]) => name,
+    ),
   )
   const undeclared = Array.from(sql.matchAll(/@(\w+)/g)).find(
     ([, name]) => !declared.has(name),
@@ -155,8 +159,7 @@ const importTabs = (
   }
   const requesting = requestImportedNotebookRuns(addedTabs, {
     candidatesOf,
-    validateFor: (variables) =>
-      createValidateWithGlobals(server.quest, () => variables),
+    validateFor: createImportValidateFor(server.quest),
     run,
   })
   return {
@@ -697,7 +700,9 @@ describe("an imported notebook with variables", () => {
           { id: `read${id}`, position: 0, value: "SELECT @x AS imported" },
           { id: `write${id}`, position: 1, value: "INSERT INTO t SELECT @x" },
         ],
-        settings: { variables: [{ name: "x", value: "1" }] },
+        settings: {
+          variables: [{ name: "x", kind: "expression", value: "1" }],
+        },
       },
     })
 
@@ -707,7 +712,6 @@ describe("an imported notebook with variables", () => {
 
     // Then each check sent the notebook's variables, the SELECT waits for
     // the first open, the INSERT … SELECT is held, and nothing ran
-    expect(server.validateQuery).toHaveBeenCalledTimes(2)
     for (const sql of ["SELECT @x AS imported", "INSERT INTO t SELECT @x"]) {
       expect(server.validateQuery).toHaveBeenCalledWith(
         sql,

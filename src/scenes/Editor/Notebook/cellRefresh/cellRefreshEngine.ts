@@ -1,7 +1,5 @@
-import type {
-  ExecuteSingle,
-  QueryExecResult,
-} from "../../../../hooks/useQueryExecution"
+import type { CapturedExecution } from "../variables/captureExecution"
+import type { QueryExecResult } from "../../../../hooks/useQueryExecution"
 import { runAdaptivePollLoop } from "../../../../hooks/useAdaptivePoll"
 import { runFixedIntervalPollLoop } from "../../../../utils/runFixedIntervalPollLoop"
 import { sleep } from "../../../../utils/sleep"
@@ -12,10 +10,7 @@ import type {
   NotebookCell,
   SingleQueryResult,
 } from "../../../../store/notebook"
-import type {
-  Timings,
-  ValidateQueryResult,
-} from "../../../../utils/questdb/types"
+import type { Timings } from "../../../../utils/questdb/types"
 import {
   classifyStatements,
   type ClassifiedStatement,
@@ -121,13 +116,14 @@ export type CellFetchState = {
 const REFRESH_READ = { background: true }
 
 export type CellRefreshDeps = {
-  // Called once per round: every statement of the round is sent with the
-  // variables read when it starts.
-  executorForRun: () => ExecuteSingle
-  validateWithGlobals: (
+  // Called once per round: the variables the SQL uses are read once they
+  // settle, and validation and every statement of the round are sent with them.
+  captureExecution: (
+    cellId: string,
     sql: string,
     signal?: AbortSignal,
-  ) => Promise<ValidateQueryResult>
+    onCapture?: (bindingFor: (statement: string) => string) => void,
+  ) => Promise<CapturedExecution>
   setCellResult: (cellId: string, result: CellResult | undefined) => void
   getCellResult: (cellId: string) => CellResult | null | undefined
   onUnchangedGridResult?: (
@@ -135,8 +131,9 @@ export type CellRefreshDeps = {
     key: StatementKey,
     result: DqlQueryResult,
   ) => void
-  // The variable values a statement reads now, and a result was read with.
-  statementBinding?: (sql: string) => string | undefined
+  // The variable values a cell's statement reads now, and a result was read
+  // with. A statement has no binding until the lists it uses have loaded.
+  statementBinding?: (cellId: string, sql: string) => string | undefined
   resultBinding?: (result: SingleQueryResult) => string | undefined
   isDrawCell: (cellId: string) => boolean
   isCellRunning: (cellId: string) => boolean
@@ -352,6 +349,8 @@ type SlotTarget = {
   desired?: string
   stoppedAt?: string
   failedAt?: string
+  // Stopped before its values were known: it holds the first ones.
+  stoppedUnbound?: true
 }
 
 const holdsTarget = (slot: SlotTarget): boolean =>
@@ -366,8 +365,9 @@ type Entry = {
   visible: boolean
   pendingManualRefresh: boolean
   manualRefreshInFlight: boolean
-  // The target each slot of the in-flight round reads.
-  roundTargets: Map<StatementKey, string>
+  // Only slots this round intends to read. Their targets can be unknown
+  // until the round captures the declarations for validation and execution.
+  roundTargets: Map<StatementKey, string | undefined>
   // A grid round swapped rows in that are not on disk yet.
   unsavedCommit: boolean
   // A zero-survivor collapse dropped the display but kept the disk snapshot;
@@ -569,7 +569,7 @@ export class CellRefreshEngine {
   cancelChartFetch(cellId: string) {
     const entry = this.entries.get(cellId)
     if (!entry || entry.kind !== "chart" || !entry.inFlight) return
-    this.holdStopped(entry, [...entry.roundTargets.keys()])
+    this.holdStopped(entry, statementKeysFor(entry.state.queries))
     this.abortRound(entry)
     entry.manualRefreshInFlight = false
     entry.lastFetchedAt = Date.now()
@@ -645,21 +645,25 @@ export class CellRefreshEngine {
       this.setState(entry, { fetchCancelled: true })
     this.noteTargets(cellId, queries, this.getDeps().getCellResult(cellId))
     for (const slot of this.targets.get(cellId)?.values() ?? [])
-      slot.stoppedAt = slot.desired
+      this.stopSlot(slot)
+  }
+
+  private stopSlot(slot: SlotTarget, target = slot.desired) {
+    slot.stoppedAt = target
+    slot.stoppedUnbound = target === undefined ? true : undefined
   }
 
   private holdStopped(entry: Entry, keys: StatementKey[]) {
     for (const key of keys) {
       const target = entry.roundTargets.get(key)
-      if (!entry.roundTargets.delete(key)) continue
-      const slot = this.slotTarget(entry.cellId, key)
-      slot.stoppedAt = slot.desired ?? target
+      if (entry.roundTargets.delete(key))
+        this.stopSlot(this.slotTarget(entry.cellId, key), target)
     }
   }
 
   private releaseHolds(cellId: string) {
     for (const slot of this.targets.get(cellId)?.values() ?? [])
-      slot.stoppedAt = slot.failedAt = undefined
+      slot.stoppedAt = slot.failedAt = slot.stoppedUnbound = undefined
   }
 
   private slotTarget(cellId: string, key: StatementKey): SlotTarget {
@@ -702,11 +706,12 @@ export class CellRefreshEngine {
   ) {
     const results = resultsByKey(frame)
     statementKeysFor(queries).forEach((key, index) => {
-      const desired = this.getDeps().statementBinding?.(queries[index])
+      const desired = this.getDeps().statementBinding?.(cellId, queries[index])
       const slot = this.slotTarget(cellId, key)
       this.observedBinding(results.get(key), slot, desired)
       const moved = slot.desired !== undefined && slot.desired !== desired
       slot.desired = desired
+      if (slot.stoppedUnbound && desired !== undefined) this.stopSlot(slot)
       if (!moved) return
       slot.stoppedAt = hold ? desired : undefined
       slot.failedAt = undefined
@@ -1485,9 +1490,12 @@ export class CellRefreshEngine {
     const ac = new AbortController()
     entry.inFlight = ac
     statementKeysFor(queries).forEach((key, index) => {
-      const desired = this.getDeps().statementBinding?.(queries[index])
-      if (desired !== undefined && (!only || only.has(key)))
-        entry.roundTargets.set(key, desired)
+      if (only && !only.has(key)) return
+      entry.roundTargets.set(
+        key,
+        this.getDeps().statementBinding?.(entry.cellId, queries[index]),
+      )
+      this.slotTarget(entry.cellId, key).stoppedUnbound = undefined
     })
     this.setState(entry, {
       fetching: true,
@@ -1528,13 +1536,35 @@ export class CellRefreshEngine {
   // for the write gate and slot exclusion. Validation requests are ROUND-owned
   // (a slot cancel never aborts them — the barrier needs every class);
   // execution requests are SLOT-owned.
+  // The round's variables are captured once, so validation and every
+  // statement of the round see the same values.
+  private captureForRound(
+    entry: Entry,
+    round: AbortController,
+  ): Promise<CapturedExecution> {
+    return this.getDeps().captureExecution(
+      entry.cellId,
+      entry.sql,
+      round.signal,
+      (bindingFor) => {
+        if (entry.inFlight !== round) return
+        const { queries } = entry.state
+        statementKeysFor(queries).forEach((key, index) => {
+          if (entry.roundTargets.has(key))
+            entry.roundTargets.set(key, bindingFor(queries[index]))
+        })
+      },
+    )
+  }
+
   private classifyForRound(
     entry: Entry,
     round: AbortController,
+    captured: CapturedExecution,
   ): Promise<ClassifiedStatement[]> {
     return classifyStatements(entry.sql, (sql) =>
       this.limitRequest(
-        () => this.getDeps().validateWithGlobals(sql, round.signal),
+        () => captured.validateWithGlobals(sql, round.signal),
         round.signal,
       ),
     )
@@ -1548,7 +1578,6 @@ export class CellRefreshEngine {
     only?: ReadonlySet<StatementKey>,
   ) {
     const deps = this.getDeps()
-    const executeSingle = deps.executorForRun()
     const { queries, queriesKey } = entry.state
     try {
       // Runtime backstop: a user typing DDL into an already-draw cell would
@@ -1556,9 +1585,11 @@ export class CellRefreshEngine {
       // validation is never executed — re-validating it every tick means an
       // INSERT whose missing table appears later classifies as a write and
       // gets blocked, instead of silently running.
+      let captured: CapturedExecution
       let classified: ClassifiedStatement[]
       try {
-        classified = await this.classifyForRound(entry, ac)
+        captured = await this.captureForRound(entry, ac)
+        classified = await this.classifyForRound(entry, ac, captured)
       } catch (e) {
         if (ac.signal.aborted) return
         execution.outcome = "validation_failed"
@@ -1599,7 +1630,7 @@ export class CellRefreshEngine {
         if (!previous) return undefined
         if (reason === "reconcile") return only?.has(key) ? undefined : previous
         // A SQL edit can supersede a variable refresh before its frame lands.
-        const desired = deps.statementBinding?.(queries[index])
+        const desired = deps.statementBinding?.(entry.cellId, queries[index])
         const read = deps.resultBinding?.(previous)
         return isChartableResult(previous) &&
           (desired === undefined || read === undefined || read === desired)
@@ -1617,7 +1648,13 @@ export class CellRefreshEngine {
           const previous = carriedResults[index]
           if (previous) return Promise.resolve(toExecResult(previous))
           return this.limitRequest(
-            () => executeSingle(q, ac.signal, NOTEBOOK_ROW_CAP, REFRESH_READ),
+            () =>
+              captured.executeSingle(
+                q,
+                ac.signal,
+                NOTEBOOK_ROW_CAP,
+                REFRESH_READ,
+              ),
             ac.signal,
           ).catch((e) => errorExecResult(q, e))
         }),
@@ -1737,12 +1774,13 @@ export class CellRefreshEngine {
     only?: ReadonlySet<StatementKey>,
   ) {
     const deps = this.getDeps()
-    const executeSingle = deps.executorForRun()
     const { queries, queriesKey } = entry.state
     try {
+      let captured: CapturedExecution
       let classified: ClassifiedStatement[]
       try {
-        classified = await this.classifyForRound(entry, round)
+        captured = await this.captureForRound(entry, round)
+        classified = await this.classifyForRound(entry, round, captured)
       } catch (e) {
         if (round.signal.aborted) return
         execution.outcome = "validation_failed"
@@ -1811,7 +1849,7 @@ export class CellRefreshEngine {
           try {
             const exec = await this.limitRequest(
               () =>
-                executeSingle(
+                captured.executeSingle(
                   queries[index],
                   slotAbort.signal,
                   NOTEBOOK_ROW_CAP,
@@ -1894,8 +1932,8 @@ export class CellRefreshEngine {
   // A slot's read ended: a target it did not land is held as failed.
   private settleTarget(entry: Entry, key: StatementKey) {
     const target = entry.roundTargets.get(key)
-    if (target === undefined) return
     entry.roundTargets.delete(key)
+    if (target === undefined) return
     const slot = this.slotTarget(entry.cellId, key)
     const result = this.currentSlotResult(entry.cellId, key)
     if (this.observedBinding(result, slot, target) !== target)
@@ -2092,31 +2130,28 @@ export class CellRefreshEngine {
     const ac = new AbortController()
     entry.classifyAbort = ac
     const classifiedKey = entry.state.queriesKey
-    void classifyStatements(entry.sql, (sql) =>
-      this.limitRequest(
-        () => this.getDeps().validateWithGlobals(sql, ac.signal),
-        ac.signal,
-      ),
-    ).then(
-      (classified) => {
-        if (ac.signal.aborted || entry.classifyAbort !== ac) return
-        entry.classifyAbort = null
-        if (this.entries.get(entry.cellId) !== entry) return
-        const offender = classified.find((s) => s.klass === "DDL_DML")
-        this.setState(entry, {
-          classifiedKey,
-          classifyBlock: offender
-            ? { kind: "write", queryType: offender.queryType ?? "write" }
-            : null,
-        })
-        this.updatePoll(entry)
-      },
-      () => {
-        // Transport failure: keep the last known class; the next tick, edit,
-        // or hydration retries.
-        if (entry.classifyAbort === ac) entry.classifyAbort = null
-      },
-    )
+    void this.captureForRound(entry, ac)
+      .then((captured) => this.classifyForRound(entry, ac, captured))
+      .then(
+        (classified) => {
+          if (ac.signal.aborted || entry.classifyAbort !== ac) return
+          entry.classifyAbort = null
+          if (this.entries.get(entry.cellId) !== entry) return
+          const offender = classified.find((s) => s.klass === "DDL_DML")
+          this.setState(entry, {
+            classifiedKey,
+            classifyBlock: offender
+              ? { kind: "write", queryType: offender.queryType ?? "write" }
+              : null,
+          })
+          this.updatePoll(entry)
+        },
+        () => {
+          // Transport failure: keep the last known class; the next tick, edit,
+          // or hydration retries.
+          if (entry.classifyAbort === ac) entry.classifyAbort = null
+        },
+      )
   }
 
   private clearCellData(entry: Entry) {

@@ -34,6 +34,7 @@ import type {
   AutoRefresh,
   CellResult,
   NotebookCell,
+  DeclareEntry,
   NotebookVariable,
   SingleQueryResult,
 } from "../../../../store/notebook"
@@ -78,12 +79,12 @@ type Stmt = { sid: string; expr: Expr }
 type VarName = "a" | "b"
 
 // `d` is derived from `a`; `self` declares its own `a` and reads no global.
-const INITIAL_VARS: NotebookVariable[] = [
+const INITIAL_VARS: DeclareEntry[] = [
   { name: "a", value: "'x'" },
   { name: "b", value: "'p'" },
   { name: "d", value: "@a" },
 ]
-const STALE_VARS: NotebookVariable[] = [
+const STALE_VARS: DeclareEntry[] = [
   { name: "a", value: "'y'" },
   { name: "b", value: "'q'" },
   { name: "d", value: "@a" },
@@ -107,11 +108,14 @@ const stmtText = ({ sid, expr }: Stmt) =>
     ? `declare @a := 'w' select @a as ${sid}`
     : `select ${expr} as ${sid}`
 
-const valueOf = (vars: NotebookVariable[], name: string) =>
+const expressionsOf = (vars: DeclareEntry[]): NotebookVariable[] =>
+  vars.map((entry) => ({ ...entry, kind: "expression" }))
+
+const valueOf = (vars: DeclareEntry[], name: string) =>
   vars.find((v) => v.name === name)?.value ?? "?"
 
 // What a statement reads: the target a refresh must reach.
-const targetOf = (expr: Expr, vars: NotebookVariable[]): string =>
+const targetOf = (expr: Expr, vars: DeclareEntry[]): string =>
   expr === "@a" || expr === "@d"
     ? `a=${valueOf(vars, "a")}`
     : expr === "@b"
@@ -310,7 +314,7 @@ class World {
   cellsRef = { current: [] as NotebookCell[] }
   stmts = new Map<string, Stmt[]>()
   kinds = new Map<string, "grid" | "chart">()
-  vars: NotebookVariable[] = INITIAL_VARS
+  vars: DeclareEntry[] = INITIAL_VARS
   disk = new Map<string, NotebookResultSnapshot>()
   visible = new Set<string>()
   pollCells = new Set<string>()
@@ -366,7 +370,7 @@ class World {
     return stmt
   }
 
-  rowsResult(stmt: Stmt, vars: NotebookVariable[]): SingleQueryResult {
+  rowsResult(stmt: Stmt, vars: DeclareEntry[]): SingleQueryResult {
     const sql = stmtText(stmt)
     const target = targetOf(stmt.expr, vars)
     const effectiveQuery = effectiveQueryOf(sql, renderVariablesParameter(vars))
@@ -473,7 +477,7 @@ class World {
   exec(
     origin: Request["origin"],
     sql: string,
-    globals: NotebookVariable[],
+    globals: DeclareEntry[],
     signal?: AbortSignal,
   ): Promise<QueryExecResult> {
     const aborted = (): QueryExecResult => ({
@@ -681,16 +685,19 @@ class Mount {
   constructor(private world: World) {
     const bindingKeys = createBindingKeys()
     const deps: CellRefreshDeps = {
-      executorForRun: () => (sql, signal) =>
-        world.exec("engine", sql, world.vars, signal),
-      validateWithGlobals: (sql) =>
-        Promise.resolve({ query: sql, columns: [], timestamp: 0 }),
+      captureExecution: () =>
+        Promise.resolve({
+          executeSingle: (sql, signal) =>
+            world.exec("engine", sql, world.vars, signal),
+          validateWithGlobals: (sql) =>
+            Promise.resolve({ query: sql, columns: [], timestamp: 0 }),
+        }),
       setCellResult: (cellId, result) =>
         world.setCells(
           world.cells.map((c) => (c.id === cellId ? { ...c, result } : c)),
         ),
       getCellResult: (cellId) => world.cell(cellId)?.result,
-      statementBinding: (sql) => bindingKeys.current(sql, world.vars),
+      statementBinding: (_cellId, sql) => bindingKeys.current(sql, world.vars),
       resultBinding: (result) =>
         result.type === "dql" && result.effectiveQuery !== undefined
           ? bindingKeys.of(result.query, result.effectiveQuery)
@@ -748,18 +755,21 @@ class Mount {
       useCellExecution({
         bufferId: BUFFER_ID,
         cellsRef: world.cellsRef,
-        executorForRun: () => (sql, signal) =>
-          world.exec("foreground", sql, world.vars, signal),
-        validateWithGlobals: (sql, signal) =>
-          new Promise((resolve, reject) => {
-            const timer = setTimeout(
-              () => resolve({ query: sql, columns: [], timestamp: 0 }),
-              50,
-            )
-            signal?.addEventListener("abort", () => {
-              clearTimeout(timer)
-              reject(new Error("aborted"))
-            })
+        captureExecution: () =>
+          Promise.resolve({
+            executeSingle: (sql, signal) =>
+              world.exec("foreground", sql, world.vars, signal),
+            validateWithGlobals: (sql, signal) =>
+              new Promise((resolve, reject) => {
+                const timer = setTimeout(
+                  () => resolve({ query: sql, columns: [], timestamp: 0 }),
+                  50,
+                )
+                signal?.addEventListener("abort", () => {
+                  clearTimeout(timer)
+                  reject(new Error("aborted"))
+                })
+              }),
           }),
         updateCellResult: (cellId, index, result, activeIndex) =>
           updateCells((prev) =>
@@ -829,7 +839,7 @@ class Mount {
     )
     const repeated = Object.keys(values).filter((name) => !names.includes(name))
     if (repeated.length > 0) {
-      const used = affectedVariables(repeated, current)
+      const used = affectedVariables(repeated, expressionsOf(current))
       this.engine.refreshStale((_cellId, sql) => usesVariables(sql, used))
     }
     if (names.length === 0) return
@@ -984,7 +994,7 @@ const applyEvent = async (world: World, event: HarnessEvent) => {
       const before = valueOf(world.vars, event.v)
       if (before === event.value) {
         // A repeated value asks for the cells still showing other rows.
-        const used = affectedVariables([event.v], world.vars)
+        const used = affectedVariables([event.v], expressionsOf(world.vars))
         for (const cell of world.cells) {
           if (usesVariables(cell.value, used))
             world.explicitRefresh(

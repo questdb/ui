@@ -40,11 +40,8 @@ vi.hoisted(() => {
   })
 })
 
-import {
-  NotebookProvider,
-  useNotebookActions,
-  useNotebookState,
-} from "./NotebookProvider"
+import { NotebookProvider, useNotebookActions } from "./NotebookProvider"
+import { useNotebookState } from "../../../test/notebookState"
 import { ResultGridPanel } from "./result-table/ResultGridPanel"
 import { createResultGridViewportStore } from "./result-table/resultGridViewportStore"
 import { DrawCanvas } from "./DrawCanvas"

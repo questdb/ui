@@ -5,13 +5,28 @@ import {
   readNotice,
   readResult,
   runDenialForAgent,
-  settingChange,
 } from "./agentReadPolicy"
-import { sameVariableName } from "../../scenes/Editor/Notebook/variableName"
+import {
+  parseTimeShift,
+  TIME_SHIFT_ERROR,
+} from "../../scenes/Editor/Notebook/variables/cellTime"
+import {
+  prepareNotebookVariables,
+  type PreparedNotebookVariables,
+} from "../notebooks/notebookVariableOptions"
+import { changedVariableNames } from "../../scenes/Editor/Notebook/variables/variableChanges"
+import {
+  sameTimeRange,
+  TIME_VARIABLE_NAMES,
+  timeRangeToDeclareEntries,
+} from "../../scenes/Editor/Notebook/variables/timeRange"
 import type { StatusCallback } from "../ai/aiAssistant"
 import type { RunCancellation } from "../../scenes/Editor/Notebook/runCancellation"
 import { AIOperationStatus } from "../../providers/AIStatusProvider"
-import { getBufferActionSeq } from "../notebooks/notebookAIBridge"
+import {
+  getAgentQuest,
+  getBufferActionSeq,
+} from "../notebooks/notebookAIBridge"
 import { NotebookToolError } from "../notebooks/notebookToolError"
 import {
   applyNotebookStateTransition,
@@ -28,6 +43,8 @@ import type {
   CellType,
   NotebookVariable,
   NotebookMode,
+  NotebookSettings,
+  TimeRange,
 } from "../../store/notebook"
 import { isNotebookMode } from "../../store/notebook"
 import { trackEvent } from "../../modules/ConsoleEventTracker"
@@ -51,15 +68,35 @@ import type { ValidateQueryResult } from "../questdb/types"
 import {
   affectedVariables,
   isValidVariableName,
-  normalizeVariables,
+  findVariable,
   renderDeclareValidationQuery,
   validateVariableShape,
 } from "../../scenes/Editor/Notebook/declareUtils"
+import { normalizeVariables } from "../../scenes/Editor/Notebook/variables/normalizeVariables"
+import { blockingErrors } from "../../scenes/Editor/Notebook/variables/prepareVariables"
+import { getNotebookGlobals } from "../../store/notebookGlobals"
+import { PROBLEM_MESSAGES } from "../../scenes/Editor/Notebook/variables/variableDrafts"
+import { variableToDeclareEntry } from "../../scenes/Editor/Notebook/variables/declareEntries"
+import {
+  isTimeVariableName,
+  isValidTimeRange,
+} from "../../scenes/Editor/Notebook/variables/timeRange"
+import {
+  describeWireVariableError,
+  keepsVariableValue,
+  resolveVariableWrites,
+  type VariableWrite,
+} from "./variablesWire"
+import {
+  referencedDeclareEntries,
+  variableReferences,
+} from "../../scenes/Editor/Notebook/variables/references"
 import type { ToolExecutionContext } from "../ai/shared"
 import {
   OVERLAY_VISIBILITY_NOTE,
   mapChartOptions,
   mapQueryChart,
+  withSavedVolumes,
   mapValueAxis,
   type ToolChartOptions,
   type ToolQueryChart,
@@ -119,119 +156,138 @@ const validationError = (message: string): ToolResult => ({
   is_error: true,
 })
 
-type VariableWrite = {
-  name: string
-  value?: string | null
-  authored?: boolean | null
-}
-
-const agentVariableAssignments = (
-  assignments: VariableWrite[],
-  saved: NotebookVariable[] | undefined,
-): NotebookVariable[] => {
-  const current = normalizeVariables(saved)
-  return assignments.flatMap(({ name, value, authored }) => {
-    const change = settingChange(value)
-    if (change.kind === "keep") {
-      const original = current.find((v) => sameVariableName(v.name, name))
-      return original ? [{ ...original, name }] : []
-    }
-    if (change.kind === "clear") return []
-    return [
-      {
-        name,
-        value: change.value,
-        ...(authored === true && { valueAuthored: true }),
-      },
-    ]
-  })
-}
-
-const validateApplyVariables = async (
-  variables: VariableWrite[] | null | undefined,
-  validateSql: (sql: string) => Promise<ValidateQueryResult>,
-  readSaved?: () => Promise<NotebookVariable[] | undefined>,
-): Promise<ToolResult | { notValidated: string[] } | null> => {
-  if (
-    variables !== undefined &&
-    variables !== null &&
-    !Array.isArray(variables)
-  ) {
-    return validationErrorResult(
-      "variables must be an ordered array of {name,value} entries (or null to preserve).",
-    )
-  }
-  if (!Array.isArray(variables)) return null
-
-  const seen = new Set<string>()
-  for (const [idx, variable] of variables.entries()) {
-    if (
-      !variable ||
-      typeof variable !== "object" ||
-      typeof variable.name !== "string" ||
-      (variable.value != null && typeof variable.value !== "string") ||
-      (variable.authored != null && typeof variable.authored !== "boolean")
-    ) {
-      return validationError(
-        `variables[${idx}] must have a string name and a string value to set, or null to keep the current value.`,
+// The names of the written variables. The others keep the value they have.
+const writtenNames = (
+  writes: VariableWrite[],
+  saved: NotebookVariable[],
+): Set<string> =>
+  new Set(
+    writes
+      .filter(
+        (write) => !keepsVariableValue(write, findVariable(saved, write.name)),
       )
-    }
-    const { name } = variable
+      .map(({ name }) => name.toLowerCase()),
+  )
+
+// Static checks. They name variables only, never a saved value.
+const checkVariableWrites = (
+  variables: unknown[],
+  saved: NotebookVariable[],
+  globals: NotebookVariable[],
+  hasTimeRange: boolean,
+): ToolResult | null => {
+  for (const [idx, raw] of variables.entries()) {
+    const problem = describeWireVariableError(raw, saved)
+    if (problem) return validationErrorResult(`variables[${idx}] ${problem}.`)
+  }
+  const writes = variables as VariableWrite[]
+  const written = writtenNames(writes, saved)
+  const taken = new Set(globals.map(({ name }) => name.toLowerCase()))
+  for (const [idx, { name }] of writes.entries()) {
     if (!isValidVariableName(name)) {
       return validationErrorResult(
         `variables[${idx}].name "${name}" is not a valid QuestDB identifier. First char must be a letter, underscore, or non-ASCII Unicode char (U+0080..U+FFFF); remaining chars may also include digits. No leading '@'.`,
       )
     }
-    if (seen.has(name)) {
+    // A variable from before the names were reserved can stay until the
+    // notebook gets a time range.
+    if (
+      isTimeVariableName(name) &&
+      (hasTimeRange || !findVariable(saved, name))
+    ) {
       return validationErrorResult(
-        `duplicate variable name "${name}". Variables are ordered, but each name may only appear once.`,
+        `variables[${idx}].name "${name}" is reserved for the notebook time range (@timeFrom, @timeTo, @timeFilter). Set time_range instead.`,
       )
     }
-    seen.add(name)
+    if (taken.has(name.toLowerCase())) {
+      return validationErrorResult(
+        `Variable ${name}: ${PROBLEM_MESSAGES.duplicateName} Each name may only appear once across the notebook's variables and the globals, ignoring case.`,
+      )
+    }
+    taken.add(name.toLowerCase())
   }
-  const written = variables.flatMap(({ name, value }) =>
-    value == null ? [] : [{ name, value }],
-  )
-  for (const variable of written) {
-    const shapeError = validateVariableShape(variable)
+  for (const variable of resolveVariableWrites(writes, saved)) {
+    if (!written.has(variable.name.toLowerCase())) continue
+    const entry = variableToDeclareEntry(variable, {})
+    const shapeError = entry ? validateVariableShape(entry) : null
     if (shapeError) {
-      return validationError(
+      return validationErrorResult(
         `Variable ${variable.name} shape check failed (${shapeError.kind}). Each value must be a single expression with no embedded assignments, top-level commas, or DECLARE syntax. Use parentheses to group expressions if commas are needed.`,
       )
     }
   }
-  if (written.length === 0) return null
-  const kept = variables.flatMap(({ name, value }) =>
-    value == null ? [name] : [],
+  return null
+}
+
+// Without Read, only the written expressions whose dependencies all come from
+// the request are checked. The others depend on a kept value, a global or a
+// list's values: those never reach the agent's validator, and the reply names
+// the variables that were not checked.
+const validateWithoutRead = async (
+  writes: VariableWrite[],
+  saved: NotebookVariable[],
+  globals: NotebookVariable[],
+  timeRange: TimeRange | undefined,
+  validateSql: (sql: string) => Promise<ValidateQueryResult>,
+): Promise<ToolResult | { notValidated: string[] }> => {
+  const written = writtenNames(writes, saved)
+  const next = resolveVariableWrites(writes, saved)
+  const isChecked = ({ kind, name }: NotebookVariable) =>
+    kind !== "list" && written.has(name.toLowerCase())
+  const hidden = affectedVariables(
+    [...globals, ...next.filter((variable) => !isChecked(variable))].map(
+      ({ name }) => name,
+    ),
+    next,
   )
-  // Without Read, compile only assignments whose dependencies come entirely
-  // from the submitted values. The saved values never reach the validator.
-  const hidden =
-    !readSaved && kept.length > 0
-      ? affectedVariables(kept, written)
-      : new Set<string>()
-  const usesHidden = ({ name }: NotebookVariable) =>
-    hidden.has(name.toLowerCase())
-  const notValidated = written.filter(usesHidden).map(({ name }) => name)
-  const merged =
-    readSaved && kept.length > 0
-      ? agentVariableAssignments(variables, await readSaved())
-      : written.filter((variable) => !usesHidden(variable))
-  for (const [idx, variable] of merged.entries()) {
-    if (!written.some(({ name }) => sameVariableName(name, variable.name)))
+  const entries = timeRange ? timeRangeToDeclareEntries(timeRange) : []
+  const notValidated: string[] = []
+  for (const variable of next.filter(isChecked)) {
+    if (hidden.has(variable.name.toLowerCase())) {
+      notValidated.push(variable.name)
       continue
+    }
+    const entry = variableToDeclareEntry(variable, {})
+    if (!entry) continue
     const result = await validateSql(
-      renderDeclareValidationQuery(merged.slice(0, idx + 1)),
+      renderDeclareValidationQuery([
+        ...referencedDeclareEntries(entry.value, entries),
+        entry,
+      ]),
     )
     if ("error" in result) {
-      return validationError(
-        readSaved
-          ? `Variable ${variable.name} failed QuestDB validation: ${result.error}`
-          : `A notebook variable failed QuestDB validation. ${diagnosticForAgent(false, "")}`,
+      return validationErrorResult(
+        `A notebook variable failed QuestDB validation. ${diagnosticForAgent(false, "")}`,
       )
     }
+    entries.push(entry)
   }
-  return notValidated.length > 0 ? { notValidated } : null
+  return { notValidated }
+}
+
+// A list whose values cannot be fetched is saved and reported in
+// `variable_values`; so is an expression that only fails because of it.
+const invalidWrittenVariable = (
+  writes: VariableWrite[],
+  saved: NotebookVariable[],
+  { global, notebook }: PreparedNotebookVariables,
+): { name: string; error: string } | null => {
+  const written = writtenNames(writes, saved)
+  const failed = new Set(
+    [global, notebook]
+      .flatMap((prepared) => Object.keys(blockingErrors(prepared)))
+      .map((name) => name.toLowerCase()),
+  )
+  const variable = (notebook.settings.variables ?? []).find(
+    (candidate) =>
+      candidate.kind !== "list" &&
+      written.has(candidate.name.toLowerCase()) &&
+      failed.has(candidate.name.toLowerCase()) &&
+      ![...variableReferences(candidate)].some((name) => failed.has(name)),
+  )
+  return variable
+    ? { name: variable.name, error: notebook.errors[variable.name] }
+    : null
 }
 
 type ResolvedRun = {
@@ -328,6 +384,7 @@ export const dispatchApplyNotebookState = async (
     maximized_cell_id,
     notebook_mode,
     variables,
+    time_range,
     cells,
     chart_sync,
   } =
@@ -337,7 +394,8 @@ export const dispatchApplyNotebookState = async (
       auto_refresh_default?: boolean | string | null
       maximized_cell_id?: string | null
       notebook_mode?: NotebookMode | null
-      variables?: VariableWrite[] | null
+      variables?: unknown[] | null
+      time_range?: { from?: unknown; to?: unknown } | null
       cells: Array<{
         id?: string | null
         name?: string | null
@@ -346,6 +404,9 @@ export const dispatchApplyNotebookState = async (
         type?: "sql" | "markdown" | null
         mode?: CellMode | null
         auto_refresh?: boolean | string | null
+        time_range?: { from?: unknown; to?: unknown } | null
+        time_shift?: string | null
+        show_time_range?: boolean | null
         editor_height?: number | "auto" | null
         result_height?: number | "auto" | null
         view?: AgentCellView | null
@@ -419,6 +480,16 @@ export const dispatchApplyNotebookState = async (
         `cells[${idx}].auto_refresh must be true, false, null, or an interval of digits plus ms, s or m from 50ms to 60m, e.g. "250ms", "5s", "15m".`,
       )
     }
+    if (c.time_range != null && !isValidTimeRange(c.time_range)) {
+      return validationErrorResult(
+        `cells[${idx}].time_range must be {from, to} with valid bounds, for example {from: "now-15m", to: "now"}.`,
+      )
+    }
+    if (typeof c.time_shift === "string" && !parseTimeShift(c.time_shift)) {
+      return validationErrorResult(
+        `cells[${idx}].time_shift: ${TIME_SHIFT_ERROR}`,
+      )
+    }
     const hasValue = typeof c.value === "string"
     const preserves = c.preserve_value === true
     if (preserves === hasValue) {
@@ -462,23 +533,69 @@ export const dispatchApplyNotebookState = async (
     if (typeof c.id !== "string") return null
     return basics.get(c.id)?.value ?? null
   }
-  const variableValidation = await validateApplyVariables(
-    variables,
-    validateSql,
-    perms.read
-      ? () =>
-          withBoundNotebookReadOnly(
-            buffer_id,
-            (view) => Promise.resolve(view.settings?.variables),
-            signal,
-          )
-      : undefined,
+  if (time_range != null && !isValidTimeRange(time_range)) {
+    return validationErrorResult(
+      'time_range must be {from, to} where each bound is an ISO timestamp or a relative token such as "now-1h" and "now"; pass null to clear it.',
+    )
+  }
+  const timeRange: TimeRange | null | undefined =
+    time_range === undefined
+      ? undefined
+      : isValidTimeRange(time_range)
+        ? time_range
+        : null
+  if (variables != null && !Array.isArray(variables)) {
+    return validationErrorResult(
+      "variables must be an ordered array of variable objects (or null to preserve).",
+    )
+  }
+  const currentSettings = await withBoundNotebookReadOnly(
+    buffer_id,
+    (view) => Promise.resolve(view.settings ?? {}),
+    signal,
   )
-  if (variableValidation && "content" in variableValidation)
-    return variableValidation
-  const variableNotice = variableValidation
-    ? { variables_not_validated: variableValidation.notValidated }
-    : {}
+  const settingsAfter = (
+    settings: NotebookSettings,
+    variableWrites: VariableWrite[] | null,
+  ): NotebookSettings => ({
+    ...settings,
+    ...(variableWrites
+      ? {
+          variables: resolveVariableWrites(
+            variableWrites,
+            settings.variables ?? [],
+          ),
+        }
+      : {}),
+    ...(timeRange !== undefined ? { timeRange: timeRange ?? undefined } : {}),
+  })
+  const savedVariables = currentSettings.variables ?? []
+  const globals = normalizeVariables((await getNotebookGlobals())?.variables)
+  let variableWrites: VariableWrite[] | null = null
+  let notValidated: string[] = []
+  if (variables) {
+    const problem = checkVariableWrites(
+      variables,
+      savedVariables,
+      globals,
+      settingsAfter(currentSettings, null).timeRange !== undefined,
+    )
+    if (problem) return problem
+    variableWrites = variables as VariableWrite[]
+    if (!perms.read) {
+      const result = await validateWithoutRead(
+        variableWrites,
+        savedVariables,
+        globals,
+        settingsAfter(currentSettings, null).timeRange,
+        validateSql,
+      )
+      if ("content" in result) return result
+      notValidated = result.notValidated
+    }
+  }
+  const variableNotice =
+    notValidated.length > 0 ? { variables_not_validated: notValidated } : {}
   // Shared by the draw-invariant gate (below) and the post-apply
   // auto-run loop's mode resolution.
   const existingModes = new Map<string, CellMode | undefined>()
@@ -541,6 +658,7 @@ export const dispatchApplyNotebookState = async (
         : null,
       maximizedCellId:
         maximized_cell_id === undefined ? undefined : maximized_cell_id,
+      timeRange,
       cells: cells.map<ApplyNotebookStateCellRequest>((c, index) => {
         const cell: ApplyNotebookStateCellRequest =
           c.preserve_value === true
@@ -551,6 +669,11 @@ export const dispatchApplyNotebookState = async (
         if (c.type === "sql" || c.type === "markdown") cell.type = c.type
         if (c.mode !== undefined && c.mode !== null) cell.mode = c.mode
         if (isAutoRefresh(c.auto_refresh)) cell.autoRefresh = c.auto_refresh
+        if (isValidTimeRange(c.time_range)) {
+          cell.timeRange = { from: c.time_range.from, to: c.time_range.to }
+        }
+        if (typeof c.time_shift === "string") cell.timeShift = c.time_shift
+        if (c.show_time_range === true) cell.showTimeRange = true
         if (c.editor_height !== undefined) cell.editorHeight = c.editor_height
         if (c.result_height !== undefined) cell.resultHeight = c.result_height
         if (c.view !== undefined) cell.view = c.view
@@ -607,6 +730,44 @@ export const dispatchApplyNotebookState = async (
     if (e instanceof WireError) return validationError(e.message)
     throw e
   }
+  const nextSettings = settingsAfter(currentSettings, variableWrites)
+  const changedNames = changedVariableNames(
+    savedVariables,
+    nextSettings.variables ?? [],
+  )
+  const preparedVariables = await prepareNotebookVariables(
+    {
+      quest: getAgentQuest(),
+      signal: signal ?? new AbortController().signal,
+      // Without Read, the saved values stay out of the agent's validator.
+      validateSql: perms.read ? validateSql : undefined,
+      validateAll: true,
+      force: new Set(
+        [
+          ...changedNames,
+          ...(!sameTimeRange(currentSettings.timeRange, nextSettings.timeRange)
+            ? TIME_VARIABLE_NAMES
+            : []),
+        ].map((name) => name.toLowerCase()),
+      ),
+    },
+    buffer_id,
+    nextSettings,
+    globals,
+  )
+  const invalid =
+    perms.read && variableWrites
+      ? invalidWrittenVariable(
+          variableWrites,
+          savedVariables,
+          preparedVariables,
+        )
+      : null
+  if (invalid) {
+    return validationErrorResult(
+      `Variable ${invalid.name} failed QuestDB validation: ${invalid.error}`,
+    )
+  }
   const requestFor = ({
     cells: existing,
     settings,
@@ -616,10 +777,9 @@ export const dispatchApplyNotebookState = async (
     const byId = new Map(existing.map((cell) => [cell.id, cell]))
     return {
       ...request,
-      variables:
-        variables == null
-          ? undefined
-          : agentVariableAssignments(variables, settings.variables),
+      variables: variableWrites
+        ? settingsAfter(settings, variableWrites).variables
+        : undefined,
       ...(chart_sync &&
       (chart_sync.crosshair != null || chart_sync.zoom != null)
         ? { chartSync: parseChartSync(chart_sync, settings.chartSync) }
@@ -627,6 +787,19 @@ export const dispatchApplyNotebookState = async (
       cells: request.cells.map((cell, index) => {
         const wire = cells[index]
         const live = cell.id ? byId.get(cell.id) : undefined
+        // A null type keeps the existing cell kind. Check the original wire
+        // fields before applying defaults (including show_time_range:false).
+        if (
+          (wire.type ?? live?.type) === "markdown" &&
+          (wire.time_range != null ||
+            wire.time_shift != null ||
+            wire.show_time_range != null)
+        ) {
+          throw new NotebookToolError(
+            "validation",
+            `cells[${index}] is markdown; time_range, time_shift and show_time_range must be null.`,
+          )
+        }
         const next = { ...cell }
         if (
           next.chartConfig &&
@@ -636,6 +809,20 @@ export const dispatchApplyNotebookState = async (
           next.chartConfig = {
             ...next.chartConfig,
             leftAxis: live.chartConfig.leftAxis,
+          }
+        // An older bridge has no time or volume fields and leaves them out.
+        if (wire.time_range === undefined) next.timeRange = live?.timeRange
+        if (wire.time_shift === undefined) next.timeShift = live?.timeShift
+        if (wire.show_time_range === undefined)
+          next.showTimeRange = live?.showTimeRange
+        if (next.chartConfig)
+          next.chartConfig = {
+            ...next.chartConfig,
+            queries: withSavedVolumes(
+              next.chartConfig.queries,
+              wire.chart_config?.queries,
+              live?.chartConfig,
+            ),
           }
         const visualProblem = footprintCandleAuthoringProblem(
           next.chartConfig?.visual,
@@ -715,21 +902,25 @@ export const dispatchApplyNotebookState = async (
     committed = await withBoundNotebook(
       buffer_id,
       (ctrl) =>
-        ctrl.mutateWithResultStatus((parts, resultStatusOf) => {
-          // Controller binding or the buffer queue can yield after the check above.
-          if (getBufferActionSeq(buffer_id) !== staleBaseline) {
-            throw new NotebookStateChangedError()
-          }
-          modeBefore = parts.notebookMode
-          return {
-            ...applyNotebookStateTransition(
-              parts,
-              requestFor(parts),
-              resultStatusOf,
-            ),
-            clearUndoHistory: true,
-          }
-        }),
+        ctrl.mutateWithResultStatus(
+          (parts, resultStatusOf) => {
+            // Controller binding or the buffer queue can yield after the check above.
+            if (getBufferActionSeq(buffer_id) !== staleBaseline) {
+              throw new NotebookStateChangedError()
+            }
+            modeBefore = parts.notebookMode
+            return {
+              ...applyNotebookStateTransition(
+                parts,
+                requestFor(parts),
+                resultStatusOf,
+              ),
+              preparedVariables,
+              clearUndoHistory: true,
+            }
+          },
+          { signal },
+        ),
       signal,
     )
     if (request.notebookMode && request.notebookMode !== modeBefore) {
@@ -784,7 +975,7 @@ export const dispatchApplyNotebookState = async (
         ? [`cells[${index}].chart_config ${OVERLAY_VISIBILITY_NOTE}`]
         : []),
     ])
-    if (variableValidation)
+    if (notValidated.length > 0)
       notes.push(
         "The saved variables listed under variables_not_validated depend on preserved values. Checking those expressions requires Read.",
       )
@@ -792,6 +983,12 @@ export const dispatchApplyNotebookState = async (
       content: JSON.stringify({
         ...appliedPayload(out, perms.read && resolvePermissions().read),
         ...variableNotice,
+        ...readResult(perms.read && resolvePermissions().read, () => ({
+          variable_values: [
+            ...preparedVariables.global.report,
+            ...preparedVariables.notebook.report,
+          ],
+        })),
         runs,
         ...(notes.length > 0 ? { notes } : {}),
       }),

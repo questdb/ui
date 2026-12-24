@@ -1,3 +1,4 @@
+import { findVariable } from "../Notebook/declareUtils"
 import {
   Buffer,
   defaultEditorViewState,
@@ -16,6 +17,11 @@ import type {
   NotebookVariable,
   NotebookViewState,
 } from "../../../store/notebook"
+import { normalizeVariableList } from "../Notebook/variables/normalizeVariables"
+import {
+  hasExcessTimePrecision,
+  isValidTimeRange,
+} from "../Notebook/variables/timeRange"
 import { isAutoRefresh } from "../Notebook/notebookUtils"
 import {
   sanitizeNotebookCell,
@@ -109,6 +115,9 @@ const validateNotebookViewState = (item: unknown): ValidationResult => {
     return "notebookViewState.cells: must be an array"
   if (obj.cells.length > MAX_NOTEBOOK_CELLS)
     return `notebookViewState.cells: exceeds cell limit (${obj.cells.length} > ${MAX_NOTEBOOK_CELLS})`
+  const settings = obj.settings as Record<string, unknown> | undefined
+  if (hasExcessTimePrecision(settings?.timeRange))
+    return "notebookViewState.settings.timeRange: use at most six fractional digits"
   const ids = new Set<string>()
   for (let i = 0; i < obj.cells.length; i++) {
     const result = validateNotebookCell(obj.cells[i], i)
@@ -205,9 +214,64 @@ const sanitizeMetricsViewState = (
   return state
 }
 
+type VariableImportNotes = {
+  reusedGlobals: string[]
+  localizedGlobals: string[]
+  // The notebook's own variables that share their name with a global.
+  sharedNames: string[]
+  dropped: string[]
+}
+
+export type VariableImportReport = VariableImportNotes & { label: string }
+
+type ImportedVariables = VariableImportNotes & {
+  variables: NotebookVariable[]
+}
+
+const hasMatchingGlobal = (
+  globals: NotebookVariable[],
+  variable: NotebookVariable,
+): boolean =>
+  globals.some(
+    (g) =>
+      g.name.toLowerCase() === variable.name.toLowerCase() &&
+      g.kind === variable.kind,
+  )
+
+export const importNotebookVariables = (
+  item: Record<string, unknown>,
+  globals: NotebookVariable[],
+): ImportedVariables => {
+  const exported = normalizeVariableList(
+    Array.isArray(item.globals) ? item.globals : [],
+  )
+  const local = normalizeVariableList(
+    Array.isArray(item.variables) ? item.variables : [],
+  )
+  const reused = exported.variables.filter((v) => hasMatchingGlobal(globals, v))
+  // The notebook's own variable of the name is the one its cells read.
+  const localized = exported.variables.filter(
+    (v) =>
+      !hasMatchingGlobal(globals, v) && !findVariable(local.variables, v.name),
+  )
+  return {
+    variables: [...localized, ...local.variables],
+    reusedGlobals: reused.map((v) => v.name),
+    localizedGlobals: localized.map((v) => v.name),
+    sharedNames: [...localized, ...local.variables]
+      .filter((v) => findVariable(globals, v.name))
+      .map((v) => v.name),
+    dropped: [...exported.dropped, ...local.dropped],
+  }
+}
+
 const sanitizeNotebookSettings = (
   item: Record<string, unknown>,
-): NotebookSettings => {
+  globals: NotebookVariable[],
+): {
+  settings: NotebookSettings
+  variables: VariableImportNotes
+} => {
   const settings: NotebookSettings = {}
   if (item.layoutMode === "list" || item.layoutMode === "grid")
     settings.layoutMode = item.layoutMode
@@ -226,23 +290,34 @@ const sanitizeNotebookSettings = (
       )
     })
   }
-  if (Array.isArray(item.variables)) {
-    settings.variables = item.variables.filter((v): v is NotebookVariable => {
-      if (typeof v !== "object" || v === null) return false
-      const o = v as Record<string, unknown>
-      return typeof o.name === "string" && typeof o.value === "string"
-    })
+  const { variables, ...report } = importNotebookVariables(item, globals)
+  // An empty list the file does not have would make the notebook differ from
+  // the one it was exported from, which is then imported again.
+  if (Array.isArray(item.variables) || variables.length > 0) {
+    settings.variables = variables
   }
+  if (isValidTimeRange(item.timeRange)) settings.timeRange = item.timeRange
   if (isAutoRefresh(item.autoRefreshDefault))
     settings.autoRefreshDefault = item.autoRefreshDefault
   const chartSync = sanitizeChartSync(item.chartSync)
   if (chartSync) settings.chartSync = chartSync
-  return settings
+  return { settings, variables: report }
+}
+
+const EMPTY_VARIABLE_REPORT: VariableImportNotes = {
+  reusedGlobals: [],
+  localizedGlobals: [],
+  sharedNames: [],
+  dropped: [],
 }
 
 const sanitizeNotebookViewState = (
   item: Record<string, unknown>,
-): NotebookViewState => {
+  globals: NotebookVariable[],
+): {
+  state: NotebookViewState
+  variables: VariableImportNotes
+} => {
   const cells = (item.cells as unknown[]).map((c, i) =>
     sanitizeNotebookCell(c as Record<string, unknown>, i),
   )
@@ -254,18 +329,35 @@ const sanitizeNotebookViewState = (
     state.maximizedCellId = item.maximizedCellId
   // Fullscreen is how one browser showed the notebook; it is not imported.
   if (isNotebookMode(item.notebookMode)) state.notebookMode = item.notebookMode
-  if (typeof item.settings === "object" && item.settings !== null)
-    state.settings = sanitizeNotebookSettings(
+  let variables = EMPTY_VARIABLE_REPORT
+  if (typeof item.settings === "object" && item.settings !== null) {
+    const sanitized = sanitizeNotebookSettings(
       item.settings as Record<string, unknown>,
+      globals,
     )
+    state.settings = sanitized.settings
+    variables = sanitized.variables
+  }
   if (typeof item.formatVersion === "number")
     state.formatVersion = item.formatVersion
-  return migrateNotebookFormat(state).state
+  return { state: migrateNotebookFormat(state).state, variables }
 }
+
+export type SanitizedBuffer = {
+  buffer: Omit<Buffer, "id">
+  variables: VariableImportReport | null
+}
+
+const hasVariableNotes = (report: VariableImportNotes) =>
+  report.reusedGlobals.length > 0 ||
+  report.localizedGlobals.length > 0 ||
+  report.sharedNames.length > 0 ||
+  report.dropped.length > 0
 
 export const sanitizeBuffer = (
   item: Record<string, unknown>,
-): Omit<Buffer, "id"> => {
+  globals: NotebookVariable[],
+): SanitizedBuffer => {
   const hasMetricsViewState = item.metricsViewState !== undefined
   const hasNotebookViewState = item.notebookViewState !== undefined
 
@@ -275,10 +367,16 @@ export const sanitizeBuffer = (
     position: item.position as number,
   }
 
+  let variables: VariableImportReport | null = null
   if (hasNotebookViewState) {
-    sanitized.notebookViewState = sanitizeNotebookViewState(
+    const notebook = sanitizeNotebookViewState(
       item.notebookViewState as Record<string, unknown>,
+      globals,
     )
+    sanitized.notebookViewState = notebook.state
+    if (hasVariableNotes(notebook.variables)) {
+      variables = { label: sanitized.label, ...notebook.variables }
+    }
   } else if (hasMetricsViewState) {
     sanitized.metricsViewState = sanitizeMetricsViewState(
       item.metricsViewState as Record<string, unknown>,
@@ -294,7 +392,7 @@ export const sanitizeBuffer = (
     sanitized.archivedAt = item.archivedAt
   }
 
-  return sanitized
+  return { buffer: sanitized, variables }
 }
 
 export const validateBufferSchema = (data: unknown): ValidationResult => {
@@ -342,6 +440,9 @@ const CELL_IDENTITY: Record<keyof NotebookCell, boolean> = {
   chartConfig: true,
   highlightConfig: true,
   autoRefresh: true,
+  timeRange: true,
+  timeShift: true,
+  showTimeRange: true,
   formats: true,
   interactions: true,
   paneView: false,
@@ -355,6 +456,7 @@ const SETTINGS_IDENTITY: Record<keyof NotebookSettings, boolean> = {
   layoutMode: false,
   layout: false,
   variables: true,
+  timeRange: true,
   autoRefreshDefault: true,
   chartSync: true,
   previewMarkdownFillGrid: false,
@@ -387,7 +489,8 @@ const notebookIdentity = (state: NotebookViewState): unknown => {
   try {
     sanitized = sanitizeNotebookViewState(
       state as unknown as Record<string, unknown>,
-    )
+      [],
+    ).state
   } catch {
     // A stored row the importer would reject keys as it is.
   }

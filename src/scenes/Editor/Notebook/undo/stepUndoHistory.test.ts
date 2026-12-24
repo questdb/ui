@@ -1,3 +1,4 @@
+import { expressions } from "../../../../test/variables"
 import { beforeEach, describe, expect, it, vi } from "vitest"
 import type {
   CellLayoutItem,
@@ -358,6 +359,9 @@ const CHANGES_AFTER_ADD: {
     to: { identityColumns: ["symbol"], rules: [] },
     undo: "keeps the cell",
   },
+  timeRange: { to: { from: "now-1h", to: "now" }, undo: "keeps the cell" },
+  timeShift: { to: "-1d", undo: "keeps the cell" },
+  showTimeRange: { to: true, undo: "keeps the cell" },
   autoRefresh: { to: "5s", undo: "keeps the cell" },
   formats: { to: { price: { decimals: 2 } }, undo: "keeps the cell" },
   interactions: {
@@ -420,11 +424,11 @@ describe("stepUndoHistory", () => {
 
   it("leaves variables unchanged when undoing and redoing a paste", () => {
     // Given destination variables used by existing and pasted cells
-    const variables = [
-      { name: "days", value: "7" },
-      { name: "start", value: "dateadd('d', -@days, now())" },
-      { name: "from", value: "now()" },
-    ]
+    const variables = expressions({
+      days: "7",
+      start: "dateadd('d', -@days, now())",
+      from: "now()",
+    })
     const notebook = createNotebook(
       [cell("a", "SELECT @start"), cell("pasted", "SELECT @from, @start")],
       { variables },

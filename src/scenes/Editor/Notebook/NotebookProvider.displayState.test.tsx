@@ -6,11 +6,8 @@ import { Provider } from "react-redux"
 import { createStore } from "redux"
 import { rootReducer } from "../../../store"
 import { renderComponent } from "../../../test/component"
-import {
-  NotebookProvider,
-  useNotebookActions,
-  useNotebookState,
-} from "./NotebookProvider"
+import { NotebookProvider, useNotebookActions } from "./NotebookProvider"
+import { useNotebookState } from "../../../test/notebookState"
 import { QuestContext } from "../../../providers/QuestProvider"
 import { questClient } from "../../../utils/questdb/queryClient"
 import { QueryExecutionManager } from "../../../utils/questdb/queryExecutionManager"

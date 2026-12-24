@@ -1,5 +1,7 @@
 // @vitest-environment jsdom
 import { renderComponent } from "../../../../test/component"
+import { expressions } from "../../../../test/variables"
+import { withCreatedVariables } from "../variables/variableSelection"
 import React, { useState } from "react"
 import { fireEvent, screen } from "@testing-library/react"
 import userEvent from "@testing-library/user-event"
@@ -9,11 +11,10 @@ import {
   interactionErrors,
   newVariablesInUse,
   serverInteractionErrors,
-  withNewVariables,
   type InteractionsDraft,
 } from "./InteractionsEditor"
 
-const variables = [{ name: "symbol", value: "'BTC'" }]
+const variables = expressions({ symbol: "'BTC'" })
 
 let latest: InteractionsDraft = { created: {} }
 
@@ -131,6 +132,15 @@ describe("interactions editor", () => {
     })
   })
 
+  it("refuses a variable the time range declares", () => {
+    expect(
+      interactionErrors(
+        { interactions: { click: { variable: "TimeFrom" } }, created: {} },
+        variables,
+      ),
+    ).toEqual({ click: "@TimeFrom is declared by the time range." })
+  })
+
   it("shows a variable a click creates on first use", () => {
     // Given / When
     renderComponent(
@@ -152,14 +162,15 @@ describe("interactions editor", () => {
   it("adds new variables without replacing existing ones or each other", () => {
     // Given / When / Then
     expect(
-      withNewVariables(variables, [
+      withCreatedVariables(variables, expressions({ desk: "'rates'" }), [
         { name: "symbol", value: "'ETH'" },
+        { name: "Desk", value: "'fx'" },
         { name: "t0", value: "now()" },
         { name: "t0", value: "now() - 1" },
       ]),
     ).toEqual([
       ...variables,
-      { name: "t0", value: "now()", valueAuthored: true },
+      { name: "t0", kind: "expression", value: "now()", valueAuthored: true },
     ])
     expect(
       interactionErrors(
@@ -186,7 +197,7 @@ describe("interactions editor", () => {
       ),
     ).toEqual({ click: "@Symbol already exists: pick it from the list." })
     expect(
-      withNewVariables(variables, [{ name: "SYMBOL", value: "'ETH'" }]),
+      withCreatedVariables(variables, [], [{ name: "SYMBOL", value: "'ETH'" }]),
     ).toEqual(variables)
   })
 

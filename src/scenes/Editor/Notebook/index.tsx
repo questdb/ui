@@ -34,8 +34,9 @@ import {
   NotebookProvider,
   useNotebookActions,
   useNotebookBufferId,
+  useNotebookCellsState,
   useNotebookMode,
-  useNotebookState,
+  useNotebookSettings,
 } from "./NotebookProvider"
 import { Cell } from "./cells/Cell"
 import { MarkdownCell } from "./cells/MarkdownCell"
@@ -48,6 +49,7 @@ import {
   MaximizedNotebookBatchControls,
   NotebookToolbar,
 } from "./NotebookToolbar"
+import { VariablesBar } from "./variables/bar/VariablesBar"
 import { NotebookMcpPromo } from "./NotebookMcpPromo"
 import { PaneEmptyState } from "./PaneEmptyState"
 import { renderEdgeHandle } from "./resize"
@@ -432,12 +434,12 @@ const CellView: React.FC<CellViewProps> = (props) => (
 const ListLayout: React.FC = () => {
   const {
     cells,
-    settings,
     focusedCellId,
     maximizedCellId,
     runningCellIds,
     notebookMode,
-  } = useNotebookState()
+  } = useNotebookCellsState()
+  const settings = useNotebookSettings()
   const { setFocusedCell } = useNotebookActions()
   const previewing = notebookMode === "preview"
   useScrollUserAddedCellIntoView()
@@ -486,12 +488,12 @@ const ListLayout: React.FC = () => {
 const GridLayout: React.FC = () => {
   const {
     cells,
-    settings,
     focusedCellId,
     maximizedCellId,
     runningCellIds,
     notebookMode,
-  } = useNotebookState()
+  } = useNotebookCellsState()
+  const settings = useNotebookSettings()
   const previewing = notebookMode === "preview"
   const resultHydration = useCellResultHydrationEngine()
   // Re-render when a cell's known-missing state flips — the only status
@@ -712,7 +714,7 @@ const useNotebookSearchReveal = (onSearchResultPicked: () => void) => {
     setNotebookMode,
     getCellsSnapshot,
   } = useNotebookActions()
-  const { maximizedCellId, notebookMode } = useNotebookState()
+  const { maximizedCellId, notebookMode } = useNotebookCellsState()
 
   const bufferId = activeBuffer.id
   const maximizedCellIdRef = useRef(maximizedCellId)
@@ -798,7 +800,6 @@ const useNotebookSearchReveal = (onSearchResultPicked: () => void) => {
 const NotebookContent: React.FC = () => {
   const {
     cells,
-    settings,
     focusedCellId,
     maximizedCellId,
     runningCellIds,
@@ -806,7 +807,8 @@ const NotebookContent: React.FC = () => {
     batchSummary,
     notebookMode,
     fullscreen,
-  } = useNotebookState()
+  } = useNotebookCellsState()
+  const settings = useNotebookSettings()
   const { setFocusedCell } = useNotebookActions()
   const clearPreviewFocusOutsideCell = (
     e: React.MouseEvent<HTMLDivElement>,
@@ -904,6 +906,7 @@ const NotebookContent: React.FC = () => {
   return (
     <NotebookWrapper onMouseDown={clearPreviewFocusOutsideCell}>
       <NotebookToolbar />
+      <VariablesBar />
       {layoutMode === "grid" ? <GridLayout /> : <ListLayout />}
     </NotebookWrapper>
   )

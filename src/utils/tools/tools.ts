@@ -90,11 +90,15 @@ const strictWriteSettings = (tool: ToolDefinition): ToolDefinition => {
   if (
     tool.name !== "set_cell_chart_config" &&
     tool.name !== "set_cell_visual" &&
-    tool.name !== "apply_notebook_state"
+    tool.name !== "apply_notebook_state" &&
+    tool.name !== "apply_global_variables"
   )
     return tool
   const inputSchema = structuredClone(tool.inputSchema)
   const root = inputSchema as ObjectSchema
+  const variable = root.properties?.variables?.items
+  if (variable) variable.required = Object.keys(variable.properties ?? {})
+  if (tool.name === "apply_global_variables") return { ...tool, inputSchema }
   const apply = tool.name === "apply_notebook_state"
   const chart = apply
     ? root.properties?.cells?.items?.properties?.chart_config
@@ -103,8 +107,14 @@ const strictWriteSettings = (tool: ToolDefinition): ToolDefinition => {
     chart?.required?.push("left_axis", "fit_x_axis_to_data")
   const book = chart?.properties?.visual?.properties?.order_book
   book?.required?.push("clear_ask_value", "clear_bid_value")
-  if (apply)
-    root.properties?.variables?.items?.required?.push("value", "authored")
+  if (apply) {
+    root.required?.push("time_range")
+    root.properties?.cells?.items?.required?.push(
+      "time_range",
+      "time_shift",
+      "show_time_range",
+    )
+  }
   return { ...tool, inputSchema }
 }
 

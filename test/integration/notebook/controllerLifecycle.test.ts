@@ -66,6 +66,8 @@ const makeController = (
 ): NotebookController => ({
   bufferId,
   kind: "live",
+  syncVariableOptions: () => Promise.resolve([]),
+  waitForVariableOptions: () => Promise.resolve([]),
   mutate: (transition) =>
     Promise.resolve(
       transition({
@@ -235,6 +237,7 @@ const makeLiveActions = (
     readRefreshState: () => new Map(),
     readResultStatus: () => "unrequested" as const,
     noteResultMissing: vi.fn(),
+    settleVariableOptions: () => Promise.resolve([]),
   }
   return { live, applied }
 }
@@ -382,6 +385,7 @@ describe("createNotebookController — live runCell supersession", () => {
     readRefreshState: () => new Map(),
     readResultStatus: () => "unrequested" as const,
     noteResultMissing: () => undefined,
+    settleVariableOptions: () => Promise.resolve([]),
   })
 
   const cellWith = (result: CellResult): NotebookCell => ({

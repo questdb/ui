@@ -1,4 +1,5 @@
 // @vitest-environment jsdom
+import { heldValues } from "../../../src/scenes/Editor/Notebook/variables/variableSelection"
 import React from "react"
 import { Button } from "../../../src/components/Button"
 import { act, fireEvent, screen, waitFor } from "@testing-library/react"
@@ -9,10 +10,9 @@ import type { NotebookViewState } from "../../../src/store/notebook"
 import { Type } from "../../../src/utils/questdb/types"
 import { QuestContext } from "../../../src/providers/QuestProvider"
 import { QueryExecutionManager } from "../../../src/utils/questdb"
-import {
-  NotebookProvider,
-  useNotebookState,
-} from "../../../src/scenes/Editor/Notebook/NotebookProvider"
+import { NotebookProvider } from "../../../src/scenes/Editor/Notebook/NotebookProvider"
+import { useNotebookState } from "../../../src/test/notebookState"
+import { expressions } from "../../../src/test/variables"
 import { CellBottomContent } from "../../../src/scenes/Editor/Notebook/cells/CellBottomContent"
 import { useCellRefresh } from "../../../src/scenes/Editor/Notebook/cellRefresh/CellRefreshContext"
 import { useCellVirtualizationEngine } from "../../../src/scenes/Editor/Notebook/cellVirtualization/CellVirtualizationContext"
@@ -50,7 +50,7 @@ vi.hoisted(() => {
 
 const noop = () => undefined
 const bufferId = 906
-const initialVars = [{ name: "station", value: "'east'" }]
+const initialVars = expressions({ station: "'east'" })
 const sourceSql =
   "select 'east' as station, 4 as reading union all select 'west', 9 union all select 'north', 6"
 const dependentSql = "select @station as station"
@@ -101,7 +101,9 @@ const MountedCells = () => {
   return (
     <>
       <Button onClick={reveal}>Reveal cells</Button>
-      <output data-testid="binding">{settings.variables?.[0]?.value}</output>
+      <output data-testid="binding">
+        {heldValues(settings.variables?.[0])[0]}
+      </output>
       {cells.map((cell) => (
         <CellBottomContent
           key={cell.id}

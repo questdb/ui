@@ -25,11 +25,7 @@ import { eventBus } from "../../../../modules/EventBus"
 import { highlightSettingsSessions } from "../settingsDrawer/settingsDrawerSessions"
 import { useSettingsDrawerSession } from "../settingsDrawer/useSettingsDrawerSession"
 import type { SettingsDismissMethod } from "../settingsDrawer/SettingsDrawerShell"
-import {
-  useNotebookActions,
-  useNotebookMode,
-  useNotebookSettings,
-} from "../NotebookProvider"
+import { useNotebookActions, useNotebookMode } from "../NotebookProvider"
 import { signalUserEdit } from "../../../../utils/notebooks/notebookAIBridge"
 import { EventType } from "../../../../modules/EventBus/types"
 import type { ResultGridViewportStore } from "./resultGridViewportStore"
@@ -55,8 +51,12 @@ import type { ColumnFormats } from "../../../../utils/formats/columnFormat"
 import type { CellInteractions } from "../../../../store/notebook"
 import type { ResultGridRow } from "../../../../components/ResultGrid"
 import { pickLiteral, pickOf } from "../interactions/selection"
-import { withNewVariables } from "../interactions/InteractionsEditor"
-import { findVariable, normalizeVariables } from "../declareUtils"
+import {
+  useDeclaredVariables,
+  useHeldValues,
+  useReadVariable,
+} from "../variables/useDeclaredVariables"
+import { holdsOnly } from "../variables/variableSelection"
 
 type Props = {
   data: DqlQueryResult
@@ -144,8 +144,13 @@ const ResultGridPanelInner: React.FC<Props> = ({
     viewportStore,
   })
   const { maxColumnWidth } = useLocalStorage()
-  const { setCellSettings, setVariableValues, updateSettings, getVariables } =
-    useNotebookActions()
+  const {
+    setCellSettings,
+    setVariableValues,
+    declareVariables,
+    getCellDeclareEntries,
+  } = useNotebookActions()
+  const readVariable = useReadVariable()
   const previewing = useNotebookMode() === "preview"
   const trendStore = useResultTrendStore()
   // What the grid drawer edits; compared field by field, so a remount
@@ -200,13 +205,12 @@ const ResultGridPanelInner: React.FC<Props> = ({
       ])
       if (literal === undefined) return
       return {
-        keepFocus:
-          findVariable(getVariables(), click.variable)?.value !== literal,
+        keepFocus: !holdsOnly(readVariable(click.variable), literal),
         // The provider treats a repeated value as a request to refresh stale dependents.
         run: () => setVariableValues({ [click.variable]: literal }),
       }
     }
-  }, [interactions, data.columns, getVariables, setVariableValues])
+  }, [interactions, data.columns, readVariable, setVariableValues])
   const saveViewport = useCallback(
     (nextViewport: ResultGridViewport) =>
       viewportStore.save(statementKey, runToken, nextViewport),
@@ -239,29 +243,21 @@ const ResultGridPanelInner: React.FC<Props> = ({
       }),
     [data, highlightConfig, previous, newRowsExpired, re2Ready],
   )
-  // The row a click selected: its column holds the variable's value.
-  const settings = useNotebookSettings()
-  const variables = useMemo(
-    () => normalizeVariables(settings.variables),
-    [settings.variables],
-  )
-  const selectedValue = findVariable(
-    variables,
-    interactions?.click?.variable,
-  )?.value
+  // The rows the variable's values select: their column holds one of them.
+  const variables = useDeclaredVariables()
+  const selectedValues = useHeldValues(interactions?.click?.variable)
   // Only a bound click names the column its value comes from.
   const selectedColumn = interactions?.click?.column
   const selectedRows = useMemo(() => {
-    if (selectedValue === undefined || selectedColumn === undefined) return
+    if (selectedValues.length === 0 || selectedColumn === undefined) return
+    const values = new Set(selectedValues)
     return new Set(
-      statements[0].rows.flatMap((_, i) =>
-        pickLiteral(pickOf(0, [i]), selectedColumn, statements) ===
-        selectedValue
-          ? [i]
-          : [],
-      ),
+      statements[0].rows.flatMap((_, i) => {
+        const literal = pickLiteral(pickOf(0, [i]), selectedColumn, statements)
+        return literal !== undefined && values.has(literal) ? [i] : []
+      }),
     )
-  }, [statements, selectedColumn, selectedValue])
+  }, [statements, selectedColumn, selectedValues])
 
   const defaultIdentity = useMemo(
     () => resolveHighlightConfig(undefined, data).identityColumns,
@@ -292,13 +288,7 @@ const ResultGridPanelInner: React.FC<Props> = ({
     const patch = gridSettingsPatch(savedGridSettings, save)
     if (newVariables.length > 0 || Object.keys(patch).length > 0)
       signalUserEdit(bufferId)
-    if (newVariables.length > 0)
-      updateSettings({
-        variables: withNewVariables(
-          normalizeVariables(getVariables()),
-          newVariables,
-        ),
-      })
+    if (newVariables.length > 0) declareVariables(newVariables)
     if (Object.keys(patch).length > 0) setCellSettings(cellId, patch)
     highlightDrawer.close()
   }
@@ -400,6 +390,7 @@ const ResultGridPanelInner: React.FC<Props> = ({
           formats={formats}
           interactions={interactions}
           variables={variables}
+          getDeclareEntries={() => getCellDeclareEntries(cellId)}
           samples={samples}
           focus={highlightDrawer.request?.focus}
           defaultIdentity={defaultIdentity}

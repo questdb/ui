@@ -2,6 +2,7 @@ import isEqual from "lodash.isequal"
 import type { Buffer } from "../../store/buffers"
 import type { NotebookViewState } from "../../store/notebook"
 import { isMonitoringDashboard } from "../monitoring/identity"
+import { normalizeVariables } from "../../scenes/Editor/Notebook/variables/normalizeVariables"
 
 // Compare authored content, not execution/inspection state. A first result,
 // editor auto-sizing, a cursor move or opening SQL must not adopt an example.
@@ -21,11 +22,16 @@ const authoredContent = (view: NotebookViewState) => {
       chartConfig: cell.chartConfig,
       highlightConfig: cell.highlightConfig,
       autoRefresh: cell.autoRefresh,
+      timeRange: cell.timeRange,
+      timeShift: cell.timeShift,
+      showTimeRange: cell.showTimeRange,
       topHeight: cell.topResized ? cell.topHeight : undefined,
       bottomHeight: cell.bottomResized ? cell.bottomHeight : undefined,
     })),
     layoutMode: view.settings?.layoutMode ?? "list",
-    variables: view.settings?.variables ?? [],
+    // An example stored before variables had a kind did not change.
+    variables: normalizeVariables(view.settings?.variables),
+    timeRange: view.settings?.timeRange,
     autoRefreshDefault: view.settings?.autoRefreshDefault,
     layout: layout
       .map((item) => ({
@@ -39,7 +45,7 @@ const authoredContent = (view: NotebookViewState) => {
 }
 
 // Whether the user (or an agent) changed what the notebook holds: cells,
-// names, modes, charts, manual sizes, layout or variables.
+// names, modes, charts, manual sizes, layout, variables or time ranges.
 export const notebookAuthoredContentChanged = (
   before: NotebookViewState,
   after: NotebookViewState,

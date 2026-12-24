@@ -1,7 +1,8 @@
 // @vitest-environment jsdom
 // A click that sets a variable to the value it already holds re-runs only the
 // cells still showing rows for another value: after Apply in the Variables
-// popover (which re-runs nothing) or a stopped re-query.
+// dialog (which re-runs nothing) or a stopped re-query.
+import { heldValues } from "../../../src/scenes/Editor/Notebook/variables/variableSelection"
 import React from "react"
 import { Button } from "../../../src/components/Button"
 import { act, fireEvent, screen, waitFor } from "@testing-library/react"
@@ -9,15 +10,15 @@ import { expect, it, vi } from "vitest"
 import { renderWithRedux } from "../../../src/test/renderWithRedux"
 import { clickChartMark } from "../../../src/scenes/Editor/Notebook/DrawCanvas/chartTestHarness"
 import { seedNotebookBuffer } from "./support/seedNotebookBuffer"
+import { applyInVariablesDialog } from "./support/variablesDialog"
 import type { NotebookViewState } from "../../../src/store/notebook"
 import { Type } from "../../../src/utils/questdb/types"
 import { QuestContext } from "../../../src/providers/QuestProvider"
 import { QueryExecutionManager } from "../../../src/utils/questdb"
-import {
-  NotebookProvider,
-  useNotebookState,
-} from "../../../src/scenes/Editor/Notebook/NotebookProvider"
-import { VariablesPopover } from "../../../src/scenes/Editor/Notebook/globals/VariablesPopover"
+import { NotebookProvider } from "../../../src/scenes/Editor/Notebook/NotebookProvider"
+import { useNotebookState } from "../../../src/test/notebookState"
+import { expressions } from "../../../src/test/variables"
+import { VariablesDialog } from "../../../src/scenes/Editor/Notebook/variables/editor/VariablesDialog"
 import { CellBottomContent } from "../../../src/scenes/Editor/Notebook/cells/CellBottomContent"
 import { useCellRefresh } from "../../../src/scenes/Editor/Notebook/cellRefresh/CellRefreshContext"
 import { useCellVirtualizationEngine } from "../../../src/scenes/Editor/Notebook/cellVirtualization/CellVirtualizationContext"
@@ -53,7 +54,7 @@ vi.hoisted(() => {
 })
 
 const noop = () => undefined
-const initialVars = [{ name: "station", value: "'east'" }]
+const initialVars = expressions({ station: "'east'" })
 const sourceSql =
   "select 'east' as station, 4 as reading union all select 'west', 9 union all select 'north', 6"
 const dependentSql = "select @station as station"
@@ -103,8 +104,10 @@ const MountedCells = () => {
   return (
     <>
       <Button onClick={reveal}>Reveal cells</Button>
-      <VariablesPopover />
-      <output data-testid="binding">{settings.variables?.[0]?.value}</output>
+      <VariablesDialog />
+      <output data-testid="binding">
+        {heldValues(settings.variables?.[0])[0]}
+      </output>
       {cells.map((cell) => (
         <CellBottomContent
           key={cell.id}
@@ -250,13 +253,10 @@ const setup = async (
 }
 
 it("re-runs a cell left on another value when its stored value is clicked", async () => {
-  // Given the user applied west in the Variables popover, which re-runs
+  // Given the user applied west in the Variables dialog, which re-runs
   // nothing, so the dependent cell still shows east
   const { observation, settle, clickMark } = await setup(9902)
-  fireEvent.click(screen.getByRole("button", { name: "Variables (1)" }))
-  const input = (await screen.findAllByPlaceholderText(/^value/))[0]
-  fireEvent.change(input, { target: { value: "'west'" } })
-  fireEvent.click(screen.getByRole("button", { name: "Apply" }))
+  await applyInVariablesDialog("station", "'west'")
   await settle()
   expect(observation()).toEqual({
     binding: "'west'",

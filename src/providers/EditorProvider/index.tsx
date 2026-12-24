@@ -99,6 +99,11 @@ import {
   pruneToRecentNotebooks,
 } from "../../store/notebookResults"
 import {
+  copyStoredOptions,
+  deleteAllStoredOptions,
+  notebookOptionsOwner,
+} from "../../store/notebookOptions"
+import {
   flushNotebookColumnSizing,
   removeNotebookBufferLayouts,
 } from "../../scenes/Editor/Notebook/notebookColumnLayoutStore"
@@ -1466,6 +1471,10 @@ export const EditorProvider: React.FC<{ children: React.ReactNode }> = ({
     }
 
     const resultsCopied = enqueueBufferTask(duplicateId, async () => {
+      await copyStoredOptions(
+        notebookOptionsOwner(id),
+        notebookOptionsOwner(duplicateId),
+      ).catch(() => undefined)
       try {
         await copyNotebookSnapshots(id, duplicateId, cellIdMap, (snapshot) => {
           const queries = sourceQueries.get(snapshot.cellId)
@@ -1538,6 +1547,7 @@ export const EditorProvider: React.FC<{ children: React.ReactNode }> = ({
     })
     if (target.notebookViewState) {
       void deleteNotebookSnapshots(id)
+      void deleteAllStoredOptions(notebookOptionsOwner(id))
       removeNotebookBufferLayouts(id)
     }
     forgetBuffer(id)

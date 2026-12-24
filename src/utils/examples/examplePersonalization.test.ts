@@ -22,7 +22,7 @@ const view = (): NotebookViewState => ({
   ],
   settings: {
     layoutMode: "grid",
-    variables: [{ name: "symbol", value: "'BTC-USDT'" }],
+    variables: [{ name: "symbol", kind: "expression", value: "'BTC-USDT'" }],
     layout: [
       { i: "a", x: 0, y: 0, w: 6, h: 1 },
       { i: "b", x: 6, y: 0, w: 6, h: 1 },
@@ -67,7 +67,9 @@ describe("example personalization", () => {
     [
       "variables",
       (v: NotebookViewState) => {
-        v.settings!.variables![0].value = "'SOL-USDT'"
+        v.settings!.variables = [
+          { name: "symbol", kind: "expression", value: "'SOL-USDT'" },
+        ]
       },
     ],
     [

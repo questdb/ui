@@ -13,10 +13,12 @@ import type {
 import {
   NotebookProvider,
   useNotebookActions,
-  useNotebookState,
   type NotebookActions,
-  type NotebookState,
 } from "../NotebookProvider"
+import {
+  useNotebookState,
+  type NotebookState,
+} from "../../../../test/notebookState"
 import { __resetNotebookUndoHistoryForTests } from "../undo/notebookUndoHistory"
 import { dispatchTool } from "../../../../utils/tools/dispatch"
 import {

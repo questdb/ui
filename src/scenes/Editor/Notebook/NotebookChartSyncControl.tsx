@@ -4,7 +4,7 @@ import { Button, DropdownMenu, Tooltip } from "../../../components"
 import {
   useNotebookActions,
   useNotebookBufferId,
-  useNotebookState,
+  useNotebookSettings,
 } from "./NotebookProvider"
 import type { ChartSync } from "../../../store/notebook"
 import { signalUserEdit } from "../../../utils/notebooks/notebookAIBridge"
@@ -19,7 +19,7 @@ const CROSSHAIR_LABELS: Record<ChartSync["crosshair"], string> = {
 }
 
 export const NotebookChartSyncControl: React.FC = () => {
-  const { settings } = useNotebookState()
+  const settings = useNotebookSettings()
   const { updateSettings } = useNotebookActions()
   const bufferId = useNotebookBufferId()
   const sync: ChartSync = settings.chartSync ?? {

@@ -348,7 +348,7 @@ export const ChartRenderer = ({
       if (!instance || instance.isDisposed()) return
       const bounds = instance.getDom().getBoundingClientRect()
       if (
-        !instance.containPixel({ gridIndex: 0 }, [
+        !instance.containPixel({ gridIndex: "all" }, [
           down.clientX - bounds.left,
           down.clientY - bounds.top,
         ])

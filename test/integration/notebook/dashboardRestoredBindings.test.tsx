@@ -9,16 +9,16 @@ import type { NotebookViewState } from "../../../src/store/notebook"
 import { Type } from "../../../src/utils/questdb/types"
 import { QuestContext } from "../../../src/providers/QuestProvider"
 import { QueryExecutionManager } from "../../../src/utils/questdb"
-import {
-  NotebookProvider,
-  useNotebookState,
-} from "../../../src/scenes/Editor/Notebook/NotebookProvider"
-import { VariablesPopover } from "../../../src/scenes/Editor/Notebook/globals/VariablesPopover"
+import { NotebookProvider } from "../../../src/scenes/Editor/Notebook/NotebookProvider"
+import { useNotebookState } from "../../../src/test/notebookState"
+import { expressions } from "../../../src/test/variables"
+import { db } from "../../../src/store/db"
+import { applyInVariablesDialog } from "./support/variablesDialog"
+import { VariablesDialog } from "../../../src/scenes/Editor/Notebook/variables/editor/VariablesDialog"
 import { CellBottomContent } from "../../../src/scenes/Editor/Notebook/cells/CellBottomContent"
 import { useCellRefresh } from "../../../src/scenes/Editor/Notebook/cellRefresh/CellRefreshContext"
 import { useCellVirtualizationEngine } from "../../../src/scenes/Editor/Notebook/cellVirtualization/CellVirtualizationContext"
 import { persistCellSnapshot } from "../../../src/scenes/Editor/Notebook/persistCellSnapshot"
-import { renderVariablesParameter } from "../../../src/scenes/Editor/Notebook/declareUtils"
 
 const updateBuffer = vi.fn(
   (_id: number, _patch: { notebookViewState: NotebookViewState }) =>
@@ -88,10 +88,7 @@ it.each([true, false])(
     )
     updateBuffer.mockClear()
     const bufferId = referenced ? 94 : 95
-    const variables = [
-      { name: "station", value: "'east'" },
-      { name: "unused", value: "'north'" },
-    ]
+    const variables = expressions({ station: "'east'", unused: "'north'" })
     const initial: NotebookViewState = {
       cells: [
         {
@@ -156,20 +153,16 @@ it.each([true, false])(
       renderWithRedux(
         <QuestContext.Provider value={context}>
           <NotebookProvider bufferId={bufferId} initialState={state}>
-            {grid ? <RunGrid /> : <VariablesPopover />}
+            {grid ? <RunGrid /> : <VariablesDialog />}
           </NotebookProvider>
         </QuestContext.Provider>,
       )
     const editing = mount(initial)
-    fireEvent.click(screen.getByRole("button", { name: "Variables (2)" }))
-    const input = (await screen.findAllByPlaceholderText(/^value/))[
-      referenced ? 0 : 1
-    ]
-    fireEvent.change(input, { target: { value: "'west'" } })
-    fireEvent.click(screen.getByRole("button", { name: "Apply" }))
-    await waitFor(() => expect(updateBuffer).toHaveBeenCalledTimes(1))
-    const saved = updateBuffer.mock.calls[0][1].notebookViewState
-    expect(saved.settings?.variables?.[referenced ? 0 : 1].value).toBe("'west'")
+    await applyInVariablesDialog(referenced ? "station" : "unused", "'west'")
+    const saved = (await db.buffers.get(bufferId))!.notebookViewState!
+    expect(saved.settings?.variables?.[referenced ? 0 : 1]).toMatchObject({
+      value: "'west'",
+    })
     expect(saved.cells[0].value).toBe(sql)
     expect(saved.cells[0].result).toBeUndefined()
     expect(queryRaw).not.toHaveBeenCalled()
@@ -194,7 +187,7 @@ it.each([true, false])(
         sql,
         expect.objectContaining({
           background: true,
-          variables: renderVariablesParameter(saved.settings!.variables)?.text,
+          variables: "@station := 'west'",
         }),
       )
     } else {

@@ -1,4 +1,5 @@
 // @vitest-environment jsdom
+import { capturing } from "../../../../test/capturedExecution"
 import React from "react"
 import { act, fireEvent, screen, waitFor } from "@testing-library/react"
 import userEvent from "@testing-library/user-event"
@@ -608,9 +609,15 @@ describe("dashboard grid", () => {
     const engine = new CellRefreshEngine(
       1,
       () => ({
-        executorForRun: () => executeSingle,
-        validateWithGlobals: () =>
-          Promise.resolve({ query: initial.query, columns: [], timestamp: 0 }),
+        captureExecution: capturing({
+          executeSingle,
+          validateWithGlobals: () =>
+            Promise.resolve({
+              query: initial.query,
+              columns: [],
+              timestamp: 0,
+            }),
+        }),
         getCellResult: () => cell.result,
         setCellResult,
         onUnchangedGridResult: store.expireNewRows,

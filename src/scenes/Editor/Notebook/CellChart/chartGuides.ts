@@ -1,3 +1,4 @@
+import { X_GUIDES_ID } from "./volumePane"
 import { columnIndexesOf } from "../../../../utils/questdb/columnBindings"
 import { paletteColor } from "../../../../theme/chartPalette"
 import { queryLabel } from "../queryPreview"
@@ -110,6 +111,8 @@ export function guideAxes(
     const measures = horizontal ? dim === "xAxis" : dim === "yAxis"
     for (const [index, axis] of (Array.isArray(raw) ? raw : [raw]).entries()) {
       if (!axis || axis.show === false || (index > 0 && !measures)) continue
+      // The volume pane's axis is not an axis a guide can name.
+      if ("gridIndex" in axis && axis.gridIndex) continue
       const timeCoordinate = timeCoordinates.get(axis)
       const kind =
         timeCoordinate || axis.type === "time"
@@ -451,7 +454,7 @@ export function applyChartGuides(
     }
     if (lines.length || areas.length)
       series.push({
-        id: `chart-references-${axis.id === "x" ? "x" : index}`,
+        id: axis.id === "x" ? X_GUIDES_ID : `chart-references-${index}`,
         type: "line",
         data: [],
         silent: true,

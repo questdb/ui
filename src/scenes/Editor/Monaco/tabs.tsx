@@ -24,15 +24,17 @@ import { db } from "../../../store/db"
 import {
   validateBufferItem,
   sanitizeBuffer,
+  type VariableImportReport,
   createBufferContentKey,
 } from "./importTabs"
 import { migrateBuffer, getCurrentDbVersion } from "../../../store/migrations"
-import { importInto, peakImportFile } from "dexie-export-import"
 import { exportBuffers } from "./exportTabs"
 import { cellsShowingResults } from "../../../utils/notebooks/importRunPlan"
 import { requestImportedNotebookRuns } from "../../../utils/notebooks/importRunRequests"
-import { createValidateWithGlobals } from "../Notebook/declareUtils"
+import { createImportValidateFor } from "../../../utils/notebooks/importRunValidation"
 import { ImportSummaryDialog, SkippedTab } from "./ImportSummaryDialog"
+import { getNotebookGlobals } from "../../../store/notebookGlobals"
+import { normalizeVariables } from "../Notebook/variables/normalizeVariables"
 import { ClearHistoryDialog } from "../ClearHistoryDialog"
 import { EditorSettingsModal } from "../../../components/EditorSettingsModal"
 import { NotebookFromEditorMenu } from "./NotebookFromEditorMenu"
@@ -195,6 +197,9 @@ export const Tabs = () => {
   const [importSummaryOpen, setImportSummaryOpen] = useState(false)
   const [importedCount, setImportedCount] = useState(0)
   const [skippedTabs, setSkippedTabs] = useState<SkippedTab[]>([])
+  const [variableReports, setVariableReports] = useState<
+    VariableImportReport[]
+  >([])
   const historyButtonRef = useRef<HTMLButtonElement>(null)
 
   const handleExportTabs = async () => {
@@ -222,6 +227,9 @@ export const Tabs = () => {
 
       try {
         const blob = new Blob([await file.arrayBuffer()])
+        const { importInto, peakImportFile } = await import(
+          "dexie-export-import"
+        )
 
         let importVersion: number
         try {
@@ -283,7 +291,11 @@ export const Tabs = () => {
 
         let importedCount = 0
         const skipped: SkippedTab[] = []
+        const variableNotes: VariableImportReport[] = []
         const idsToDelete: number[] = []
+        const globals = normalizeVariables(
+          (await getNotebookGlobals())?.variables,
+        )
         // Cells that were showing a result in the source, per notebook; the
         // sanitiser drops that marker, so it is read here, before it does.
         const resultCellsByKey = new Map<string, string[]>()
@@ -340,8 +352,9 @@ export const Tabs = () => {
               }
             }
 
-            const sanitized = sanitizeBuffer(
+            const { buffer: sanitized, variables } = sanitizeBuffer(
               migratedValue as Record<string, unknown>,
+              globals,
             )
 
             // Duplicate detection on post-migration, post-sanitization data
@@ -378,6 +391,7 @@ export const Tabs = () => {
             if (!isArchived) {
               importedCount++
             }
+            if (variables) variableNotes.push(variables)
 
             return { value: sanitized }
           },
@@ -397,7 +411,7 @@ export const Tabs = () => {
         // The import is confirmed as soon as its tabs are written, with no
         // request to the server before it.
         const confirmation: ImportConfirmation =
-          skipped.length > 0
+          skipped.length > 0 || variableNotes.length > 0
             ? "summary"
             : importedCount > 0
               ? "imported"
@@ -406,6 +420,7 @@ export const Tabs = () => {
           summary: () => {
             setImportedCount(importedCount)
             setSkippedTabs(skipped)
+            setVariableReports(variableNotes)
             setImportSummaryOpen(true)
           },
           imported: () => {
@@ -433,8 +448,7 @@ export const Tabs = () => {
         void requestImportedNotebookRuns(addedTabs, {
           candidatesOf: (tab) =>
             resultCellsByKey.get(createBufferContentKey(tab)),
-          validateFor: (variables) =>
-            createValidateWithGlobals(quest, () => variables),
+          validateFor: createImportValidateFor(quest),
           run: runImportedNotebookCells,
         }).catch((error) => {
           console.error("Could not plan the imported notebooks' runs:", error)
@@ -771,6 +785,7 @@ export const Tabs = () => {
         onOpenChange={setImportSummaryOpen}
         importedCount={importedCount}
         skippedTabs={skippedTabs}
+        variableReports={variableReports}
       />
       <DropdownMenu.Root open={newTabMenuOpen} onOpenChange={setNewTabMenuOpen}>
         <NewTabAnchor

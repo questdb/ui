@@ -5,7 +5,7 @@ import type { CellContentMode } from "../cellVirtualization/cellVirtualizationEn
 import {
   useNotebookActions,
   useNotebookBufferId,
-  useNotebookState,
+  useNotebookCellsState,
 } from "../NotebookProvider"
 import {
   shallowEqual,
@@ -75,7 +75,7 @@ export const CellBottomContent: React.FC<Props> = ({
 }) => {
   const { setActiveStatement, cancelQuery, reRunResultAt } =
     useNotebookActions()
-  const { batchRun } = useNotebookState()
+  const { batchRun } = useNotebookCellsState()
   const batchIndex = batchRun?.cellIds.indexOf(cell.id) ?? -1
   const queued =
     batchRun !== null && batchRun.index !== null && batchIndex > batchRun.index

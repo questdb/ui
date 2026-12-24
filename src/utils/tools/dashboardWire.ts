@@ -1,3 +1,4 @@
+import { isTimeVariableName } from "../../scenes/Editor/Notebook/variables/timeRange"
 import { READ_DETAILS_WITHHELD, settingChange } from "./agentReadPolicy"
 import {
   sanitizeInteractions,
@@ -570,6 +571,10 @@ export const parseInteractions = (
   const variable = wire.click.variable.replace(/^@/, "")
   if (!isVariableName(variable))
     fail(`${at}.click.variable must be a variable name (letters, digits, _).`)
+  if (isTimeVariableName(variable))
+    fail(
+      `${at}.click.variable "${variable}" is declared by the notebook time range. A click cannot set it.`,
+    )
   const { column } = wire.click
   return { click: { variable, ...(column ? { column } : {}) } }
 }

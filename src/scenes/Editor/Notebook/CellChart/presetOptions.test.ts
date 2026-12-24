@@ -1354,6 +1354,7 @@ describe("preset options", () => {
       query: "a",
       columns: [col("venue", "SYMBOL"), col("volume", "DOUBLE")],
       xColumn: "venue",
+      inferredX: "venue",
       compatible: true,
       inferredChart: { type: "bar" as const, yColumns: ["volume"] },
     }
@@ -1382,6 +1383,7 @@ describe("preset options", () => {
       query: "a",
       columns: [col("venue", "SYMBOL"), col("volume", "DOUBLE")],
       xColumn: "venue",
+      inferredX: "venue",
       compatible,
       inferredChart: { type: "bar" as const, yColumns: ["volume"] },
     })

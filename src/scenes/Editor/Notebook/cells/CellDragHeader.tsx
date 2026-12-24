@@ -63,6 +63,7 @@ type Props = {
   toolbarTier?: CellToolbarTier
   paneLayout?: CellPaneLayout
   chartZoomed?: boolean
+  onOpenTimeRange?: () => void
   chartFreshnessRef?: Ref<HTMLDivElement>
 }
 
@@ -81,6 +82,7 @@ export const CellDragHeader: React.FC<Props> = ({
   toolbarTier,
   paneLayout,
   chartZoomed,
+  onOpenTimeRange,
   chartFreshnessRef,
 }) => (
   <HeaderBar
@@ -116,6 +118,7 @@ export const CellDragHeader: React.FC<Props> = ({
         toolbarTier={toolbarTier}
         paneLayout={paneLayout}
         chartZoomed={chartZoomed}
+        onOpenTimeRange={onOpenTimeRange}
         chartFreshnessRef={chartFreshnessRef}
       />
     </RightSide>

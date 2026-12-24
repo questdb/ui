@@ -1,3 +1,4 @@
+import { storedVariableToWire } from "../tools/variablesWire"
 import "../../test/stubBrowserGlobals"
 import { describe, it, expect, beforeEach } from "vitest"
 
@@ -47,7 +48,13 @@ describe("formatSnapshot variables", () => {
       maximized_cell_id: null,
       notebook_mode: "edit",
       fullscreen: false,
-      variables: [{ name: "picked", value: null }],
+      variables: [
+        storedVariableToWire({
+          name: "picked",
+          kind: "expression",
+          value: "'EURUSD'",
+        }),
+      ],
       cells: [],
     } satisfies NotebookContextSnapshot
     // When the AI context is written

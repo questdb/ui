@@ -1,5 +1,9 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from "react"
 import type { MutableRefObject } from "react"
+import {
+  untilReadyOrAborted,
+  type CapturedExecution,
+} from "./variables/captureExecution"
 import type {
   CellResult,
   NotebookCell,
@@ -12,7 +16,6 @@ import type {
 import { eventBus } from "../../../modules/EventBus"
 import { EventType } from "../../../modules/EventBus/types"
 import { getQueriesFromText } from "../Monaco/utils"
-import type { ValidateQueryResult } from "../../../utils/questdb/types"
 import {
   hasWriteStatement,
   requireAllDQL,
@@ -35,6 +38,7 @@ import { runHistoryPatch } from "./runHistory"
 import {
   cancelledResult,
   runCancellationOf,
+  runCancelReasonOf,
   type RunCancellation,
   type RunCancelReason,
 } from "./runCancellation"
@@ -79,6 +83,18 @@ const cancellationOf = (
   const aborted = controllers.find((c) => c.signal.aborted)
   return aborted ? runCancellationOf(aborted.signal) : undefined
 }
+
+// The outcome of a run that settled before another run took the cell over. A
+// newer run aborts this one first and starts once its variables are read, so
+// a run it stopped can still settle as the cell's current one.
+const settledRunOutcome = (
+  ok: boolean,
+  controllers: readonly AbortController[],
+  result: CellResult,
+): CellRunOutcome =>
+  controllers.some((c) => runCancelReasonOf(c.signal.reason) === "superseded")
+    ? { ok, superseded: true, cancelled: "superseded" }
+    : { ok, superseded: false, result }
 
 const supersedeCellRun = (
   runGenerations: Map<string, number>,
@@ -161,13 +177,14 @@ export const launchStatement = async (
 }
 
 type Options = {
-  bufferId: number
-  cellsRef: MutableRefObject<NotebookCell[]>
-  executorForRun: () => ExecuteSingle
-  validateWithGlobals: (
+  loadMissingLists?: (sql: string) => Promise<void>
+  captureExecution: (
+    cellId: string,
     sql: string,
     signal?: AbortSignal,
-  ) => Promise<ValidateQueryResult>
+  ) => Promise<CapturedExecution>
+  bufferId: number
+  cellsRef: MutableRefObject<NotebookCell[]>
   updateCellResult: (
     cellId: string,
     index: number,
@@ -184,10 +201,10 @@ type Options = {
 }
 
 export const useCellExecution = ({
+  loadMissingLists,
+  captureExecution,
   bufferId,
   cellsRef,
-  executorForRun,
-  validateWithGlobals,
   updateCellResult,
   updateCell,
   updateCells,
@@ -464,15 +481,11 @@ export const useCellExecution = ({
         }
       }
 
-      return {
-        ok: runSucceeded(),
-        superseded: false,
-        result: {
-          results: finalResults,
-          activeResultIndex: 0,
-          timestamp: Date.now(),
-        },
-      }
+      return settledRunOutcome(runSucceeded(), controllers, {
+        results: finalResults,
+        activeResultIndex: 0,
+        timestamp: Date.now(),
+      })
     },
     [
       cellsRef,
@@ -688,15 +701,11 @@ export const useCellExecution = ({
         }
       }
 
-      return {
-        ok: runSucceeded(),
-        superseded: false,
-        result: {
-          results: finalResults,
-          activeResultIndex: 0,
-          timestamp: Date.now(),
-        },
-      }
+      return settledRunOutcome(runSucceeded(), controllers, {
+        results: finalResults,
+        activeResultIndex: 0,
+        timestamp: Date.now(),
+      })
     },
     [
       cellsRef,
@@ -759,40 +768,62 @@ export const useCellExecution = ({
           ? "first-edit"
           : "first-other"
         : "refresh"
-      // Every statement of the run is sent with the variables read here.
-      const executeSingle = executorForRun()
       const claim = claimBarrier(cellId, externalSignal, presentation)
+      // Both list preparation and validation can outlive the cell, the SQL
+      // the agent read, or the run itself. Check before each submission.
+      const interruption = (): CellRunOutcome | undefined => {
+        if (claim.signal.aborted || externalSignal?.aborted)
+          return {
+            ...notRun,
+            notStarted: true,
+            cancelled: runCancellationOf(claim.signal),
+          }
+        const live = cellsRef.current.find((c) => c.id === cellId)
+        if (!live || live.type === "markdown") return notRun
+        if (expectFullValue && live.value !== valueAtRunStart)
+          return { ...notRun, cellChanged: true, notStarted: true }
+      }
       const bail = (outcome: CellRunOutcome): CellRunOutcome => {
+        claim.release()
         publishRunningCell(cellId)
         return outcome
       }
 
+      // Variables settle and are captured once, so validation and the run
+      // see the same values.
       let barrier: RunBarrierOutcome
+      let captured: CapturedExecution
       try {
+        // An explicit agent run retries failed lists. The list is shared,
+        // but waiting for it belongs to this run, just like validation.
+        if (gate?.kind === "explicit" && loadMissingLists)
+          await untilReadyOrAborted(
+            () => loadMissingLists(queryText),
+            claim.signal,
+          )
+        captured = await captureExecution(cellId, queryText, claim.signal)
+        const beforeValidation = interruption()
+        if (beforeValidation) return bail(beforeValidation)
         barrier = await resolveRunBarrier(
           queryText,
           queries.length,
           gate,
           (stmt) =>
             statementRequestLimiter(
-              () => validateWithGlobals(stmt, claim.signal),
+              () => captured.validateWithGlobals(stmt, claim.signal),
               claim.signal,
             ),
         )
-      } finally {
+      } catch (error) {
+        const stopped = interruption()
+        if (stopped) return bail(stopped)
         claim.release()
+        publishRunningCell(cellId)
+        throw error
       }
 
-      // Re-check the claim after the barrier await: a cancel, delete, or
-      // mode change that landed during validation would otherwise launch —
-      // and commit — the run.
-      if (claim.signal.aborted || externalSignal?.aborted) {
-        return bail({
-          ...notRun,
-          notStarted: true,
-          cancelled: runCancellationOf(claim.signal),
-        })
-      }
+      const beforeLaunch = interruption()
+      if (beforeLaunch) return bail(beforeLaunch)
       if (barrier.action === "denied") {
         return bail({
           ok: false,
@@ -804,11 +835,9 @@ export const useCellExecution = ({
       if (barrier.action === "skipped") {
         return bail({ ok: false, superseded: false, skipped: barrier.reason })
       }
+      // The request takes over the running window synchronously.
+      claim.release()
       const classified = barrier.classified
-      const liveAfterBarrier = cellsRef.current.find((c) => c.id === cellId)
-      if (!liveAfterBarrier || liveAfterBarrier.type === "markdown") {
-        return bail(notRun)
-      }
 
       if (classified && !hasWriteStatement(classified)) {
         return runParallel(
@@ -818,7 +847,7 @@ export const useCellExecution = ({
           externalSignal,
           expectFullValue,
           valueAtRunStart,
-          executeSingle,
+          captured.executeSingle,
           presentation,
         )
       }
@@ -829,7 +858,7 @@ export const useCellExecution = ({
           externalSignal,
           expectFullValue,
           valueAtRunStart,
-          executeSingle,
+          captured.executeSingle,
           presentation,
         )
       }
@@ -862,7 +891,7 @@ export const useCellExecution = ({
       const session = authSessionState.capture()
       try {
         const launch = await launchStatement(
-          () => executeSingle(queryText, ac.signal, NOTEBOOK_ROW_CAP),
+          () => captured.executeSingle(queryText, ac.signal, NOTEBOOK_ROW_CAP),
           ac.signal,
           queryText,
         )
@@ -911,7 +940,7 @@ export const useCellExecution = ({
           ...runHistoryPatch(cellResult),
         })
         persistSnapshot(cellId, cellResult)
-        return { ok, superseded: false, result: cellResult }
+        return settledRunOutcome(ok, [ac], cellResult)
       } finally {
         externalSignal?.removeEventListener("abort", onExternalAbort)
         if (isCurrentRun()) {
@@ -921,8 +950,8 @@ export const useCellExecution = ({
     },
     [
       cellsRef,
-      executorForRun,
-      validateWithGlobals,
+      loadMissingLists,
+      captureExecution,
       updateCell,
       runScript,
       runParallel,
@@ -950,7 +979,6 @@ export const useCellExecution = ({
       const target = cell.result.results[index]
       if (!target || !target.query.trim()) return notCommitted
       const sql = target.query
-      const executeSingle = executorForRun()
       const session = authSessionState.capture()
       const startedAt = performance.now()
       let executionOutcome: NotebookExecutionOutcome = "not_started"
@@ -967,8 +995,9 @@ export const useCellExecution = ({
       try {
         let execResult: QueryExecResult
         try {
+          const captured = await captureExecution(cellId, sql, ac.signal)
           execResult = await statementRequestLimiter(
-            () => executeSingle(sql, ac.signal, NOTEBOOK_ROW_CAP),
+            () => captured.executeSingle(sql, ac.signal, NOTEBOOK_ROW_CAP),
             ac.signal,
           )
         } catch {
@@ -1018,7 +1047,7 @@ export const useCellExecution = ({
     [
       bufferId,
       cellsRef,
-      executorForRun,
+      captureExecution,
       updateCellResult,
       stampRunHistory,
       persistSnapshot,
@@ -1047,12 +1076,23 @@ export const useCellExecution = ({
       )
       let decision: PermissionDecision
       try {
+        // The cell's own entries, so a per-cell time range validates too.
+        const captured = await captureExecution(
+          cellId,
+          valueAtStart,
+          claim.signal,
+        )
         decision = await requireAllDQL(valueAtStart, (stmt) =>
           statementRequestLimiter(
-            () => validateWithGlobals(stmt, claim.signal),
+            () => captured.validateWithGlobals(stmt, claim.signal),
             claim.signal,
           ),
         )
+      } catch (error) {
+        if (claim.signal.aborted || externalSignal?.aborted) {
+          return { granted: false }
+        }
+        throw error
       } finally {
         claim.release()
         publishRunningCell(cellId)
@@ -1067,7 +1107,7 @@ export const useCellExecution = ({
       }
       return { granted: true }
     },
-    [cellsRef, claimBarrier, publishRunningCell, validateWithGlobals],
+    [cellsRef, claimBarrier, publishRunningCell, captureExecution],
   )
 
   // Silently discard an in-flight run: no cancelled markers, no snapshot

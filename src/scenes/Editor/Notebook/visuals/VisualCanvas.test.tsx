@@ -972,7 +972,7 @@ describe("VisualCanvas", () => {
 
     // Then the variable holds the number, and that value marks the tile
     expect(setVariables.mock.calls).toEqual([[{ desk: "42" }]])
-    rerender(<VisualCanvas {...props} clickVariableValue="42" />)
+    rerender(<VisualCanvas {...props} clickVariableValues={["42"]} />)
     expect(
       screen.getByRole("button", { name: /London/, pressed: true }),
     ).toBeInTheDocument()
@@ -1057,7 +1057,7 @@ describe("VisualCanvas", () => {
         ]}
         formats={{}}
         interactions={{ click: { variable: "desk", column: "desk_id" } }}
-        clickVariableValue="42"
+        clickVariableValues={["42"]}
         setVariables={setVariables}
         live={false}
         isFocused
@@ -1088,7 +1088,7 @@ describe("VisualCanvas", () => {
         ]}
         formats={{}}
         interactions={{ click: { variable: "desk" } }}
-        clickVariableValue="'London'"
+        clickVariableValues={["'London'"]}
         setVariables={setVariables}
         live={false}
         isFocused

@@ -146,10 +146,18 @@ afterEach(() => {
 
 describe("dispatchMCPTool — envelope shape", () => {
   it.each([
-    { read: true, variable: { name: "lookback", value: "7" } },
+    {
+      read: true,
+      variable: { name: "lookback", kind: "expression" as const, value: "7" },
+    },
     {
       read: false,
-      variable: { name: "lookback", value: "7", valueAuthored: true as const },
+      variable: {
+        name: "lookback",
+        kind: "expression" as const,
+        value: "7",
+        valueAuthored: true as const,
+      },
     },
   ])(
     "includes an available variable expression in workspace context (read=$read)",

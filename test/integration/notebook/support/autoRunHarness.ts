@@ -1,3 +1,4 @@
+import { capturing } from "../../../../src/test/capturedExecution"
 import { createElement } from "react"
 import { render } from "@testing-library/react"
 import { vi } from "vitest"
@@ -183,13 +184,15 @@ export const mountNotebook = async (
     const { runCell, cancelCell } = useCellExecution({
       bufferId,
       cellsRef,
-      executorForRun: () => executeSingle,
-      validateWithGlobals: (sql: string, signal?: AbortSignal) => {
-        validations.push(sql)
-        return validation === "answered"
-          ? Promise.resolve(dqlValidation)
-          : unansweredValidation(signal)
-      },
+      captureExecution: capturing({
+        executeSingle,
+        validateWithGlobals: (sql: string, signal?: AbortSignal) => {
+          validations.push(sql)
+          return validation === "answered"
+            ? Promise.resolve(dqlValidation)
+            : unansweredValidation(signal)
+        },
+      }),
       updateCellResult,
       updateCell,
       updateCells: vi.fn(),

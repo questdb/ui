@@ -16,10 +16,11 @@ import { columnIndexOf } from "../../../../utils/questdb/columnBindings"
 
 const INTEGER_TYPES = new Set(["BYTE", "SHORT", "INT", "LONG"])
 
-const numericArray = (value: unknown[]): boolean =>
+export const isNumericArray = (value: unknown): value is unknown[] =>
+  Array.isArray(value) &&
   value.every((element) =>
     Array.isArray(element)
-      ? numericArray(element)
+      ? isNumericArray(element)
       : element === null || typeof element === "number",
   )
 
@@ -44,7 +45,7 @@ export const sqlLiteral = (
   }
   // QuestDB sends DOUBLE arrays as nested JSON numbers or null. The cast
   // supplies the dimensions even when the server sends [] for an empty array.
-  if (type === "ARRAY" && Array.isArray(value) && numericArray(value)) {
+  if (type === "ARRAY" && isNumericArray(value)) {
     const literal = `ARRAY${JSON.stringify(value)}`
     const dimensions = dim ?? (value.length === 0 ? 1 : undefined)
     return dimensions !== undefined &&

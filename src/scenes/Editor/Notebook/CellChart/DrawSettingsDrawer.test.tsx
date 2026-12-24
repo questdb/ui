@@ -68,6 +68,7 @@ const tabs: QueryTab[] = [
     query: "SELECT ts, symbol, price FROM trades",
     columns,
     xColumn: "ts",
+    inferredX: "ts",
     compatible: true,
     inferredChart: { type: "line", yColumns: ["price"] },
   },
@@ -952,6 +953,72 @@ describe("draw settings drawer", () => {
       expect(savedOf(onSave).chartConfig.visual?.columns?.value).toBe("price")
     },
   )
+
+  const openNumericOverlay = async (second: string[]) => {
+    const chartConfig: ChartConfig = { xColumn: null, queries: [] }
+    const results = [["price", "size"], second].map((names) => ({
+      columns: names.map((name) => ({ name, type: "DOUBLE" })),
+      rows: [[10, 2]],
+    }))
+    const { effectiveConfig, tabs } = resolveSettings(chartConfig, results)
+    const onSave = vi.fn()
+    renderComponent(
+      <Fixture
+        saved={{ chartConfig }}
+        effectiveOverride={effectiveConfig}
+        tabsOverride={tabs}
+        statementsOverride={results}
+        onSave={onSave}
+      />,
+    )
+    return { drawer: within(await openDrawer()), onSave }
+  }
+
+  it.each([null, "price"])(
+    "keeps a color edit separate from the X selection (%s)",
+    async (xColumn) => {
+      // Given a compatible automatic overlay on two differently named numeric axes.
+      const { drawer, onSave } = await openNumericOverlay([
+        "elapsed_ms",
+        "size",
+      ])
+      expect(drawer.getByRole("tab", { name: "Query 2" })).toBeVisible()
+      // When the user changes a color and optionally chooses the displayed X.
+      await chooseHue(drawer, /^Color for size:/, "Color 4")
+      if (xColumn) await chooseSetting(drawer, /^X-axis: price$/, xColumn)
+      // Then only an explicit choice excludes Query 2 and pins that column.
+      const warning = drawer.queryByText("Query 2 cannot share this X-axis.")
+      if (xColumn) expect(warning).toBeVisible()
+      else expect(warning).toBeNull()
+      await userEvent.click(drawer.getByRole("button", { name: "Save" }))
+      expect(savedOf(onSave).chartConfig).toEqual({
+        xColumn,
+        queries: [
+          {
+            type: "scatter",
+            yColumns: ["size"],
+            seriesColors: [{ column: "size", color: "purple" }],
+          },
+          null,
+        ],
+      })
+    },
+  )
+
+  it("updates automatic series before authoring an overlay on a new axis", async () => {
+    // Given automatic scatter plots with opposite column order.
+    const { drawer, onSave } = await openNumericOverlay(["size", "price"])
+    // When the shared X moves to size and the user edits the second series.
+    await chooseSetting(drawer, /^X-axis:/, "size")
+    await userEvent.click(drawer.getByRole("tab", { name: "Query 2" }))
+    await chooseSetting(drawer, /^Y-axis:/, "Right")
+    await userEvent.click(drawer.getByRole("button", { name: "Save" }))
+    // Then that query saves price, not the previous automatic measure.
+    expect(savedOf(onSave).chartConfig).toMatchObject({
+      xColumn: "size",
+      queries: [null, { axis: "right", yColumns: ["price"] }],
+    })
+  })
 
   it("keeps the shared axis above the query tabs and guides on their own tab", async () => {
     // Given two compatible query results in a line chart

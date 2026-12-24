@@ -1,8 +1,5 @@
 import type { ColumnFormats } from "../../../../utils/formats/columnFormat"
-import type {
-  CellInteractions,
-  NotebookVariable,
-} from "../../../../store/notebook"
+import type { CellInteractions, DeclareEntry } from "../../../../store/notebook"
 import type { VariableSlot } from "../interactions/InteractionsEditor"
 import type { ColumnDefinition } from "../../../../utils/questdb/types"
 import {
@@ -355,7 +352,7 @@ export type HighlightDraft = {
   formats?: ColumnFormats
   // What a click on the grid sets, and variables created for it.
   interactions?: CellInteractions
-  created?: Partial<Record<VariableSlot, NotebookVariable>>
+  created?: Partial<Record<VariableSlot, DeclareEntry>>
 }
 
 export const createUnsetRule = (id: string): UnsetRule => ({

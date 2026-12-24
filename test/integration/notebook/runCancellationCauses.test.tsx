@@ -14,6 +14,7 @@ import { SettingContext } from "../../../src/providers/SettingsProvider/context"
 import type { ConsoleConfig } from "../../../src/providers/SettingsProvider/types"
 import { runCellsAutomatically } from "../../../src/providers/EditorProvider/notebookOpeners"
 import { NotebookWorkspaceBridge } from "../../../src/scenes/Editor/Notebook/NotebookWorkspaceBridge"
+import { createListVariable } from "../../../src/scenes/Editor/Notebook/variables/variableDrafts"
 import type { RunCancellation } from "../../../src/scenes/Editor/Notebook/runCancellation"
 import { authSessionState } from "../../../src/modules/OAuth2/authSessionState"
 import {
@@ -43,6 +44,7 @@ import {
   type RunCellSummary,
 } from "../../../src/utils/notebooks/notebookController"
 import type { Client } from "../../../src/utils/questdb/client"
+import { questExecution } from "../../../src/utils/questdb/queryExecution"
 import { dispatchTool } from "../../../src/utils/tools/dispatch"
 import { dispatchMCPTool } from "../../../src/utils/mcp/dispatchMCPTool"
 import { EXPECTED_MCP_VERSION } from "../../../src/utils/mcp/protocolVersion"
@@ -105,7 +107,11 @@ const allGranted: Permissions = {
   read: true,
   write: true,
 }
-const callTool = (tool: string, args: Record<string, unknown>) =>
+const callTool = (
+  tool: string,
+  args: Record<string, unknown>,
+  signal = new AbortController().signal,
+) =>
   dispatchTool(
     tool,
     args,
@@ -113,7 +119,7 @@ const callTool = (tool: string, args: Record<string, unknown>) =>
     () => undefined,
     allGranted,
     () => Promise.resolve({ query: "", columns: [], timestamp: 0 }),
-    new AbortController().signal,
+    signal,
   )
 // The same tool from an MCP client, through the bridge's dispatch. A tool
 // that changes a notebook is refused until the client has read it: `freshness`
@@ -461,6 +467,165 @@ describe("an agent's run of the open notebook's cell, stopped from outside", () 
       expect(causesNamedBy(note)).toEqual(notStarted ? ["cancelled"] : [])
       unmount()
     })
+  })
+})
+
+describe("an agent retrying a failed list before the first cell run", () => {
+  const list = "SELECT x FROM symbols"
+  const cell = "SELECT @sym AS chosen"
+  const retryList = async () => {
+    const tabs = await seedTabs({
+      notebookViewState: {
+        cells: [{ id: "c1", position: 0, value: cell }],
+        settings: {
+          variables: [
+            {
+              ...createListVariable("sym"),
+              source: { type: "query", query: list },
+            },
+          ],
+        },
+      },
+    })
+    const server = holdServer()
+    server.answerValidations()
+    const { unmount } = await openConsole(server, tabs)
+    const actions = openNotebookActions.current!
+    const controller = getController(tabs.notebook)!
+    // Keep a usable value from the first load when the second fails.
+    const answerList = async (index: number, error?: string) => {
+      await waitFor(() =>
+        expect(server.queries).toEqual(Array(index + 1).fill(list)),
+      )
+      await act(async () => {
+        server.completeQuery(index, error)
+        await controller.waitForVariableOptions()
+      })
+    }
+    await answerList(0)
+    act(() => actions.refreshVariableOptions("sym"))
+    await answerList(1, "table is busy")
+    expect(actions.getDeclareEntries()).toEqual([{ name: "sym", value: "1" }])
+    const agent = new AbortController()
+    const args = { buffer_id: tabs.notebook, cell_id: "c1" }
+    const run = resultOf(callTool("run_cell", args, agent.signal))
+    await waitFor(() => expect(server.queries).toEqual([list, list, list]))
+    return { actions, agent, answerList, args, run, server, tabs, unmount }
+  }
+
+  it("interrupts the live run on departure and only runs a new background request", async () => {
+    // Given a retry in the open notebook
+    const { args, run, server, tabs, unmount } = await retryList()
+
+    // When the user leaves before it answers
+    await act(async () => {
+      await editor.setActiveBuffer(
+        (await bufferStore.getById(tabs.sql)) as Buffer,
+      )
+    })
+
+    // Then no cell SQL is sent, and no result is claimed or stored
+    expect(server.queries).toEqual([list, list, list])
+    expect(await run).toMatchObject({
+      success: false,
+      cancelled: "notebook_left",
+      queryCount: 0,
+      results: [],
+    })
+    expect(await loadCellSnapshot(tabs.notebook, "c1")).toBeUndefined()
+
+    // A new run deliberately requested in the background records both rows and status.
+    const background = resultOf(callTool("run_cell", args))
+    await waitFor(() =>
+      expect(server.queries).toEqual([list, list, list, list]),
+    )
+    server.completeQuery(3)
+    await waitFor(() =>
+      expect(server.queries).toEqual([list, list, list, list, cell]),
+    )
+    await act(async () => {
+      server.completeQuery(4)
+      expect(await background).toMatchObject({ success: true, queryCount: 1 })
+    })
+    expect(
+      (await db.buffers.get(tabs.notebook))?.notebookViewState?.cells[0]
+        .lastRunStatus,
+    ).toBe("success")
+    expect(await loadCellSnapshot(tabs.notebook, "c1")).toMatchObject({
+      results: [{ query: cell, dataset: [[1]] }],
+    })
+    unmount()
+  })
+
+  it("can be stopped while waiting for the list", async () => {
+    // Given the agent is waiting for the list, not yet validating cell SQL
+    const { actions, answerList, run, server, unmount } = await retryList()
+
+    // When the user stops it
+    await act(async () => {
+      actions.cancelCell("c1")
+      expect(await run).toMatchObject({
+        success: false,
+        cancelled: "cancelled",
+        queryCount: 0,
+      })
+    })
+
+    // Then even a later answer to the shared list cannot launch the cell
+    await answerList(2)
+    expect(server.queries).toEqual([list, list, list])
+    unmount()
+  })
+
+  it("does not submit the agent's old SQL if the cell changes during retry", async () => {
+    // Given a failed list retry for the cell's original SQL
+    const { actions, answerList, run, server, unmount } = await retryList()
+
+    // When the user edits the cell before the list settles
+    act(() => actions.updateCell("c1", { value: "SELECT 2" }))
+    await answerList(2)
+
+    // Then neither validation nor execution submits the stale statement
+    expect(server.validations).not.toContain(cell)
+    expect(server.queries).toEqual([list, list, list])
+    expect(await run).toMatchObject({
+      success: false,
+      interruption: "cell_changed",
+      queryCount: 0,
+    })
+    unmount()
+  })
+
+  it("leaves a confirmed manual run alone when the older request aborts", async () => {
+    // Given a new manual run requested while the agent waits
+    const { actions, agent, answerList, run, server, unmount } =
+      await retryList()
+    let manual!: ReturnType<typeof actions.runCell>
+    act(() => {
+      manual = actions.runCell("c1")
+    })
+
+    // When the user confirms replacing the agent, then cancels the agent request
+    expect(questExecution.isDialogOpen()).toBe(true)
+    await act(() => questExecution.confirmPending())
+    act(() => agent.abort())
+    await answerList(2)
+
+    // Then only the manual run executes and publishes the result
+    expect(await run).toMatchObject({
+      success: false,
+      cancelled: "superseded",
+      queryCount: 0,
+    })
+    await waitFor(() =>
+      expect(server.queries).toEqual([list, list, list, cell]),
+    )
+    await act(async () => {
+      server.completeQuery(3)
+      expect((await manual).ok).toBe(true)
+    })
+    expect(actions.getCellsSnapshot()[0].lastRunStatus).toBe("success")
+    unmount()
   })
 })
 

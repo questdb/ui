@@ -29,6 +29,8 @@ import type { NotebookCell, NotebookSettings } from "../../../../store/notebook"
 import type { Arrangement } from "../undo/cellArrangement"
 import { writeClipboardData } from "./systemClipboard"
 import { findMissingVariables } from "./missingVariables"
+import { cellTimeEntries } from "../variables/cellTime"
+import { useGlobalVariablesActions } from "../variables/globals/GlobalVariablesProvider"
 import {
   markCellActionStart,
   userMovedOnSince,
@@ -116,6 +118,7 @@ export const useCellEditActions = () => {
     getMaximizedCellId,
     canEditStructure,
   } = useNotebookActions()
+  const globals = useGlobalVariablesActions()
   const bufferId = useNotebookBufferId()
   const trackEvent = useNotebookTelemetry()
 
@@ -483,15 +486,19 @@ export const useCellEditActions = () => {
         warnCellLimit()
         return
       }
-      const availableNames = (getSettings().variables ?? []).map(
-        ({ name }) => name,
-      )
+      const { variables = [], timeRange } = getSettings()
+      const declared = [...variables, ...globals.getVariables()]
       const missing = new Set<string>()
       const missingByCell = payload.cells.map(({ cell }) => {
         const names =
           cell.type === "markdown"
             ? []
-            : findMissingVariables(cell.value, availableNames)
+            : findMissingVariables(
+                cell.value,
+                [...declared, ...cellTimeEntries(timeRange, cell)].map(
+                  ({ name }) => name,
+                ),
+              )
         names.forEach((name) => missing.add(name))
         return names.length > 0
       })
@@ -534,6 +541,7 @@ export const useCellEditActions = () => {
       refusedInMaximizedCell,
       getCellsSnapshot,
       getSettings,
+      globals,
       pasteCellsAt,
       announceInserted,
       fetchPastedCell,

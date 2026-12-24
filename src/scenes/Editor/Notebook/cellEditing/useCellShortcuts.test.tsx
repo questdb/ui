@@ -50,7 +50,8 @@ vi.mock("../NotebookProvider", () => ({
   useNotebookBufferId: () => 1,
   useNotebookPreview: () => notebook.preview,
   useCanEditStructure: () => canEditStructure(),
-  useNotebookState: () => ({ cells: [] }),
+  useNotebookCellsState: () => ({ cells: [] }),
+  useNotebookSettings: () => ({}),
 }))
 vi.mock("../../../../modules/ConsoleEventTracker", () => ({
   trackEvent: vi.fn(),

@@ -14,9 +14,9 @@ import { EventType } from "../../../../modules/EventBus/types"
 import {
   NotebookProvider,
   useNotebookActions,
-  useNotebookState,
   type NotebookActions,
 } from "../NotebookProvider"
+import { useNotebookState } from "../../../../test/notebookState"
 import {
   __resetNotebookUndoHistoryForTests,
   peekUndoEntry,

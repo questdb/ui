@@ -5,6 +5,7 @@ import { bufferStore } from "../../store/buffers"
 import {
   dropLegacyChartConfigs,
   dropMalformedHighlightConfigs,
+  hasLegacyVariables,
   exceedsCellLineLimit,
   MAX_CELL_LINES,
   migrateGridHighlights,
@@ -22,6 +23,7 @@ import {
   sanitizeVisualConfig,
 } from "../../store/notebookFormat"
 import { NotebookToolError } from "./notebookToolError"
+import { normalizeVariables } from "../../scenes/Editor/Notebook/variables/normalizeVariables"
 import { buildPersistPayload } from "../../scenes/Editor/Notebook/notebookUtils"
 import { foldLegacyMaximizedHeights } from "../../scenes/Editor/Notebook/cellSizing"
 
@@ -34,6 +36,17 @@ type NotebookBufferMeta =
   | { kind: "archived"; label: string }
   | { kind: "deleted" }
   | { kind: "not_a_notebook" }
+
+const upgradeVariables = (view: NotebookViewState): NotebookViewState =>
+  hasLegacyVariables(view)
+    ? {
+        ...view,
+        settings: {
+          ...view.settings,
+          variables: normalizeVariables(view.settings?.variables),
+        },
+      }
+    : view
 
 // Main persisted `isViewMaximized`. Materialize the stored pane view and drop
 // the legacy key from the runtime view. A stored "editor" predates the
@@ -49,6 +62,9 @@ const MARKDOWN_FOREIGN_FIELDS = [
   "highlightConfig",
   "gridMode",
   "autoRefresh",
+  "timeRange",
+  "timeShift",
+  "showTimeRange",
   "bottomHeight",
   "bottomResized",
   "result",
@@ -86,8 +102,10 @@ const migrateCellPaneView = (cell: NotebookCell): NotebookCell => {
 }
 
 export const migratePersistedNotebookView = (view: NotebookViewState) => {
-  const migrated = dropMalformedHighlightConfigs(
-    dropLegacyChartConfigs(migrateLegacyCellNames(view)),
+  const migrated = upgradeVariables(
+    dropMalformedHighlightConfigs(
+      dropLegacyChartConfigs(migrateLegacyCellNames(view)),
+    ),
   )
   const { state } = migrateNotebookFormat(migrated)
   return { ...state, cells: state.cells.map(migrateCellPaneView) }
@@ -187,9 +205,10 @@ export type CommitOutcome = "committed" | "archived" | "deleted"
 // here after the user archived/deleted the notebook; a bare update() would
 // silently overwrite the archived row (or report 0 rows on a deleted one) and
 // pretend it committed, surfacing the hidden edit when the notebook is restored.
-export const commitView = async (
+// A settings-only patch can keep the rest of the stored view verbatim.
+export const updateNotebookView = async (
   bufferId: number,
-  parts: ViewParts,
+  update: (stored: NotebookViewState | undefined) => NotebookViewState,
 ): Promise<CommitOutcome> => {
   const outcome = await db.transaction(
     "rw",
@@ -199,7 +218,7 @@ export const commitView = async (
       if (!buffer) return "deleted"
       if (buffer.archived) return "archived"
       const updated = await bufferStore.update(bufferId, {
-        notebookViewState: buildPersistPayload(parts),
+        notebookViewState: update(buffer.notebookViewState),
       })
       return updated === 0 ? "deleted" : "committed"
     },
@@ -207,6 +226,18 @@ export const commitView = async (
   if (outcome === "committed") schedulePublishSearchUpdate(bufferId)
   return outcome
 }
+
+export const commitView = (
+  bufferId: number,
+  parts: ViewParts | ((stored: NotebookViewState | undefined) => ViewParts),
+): Promise<CommitOutcome> =>
+  updateNotebookView(bufferId, (stored) =>
+    buildPersistPayload(
+      typeof parts === "function"
+        ? parts(stored && migratePersistedNotebookView(stored))
+        : parts,
+    ),
+  )
 
 export const requireCellIn = (
   cells: NotebookCell[],

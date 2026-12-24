@@ -1,5 +1,5 @@
 import type { EChartsType } from "echarts"
-import type { NotebookViewState } from "../../store/notebook"
+import type { DeclareEntry, NotebookViewState } from "../../store/notebook"
 import type { StatementKey } from "../../scenes/Editor/Notebook/statementIdentity"
 import { NotebookToolError } from "../notebooks/notebookToolError"
 import type {
@@ -34,6 +34,14 @@ export type CellImageDeps = {
     signal?: AbortSignal,
   ) => Promise<NotebookViewState>
   liveView: (bufferId: number) => NotebookViewState | null
+  // The values the cell's statements are sent now: from the open notebook,
+  // else from what is stored.
+  liveEntries?: (bufferId: number, cellId: string) => DeclareEntry[] | undefined
+  storedEntries?: (
+    bufferId: number,
+    view: NotebookViewState,
+    cellId: string,
+  ) => Promise<DeclareEntry[] | undefined>
   savedFrameVersion: (
     bufferId: number,
     cellId: string,
@@ -84,6 +92,11 @@ export const cellImage = async (
     !cell.result && deps.reportOf(bufferId, cellId)?.visualSource?.frame
       ? await deps.savedFrameVersion(bufferId, cellId)
       : undefined
+  const storedEntries = deps.liveEntries?.(bufferId, cellId)
+    ? undefined
+    : await deps.storedEntries?.(bufferId, view, cellId)
+  const currentEntries = () =>
+    deps.liveEntries?.(bufferId, cellId) ?? storedEntries
   signal?.throwIfAborted()
   const visual = cell.chartConfig?.visual
   if (visual && HTML_VISUAL_TYPES.has(visual.type)) {
@@ -104,7 +117,7 @@ export const cellImage = async (
       return matchingRenderReport(
         candidate,
         currentCell,
-        view.settings?.variables,
+        currentEntries(),
         frame,
         deps.heldStatements?.(bufferId, cellId),
       )
@@ -165,7 +178,7 @@ export const cellImage = async (
       ? renderReportForCell(
           deps.reportOf(bufferId, cellId),
           currentCell,
-          current?.settings?.variables,
+          currentEntries(),
           savedFrameVersion,
           deps.heldStatements?.(bufferId, cellId),
         )

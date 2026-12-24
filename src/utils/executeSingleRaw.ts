@@ -4,9 +4,9 @@ import type { ColumnDefinition, Timings } from "./questdb/types"
 import {
   effectiveQueryOf,
   mapVariablesError,
-  renderVariablesParameter,
+  variablesParameterFor,
 } from "../scenes/Editor/Notebook/declareUtils"
-import type { NotebookVariable } from "../store/notebook"
+import type { DeclareEntry } from "../store/notebook"
 import {
   sessionFailureOf,
   type SessionFailure,
@@ -35,13 +35,13 @@ export type QueryExecResult = SessionFailure & {
 export const executeSingleRaw = async (
   quest: Client,
   sql: string,
-  globals: NotebookVariable[] | undefined,
+  entries: DeclareEntry[] | undefined,
   signal?: AbortSignal,
   limit: number = RESULT_DISPLAY_LIMIT,
   options: { background?: boolean } = {},
 ): Promise<QueryExecResult> => {
   let cleanup: (() => void) | undefined
-  const variables = renderVariablesParameter(globals)
+  const variables = variablesParameterFor(sql, entries)
   try {
     if (signal?.aborted) {
       return {

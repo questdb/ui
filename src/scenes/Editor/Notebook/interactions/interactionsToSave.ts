@@ -1,13 +1,10 @@
 import isEqual from "lodash.isequal"
-import type {
-  CellInteractions,
-  NotebookVariable,
-} from "../../../../store/notebook"
+import type { CellInteractions, DeclareEntry } from "../../../../store/notebook"
 import type { VariableSlot } from "./InteractionsEditor"
 
 type Draft = {
   interactions?: CellInteractions
-  created: Partial<Record<VariableSlot, NotebookVariable>>
+  created: Partial<Record<VariableSlot, DeclareEntry>>
 }
 
 // A variable created in the drawer for a slot the interactions use.

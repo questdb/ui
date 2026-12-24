@@ -1,8 +1,4 @@
-import type {
-  NotebookCell,
-  NotebookVariable,
-  NotebookViewState,
-} from "../../store/notebook"
+import type { NotebookCell, NotebookViewState } from "../../store/notebook"
 import type { ValidateQueryResult } from "../questdb/types"
 import {
   checkStatementsForAutoRun,
@@ -31,10 +27,13 @@ export const IMPORT_CHECK_TIMEOUT_MS = 10_000
 
 type Validate = (sql: string) => Promise<ValidateQueryResult>
 
-// The validate function the import checks a notebook's cells with, given the
-// notebook's variables. The signal aborts the request at its deadline.
+// The validate function the import checks a notebook's cells with: each cell
+// is checked with the values it would run with. The signal aborts the request
+// at its deadline.
 export type ImportValidateFor = (
-  variables: NotebookVariable[] | undefined,
+  notebook: ImportedNotebook,
+) => (
+  cell: NotebookCell,
 ) => (sql: string, signal?: AbortSignal) => Promise<ValidateQueryResult>
 
 // One import's validate requests: at most IMPORT_CHECK_MAX_IN_FLIGHT in
@@ -122,7 +121,7 @@ const cellRunsOnOpen = async (
 export const planImportRuns = async (
   cells: NotebookCell[],
   candidateIds: string[],
-  validate: Validate,
+  validateCell: (cell: NotebookCell) => Validate,
 ): Promise<string[]> => {
   const wanted = new Set(candidateIds)
   const checked = await Promise.all(
@@ -130,7 +129,7 @@ export const planImportRuns = async (
       .filter((cell) => wanted.has(cell.id) && cell.value.trim() !== "")
       .map(async (cell) => ({
         cellId: cell.id,
-        runs: await cellRunsOnOpen(cell.value, validate),
+        runs: await cellRunsOnOpen(cell.value, validateCell(cell)),
       })),
   )
   return checked.filter(({ runs }) => runs).map(({ cellId }) => cellId)
@@ -159,13 +158,14 @@ export const planImportedNotebookRuns = async (
 ): Promise<ImportRunRequest[]> => {
   const bounded = createImportCheckQueue()
   const runs = await Promise.all(
-    notebooks.map(({ view, candidateIds }) =>
-      planImportRuns(
-        view.cells,
-        candidateIds,
-        bounded(validateFor(view.settings?.variables)),
-      ),
-    ),
+    notebooks.map((notebook) => {
+      const validateCell = validateFor(notebook)
+      return planImportRuns(
+        notebook.view.cells,
+        notebook.candidateIds,
+        (cell) => bounded(validateCell(cell)),
+      )
+    }),
   )
   return notebooks.flatMap(({ bufferId }, index) =>
     runs[index].length > 0 ? [{ bufferId, cellIds: runs[index] }] : [],

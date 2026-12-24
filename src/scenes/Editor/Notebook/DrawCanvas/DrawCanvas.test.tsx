@@ -20,7 +20,7 @@ import {
   CellOverlayProvider,
   CellOverlaySlot,
 } from "../settingsDrawer/CellOverlayContext"
-import { resultOf, testChartInstance } from "./chartTestHarness"
+import { resultOf, sqlOf, testChartInstance } from "./chartTestHarness"
 
 const BUFFER_ID = 46
 
@@ -69,6 +69,8 @@ const actions = {
   updateCell: vi.fn(),
   updateSettings: () => undefined,
   getVariables: () => [],
+  declareVariables: () => undefined,
+  getCellDeclareEntries: () => [],
 }
 const state = { settings: {} }
 vi.mock("../NotebookProvider", () => ({
@@ -98,13 +100,13 @@ vi.mock("../CellChart/lazyCharts", () => ({
   LazyCustomChart: () => <div />,
   LazyVisualCanvas: (props: {
     events?: Record<string, unknown>
-    clickVariableValue?: string
+    clickVariableValues?: readonly string[]
   }) => {
     ;(globalThis as unknown as { __visualEvents?: unknown }).__visualEvents =
       props.events
     return (
       <output aria-label="Selected expression">
-        {props.clickVariableValue}
+        {props.clickVariableValues}
       </output>
     )
   },
@@ -342,6 +344,44 @@ it.each([
 )
 
 describe("DrawCanvas render report", () => {
+  it.each([
+    [
+      "elapsed_ms",
+      "size",
+      "its x-axis (elapsed_ms) does not match the first query's.",
+    ],
+    ["price", "price", 'no series to draw against the x-axis "price".'],
+  ])(
+    "explains the omitted %s overlay in the chart and report",
+    (axis, measure, reason) => {
+      // Given an overlay that lacks the chosen X or has only that X selected as Y.
+      const statements = ["price", axis].map((name, i) => ({
+        query: `SELECT ${name}, size FROM book${i}`,
+        columns: [name, "size"].map((name) => ({ name, type: "DOUBLE" })),
+        rows: [[10, 5]],
+      }))
+      const cell: NotebookCell = {
+        ...cellWith(resultOf(statements)),
+        value: sqlOf(statements),
+        chartConfig: {
+          xColumn: "price",
+          queries: [null, { type: "scatter", yColumns: [measure] }],
+        },
+      }
+      vi.stubGlobal("__sql", cell.value)
+      // When the first series can still be drawn.
+      renderComponent(ui(cell))
+      // Then the user and the agent see the same reason for omitting the second.
+      const message = `Query 2 was left out: ${reason}`
+      expect(screen.getByText(message)).toBeVisible()
+      expect(getCell(cell).render_report).toMatchObject({
+        status: "drawn",
+        drawn: { series: 1, points: 1 },
+        problems: [{ severity: "warning", message }],
+      })
+    },
+  )
+
   it.each([undefined, 0])(
     "names the missing Gantt field as shown in settings (singleQuery %s)",
     (singleQuery) => {

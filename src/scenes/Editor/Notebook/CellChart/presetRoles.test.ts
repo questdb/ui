@@ -101,6 +101,48 @@ it("reports the SQL indexes producing preset series, ignoring guide-only stateme
   expect(plotted).toEqual([0, 1])
 })
 
+it.each([
+  { highs: [12, 13, 14], volumes: [500, 700, 300], series: 2, points: 6 },
+  { highs: [12, 13, 14], volumes: [500, null, 300], series: 2, points: 5 },
+  { highs: [12, 13, null], volumes: [500, null, 0], series: 2, points: 4 },
+  { highs: [12, 13, 14], volumes: [null, null, null], series: 1, points: 3 },
+  { highs: [null, null, null], volumes: [500, 700, 300], series: 1, points: 3 },
+])(
+  "reports candles and volume bars independently for highs $highs and volumes $volumes",
+  ({ highs, volumes, series, points }) => {
+    // Given an inferred OHLCV chart with independently missing readings
+    const result = {
+      type: "dql" as const,
+      query: "SELECT ts, open, high, low, close, volume FROM candles",
+      columns: ["ts", "open", "high", "low", "close", "volume"].map((name, i) =>
+        col(name, i === 0 ? "TIMESTAMP" : "DOUBLE"),
+      ),
+      dataset: highs.map((high, i) => [
+        1000 * (i + 1),
+        10,
+        high,
+        9,
+        11,
+        volumes[i],
+      ]),
+      count: highs.length,
+    }
+    const plotted: number[] = []
+    // When building the notebook draw report
+    const { outcome } = presetDraw({
+      results: [result],
+      statementErrors: undefined,
+      resolution: resolveDraw([result.query], [result], undefined),
+      config: undefined,
+      formats: {},
+      context: { onPlottedQuery: (index) => plotted.push(index) },
+    })
+    // Then each nonempty series contributes its marks, but only one SQL result
+    expect(outcome.drawn).toEqual({ series, points, events: 0 })
+    expect(plotted).toEqual([0])
+  },
+)
+
 describe("preset chart interactions", () => {
   it("keeps the unplotted bound field on each numeric range bar", () => {
     const bars = query({
@@ -335,6 +377,44 @@ describe("role chart types", () => {
       data: [["2026-01-01T00:00:00.000000Z", 4, 6]],
     })
     expect(line).toMatchObject({ type: "line", name: "actual" })
+  })
+
+  it("orders the band and its lines by numeric X while clicks still refer to the source rows", () => {
+    // Given in-bounds readings returned out of X order
+    const forecast = query({
+      type: "band",
+      columns: ["x", "low", "mid", "high"].map((name) => col(name, "INT")),
+      dataset: [
+        [2, 29, 30, 31],
+        [4, 19, 20, 21],
+        [1, 19, 20, 21],
+        [3, 9, 10, 11],
+      ],
+      xColumn: "x",
+      yColumns: ["mid"],
+      roles: { lower: "low", upper: "high" },
+    })
+    // When drawing the fill and its line
+    const [band, line] = seriesOf(
+      buildEchartsOption({ xColumn: "x" }, [forecast], {
+        notebook: true,
+        clickEnabled: true,
+      }),
+    )
+    // Then both paths visit the same rows from left to right
+    const order = [2, 0, 3, 1]
+    expect(band.data).toMatchObject(
+      order.map((i) => {
+        const [x, low, , high] = forecast.dataset[i]
+        return { value: [x, low, high], pick: { rows: [i] } }
+      }),
+    )
+    expect(line.data).toMatchObject(
+      order.map((i) => {
+        const [x, , mid] = forecast.dataset[i]
+        return { value: [x, mid], pick: { rows: [i] } }
+      }),
+    )
   })
 
   it("lays range bars down as lanes when start and end are times", () => {

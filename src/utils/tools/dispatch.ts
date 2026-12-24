@@ -91,12 +91,17 @@ import { ConsoleEvent } from "../../modules/ConsoleEventTracker/events"
 import { EventType } from "../../modules/EventBus/types"
 import type { ToolExecutionContext } from "../ai/shared"
 import { formatSql } from "../formatSql"
+import {
+  dispatchApplyGlobalVariables,
+  readGlobalVariables,
+} from "./globalVariables"
 import { dispatchApplyNotebookState } from "./applyNotebookState"
 import {
   OVERLAY_VISIBILITY_NOTE,
   mapQueryChart,
   mapChartOptions,
   mapValueAxis,
+  withSavedVolumes,
   type ToolQueryChart,
   type ToolChartOptions,
   type ToolValueAxis,
@@ -162,9 +167,14 @@ import {
   setNotebookAutoRefreshTransition,
   setNotebookModeTransition,
   updateCellTransition,
+  waitForController,
   type ViewParts,
   type NotebookTransitionResult,
 } from "../notebooks/notebookController"
+import {
+  isQueryList,
+  type VariableValuesEntry,
+} from "../../scenes/Editor/Notebook/variables/options/fetchVariableOptions"
 import {
   loadNotebookResultStatusReader,
   readNotebookState,
@@ -173,6 +183,14 @@ import {
 } from "../ai/notebookSnapshot"
 import type { CellResultStatusReader } from "../../scenes/Editor/Notebook/cellSizing"
 import { generateId } from "../../scenes/Editor/Notebook/notebookUtils"
+import {
+  parseTimeShift,
+  TIME_SHIFT_ERROR,
+} from "../../scenes/Editor/Notebook/variables/cellTime"
+import { isValidTimeRange } from "../../scenes/Editor/Notebook/variables/timeRange"
+import { normalizeVariables } from "../../scenes/Editor/Notebook/variables/normalizeVariables"
+import { getNotebookGlobals } from "../../store/notebookGlobals"
+import { storedCellDeclareEntries } from "../notebooks/notebookVariableOptions"
 import {
   copyNotebookSnapshots,
   deleteCellSnapshot,
@@ -195,6 +213,52 @@ const requireUnchangedSince = (
   }
 }
 
+// Opening a notebook does not wait for a slow list query: its cells do.
+const VARIABLE_VALUES_WAIT_MS = 5000
+
+const settledWithin = async <T>(
+  work: Promise<T>,
+  timeoutMs: number,
+  signal: AbortSignal | undefined,
+): Promise<T | undefined> => {
+  let timer: ReturnType<typeof setTimeout> | undefined
+  let onAbort: (() => void) | undefined
+  const stopped = new Promise<undefined>((resolve) => {
+    onAbort = () => resolve(undefined)
+    timer = setTimeout(onAbort, timeoutMs)
+    if (signal?.aborted) onAbort()
+    signal?.addEventListener("abort", onAbort, { once: true })
+  })
+  try {
+    return await Promise.race([work, stopped])
+  } finally {
+    clearTimeout(timer)
+    if (onAbort) signal?.removeEventListener("abort", onAbort)
+  }
+}
+
+// What the query lists of a notebook just opened loaded, or undefined while
+// they still load. The notebook mounts after the tab switch has returned.
+const openedListValues = async (
+  bufferId: number,
+  signal: AbortSignal | undefined,
+): Promise<VariableValuesEntry[] | undefined> => {
+  const hasQueryLists = await withBoundNotebookReadOnly(
+    bufferId,
+    (view) =>
+      Promise.resolve(view.settings?.variables?.some(isQueryList) === true),
+    signal,
+  ).catch(() => false)
+  if (!hasQueryLists) return []
+  return settledWithin(
+    waitForController(bufferId, VARIABLE_VALUES_WAIT_MS, signal)
+      .then((controller) => controller.waitForVariableOptions())
+      .catch(() => undefined),
+    VARIABLE_VALUES_WAIT_MS,
+    signal,
+  )
+}
+
 const runTransition = <T>(
   bufferId: number,
   transition: (parts: ViewParts) => NotebookTransitionResult<T>,
@@ -205,10 +269,10 @@ const runTransition = <T>(
     bufferId,
     (ctrl) => {
       requireUnchangedSince(bufferId, expectedActionSeq)
-      return ctrl.mutate((parts) => ({
-        ...transition(parts),
-        clearUndoHistory: true,
-      }))
+      return ctrl.mutate(
+        (parts) => ({ ...transition(parts), clearUndoHistory: true }),
+        { signal },
+      )
     },
     signal,
   )
@@ -224,10 +288,13 @@ const runTransitionWithResultStatus = <T>(
   withBoundNotebook(
     bufferId,
     (ctrl) =>
-      ctrl.mutateWithResultStatus((parts, resultStatusOf) => ({
-        ...transition(parts, resultStatusOf),
-        clearUndoHistory: true,
-      })),
+      ctrl.mutateWithResultStatus(
+        (parts, resultStatusOf) => ({
+          ...transition(parts, resultStatusOf),
+          clearUndoHistory: true,
+        }),
+        { signal },
+      ),
     signal,
   )
 
@@ -274,7 +341,7 @@ const routeNotebookResponse = async <T>(
 ): Promise<{ content: string; is_error?: boolean }> => {
   try {
     const result = await op()
-    return { content: JSON.stringify(result ?? {}) }
+    return { content: JSON.stringify(result ?? { ok: true }) }
   } catch (e) {
     if (e instanceof NotebookStateChangedError) {
       return staleNotebookResult(toolContext)
@@ -417,6 +484,14 @@ const cellImageDeps: CellImageDeps = {
       signal,
     ),
   liveView: (bufferId) => getController(bufferId)?.readLiveView?.() ?? null,
+  liveEntries: (bufferId, cellId) =>
+    getController(bufferId)?.readDeclareEntries?.(cellId),
+  storedEntries: async (bufferId, view, cellId) => {
+    const cell = view.cells.find((c) => c.id === cellId)
+    return cell
+      ? storedCellDeclareEntries(bufferId, view.settings ?? {}, cell)
+      : undefined
+  },
   savedFrameVersion: savedReportFrameVersion,
   chartOf: cellChartInstance,
   bringIntoView: bringCellIntoView,
@@ -504,6 +579,15 @@ const dispatchToolInner = async (
   }
   try {
     switch (toolName) {
+      case "get_global_variables":
+        return routeNotebookTool(() => readGlobalVariables(perms.read))
+      case "apply_global_variables":
+        return await dispatchApplyGlobalVariables(
+          input,
+          validateSql,
+          resolvePermissions,
+          signal,
+        )
       case "suggest_query": {
         const query = (input as { query: string })?.query
         if (!query) {
@@ -670,7 +754,16 @@ const dispatchToolInner = async (
               `Could not activate notebook ${buffer_id}.`,
             )
           }
-          return { activated: true, buffer_id }
+          const values = await openedListValues(buffer_id, signal)
+          return {
+            activated: true,
+            buffer_id,
+            ...readResult(perms.read, () =>
+              values
+                ? { variable_values: values }
+                : { variable_values_pending: true },
+            ),
+          }
         })
       }
       case "duplicate_notebook": {
@@ -758,6 +851,13 @@ const dispatchToolInner = async (
               const resultStatusOf = perms.read
                 ? await loadNotebookResultStatusReader(buffer_id, controller)
                 : () => "unrequested" as const
+              const drawEntries = async () =>
+                controller?.readDeclareEntries?.(cell_id) ??
+                (await storedCellDeclareEntries(
+                  buffer_id,
+                  view.settings ?? {},
+                  cell,
+                ))
               const frame =
                 perms.read &&
                 cell.mode === "draw" &&
@@ -775,7 +875,9 @@ const dispatchToolInner = async (
                 controller?.readRefreshState?.(),
                 resultStatusOf(cell_id),
                 perms.read,
-                view.settings?.variables,
+                perms.read && cell.mode === "draw"
+                  ? await drawEntries()
+                  : undefined,
                 frame,
               )
             },
@@ -1250,7 +1352,12 @@ const dispatchToolInner = async (
           const cell = (await readCells(buffer_id, signal)).find(
             ({ id }) => id === cell_id,
           )
-          if (!sameChartQueries(patch.queries, cell?.chartConfig?.queries)) {
+          if (
+            !sameChartQueries(
+              withSavedVolumes(patch.queries, queries, cell?.chartConfig),
+              cell?.chartConfig?.queries,
+            )
+          ) {
             if (patch.queries.some(candlestickMissingOhlc))
               return validationResult(
                 "A candlestick query requires an ohlc mapping (open/high/low/close) with four distinct columns.",
@@ -1273,7 +1380,16 @@ const dispatchToolInner = async (
           await runTransition(
             buffer_id,
             (parts) =>
-              setCellChartConfigTransition(parts, buffer_id, cell_id, patch),
+              setCellChartConfigTransition(parts, buffer_id, cell_id, {
+                ...patch,
+                ...(patch.queries && {
+                  queries: withSavedVolumes(
+                    patch.queries,
+                    queries,
+                    parts.cells.find(({ id }) => id === cell_id)?.chartConfig,
+                  ),
+                }),
+              }),
             signal,
             chartBaseline,
           )
@@ -1464,7 +1580,12 @@ const dispatchToolInner = async (
               : undefined
           const variable = interactions?.click?.variable
           const missing =
-            variable && !findVariable(settings.variables, variable)
+            variable &&
+            !findVariable(settings.variables, variable) &&
+            !findVariable(
+              normalizeVariables((await getNotebookGlobals())?.variables),
+              variable,
+            )
           await runTransition(
             buffer_id,
             (parts) => {
@@ -1592,6 +1713,56 @@ const dispatchToolInner = async (
               }),
             signal,
           ),
+        )
+      }
+      case "set_cell_time_range": {
+        const { buffer_id, cell_id, time_range, time_shift, show_in_header } =
+          (input as {
+            buffer_id: number
+            cell_id: string
+            time_range?: { from?: unknown; to?: unknown } | null
+            time_shift?: string | null
+            show_in_header?: boolean | null
+          }) || {}
+        if (time_range != null && !isValidTimeRange(time_range)) {
+          return validationErrorResult(
+            'time_range must be {from, to} with valid bounds, for example {from: "now-15m", to: "now"}.',
+          )
+        }
+        if (typeof time_shift === "string" && !parseTimeShift(time_shift)) {
+          return validationErrorResult(`time_shift: ${TIME_SHIFT_ERROR}`)
+        }
+        const timeRange = isValidTimeRange(time_range)
+          ? { from: time_range.from, to: time_range.to }
+          : undefined
+        const timeShift =
+          typeof time_shift === "string" ? time_shift : undefined
+        const hasTime = timeRange !== undefined || timeShift !== undefined
+        setStatus(AIOperationStatus.UpdatingCell, { cellId: cell_id })
+        const timeBaseline = getBufferActionSeq(buffer_id)
+        return routeNotebookTool(
+          () =>
+            runTransition(
+              buffer_id,
+              (parts) => {
+                const target = parts.cells.find((c) => c.id === cell_id)
+                if (target?.type === "markdown") {
+                  throw new NotebookToolError(
+                    "validation",
+                    "markdown cells have no time range.",
+                  )
+                }
+                return updateCellTransition(parts, buffer_id, cell_id, {
+                  timeRange,
+                  timeShift,
+                  showTimeRange:
+                    show_in_header === true && hasTime ? true : undefined,
+                })
+              },
+              signal,
+              timeBaseline,
+            ),
+          toolContext,
         )
       }
       case "set_cell_autorefresh": {
