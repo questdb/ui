@@ -19,6 +19,7 @@ const Options = styled.div`
   display: flex;
   flex-direction: column;
   gap: 0.4rem;
+  min-width: 0;
   padding: 1.4rem 1.6rem;
   border-top: 1px solid ${({ theme }) => theme.color.interactionNeutral};
 `
@@ -27,6 +28,7 @@ const Option = styled.div`
   display: flex;
   flex-direction: column;
   gap: 0.2rem;
+  min-width: 0;
 `
 
 const OptionHeader = styled.div`

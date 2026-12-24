@@ -50,6 +50,7 @@ export const HeaderText = styled.div`
   display: flex;
   flex-direction: column;
   gap: 0.2rem;
+  flex: 1;
   min-width: 0;
 `
 
@@ -72,12 +73,14 @@ export const Body = styled.div`
   display: flex;
   flex-direction: column;
   gap: 1.2rem;
+  min-width: 0;
 `
 
 export const Field = styled.label`
   display: flex;
   flex-direction: column;
   gap: 0.4rem;
+  min-width: 0;
 `
 
 export const FieldLabel = styled.span`
@@ -131,6 +134,7 @@ export const StatusRow = styled.div<{ $tone: NoticeTone }>`
   align-items: flex-start;
   gap: 0.8rem;
   width: 100%;
+  min-width: 0;
   padding: 1.6rem;
   background: ${({ theme, $tone }) => rowSurface(theme, $tone)};
   color: ${({ theme, $tone }) => rowText(theme, $tone)};
@@ -181,8 +185,10 @@ export const StatusText = styled.div`
   display: flex;
   flex-direction: column;
   gap: 0.2rem;
+  flex: 1;
   min-width: 0;
   line-height: 1.4;
+  overflow-wrap: break-word;
 `
 
 export const Footer = styled.div`

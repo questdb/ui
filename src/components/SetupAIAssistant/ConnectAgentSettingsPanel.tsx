@@ -16,6 +16,7 @@ const Panel = styled.div`
   flex-direction: column;
   gap: 2.4rem;
   width: 100%;
+  min-width: 0;
 `
 
 const Intro = styled.div`
@@ -42,6 +43,7 @@ const Field = styled.div`
   display: flex;
   flex-direction: column;
   gap: 0.4rem;
+  min-width: 0;
 `
 
 const FieldLabel = styled.span`

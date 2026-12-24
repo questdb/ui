@@ -4,6 +4,7 @@ import { fireEvent, waitFor } from "@testing-library/react"
 import { describe, expect, it, vi } from "vitest"
 import { getHook, renderComponent } from "../../test/component"
 import { CopyableCommand } from "../../scenes/Footer/MCPBridgeStatus/CopyableCommand"
+import { TerminalCommand } from "../McpSetupCommand"
 import { CommandText, commandSegmentsOf } from "./index"
 
 describe("commandSegmentsOf", () => {
@@ -78,4 +79,42 @@ describe("CommandText", () => {
     expect(container.querySelector("code")?.textContent).toBe(expected)
     await waitFor(() => expect(writeText).toHaveBeenCalledWith(expected))
   })
+
+  it.each([
+    {
+      name: "CopyableCommand",
+      renderBox: (command: string) => <CopyableCommand command={command} />,
+    },
+    {
+      name: "TerminalCommand",
+      renderBox: (command: string) => <TerminalCommand command={command} />,
+    },
+  ])(
+    "scrolls long quoted workspace paths horizontally inside $name without breaking them",
+    ({ renderBox }) => {
+      // Given a command with a long quoted workspace path containing consecutive spaces
+      const workspace =
+        '"/Users/questdb/workspaces/very-long-project-name/with  spaces"'
+      const command = `npx @questdb/mcp-server-questdb@0.7.0 connect http://localhost:9000 --agent pi --workspace ${workspace}`
+
+      // When rendered inside the command container
+      const { container } = renderComponent(renderBox(command))
+      const commandRoot =
+        container.querySelector<HTMLElement>("[data-command]")!
+      const scrollBox = commandRoot.parentElement!
+      const valueToken = Array.from(commandRoot.querySelectorAll("span")).find(
+        (el) => el.textContent === workspace,
+      )!
+
+      // Then the box scrolls horizontally instead of overflowing, and the path stays unbroken with spaces preserved
+      const boxStyle = window.getComputedStyle(scrollBox)
+      expect(boxStyle.overflowX).toBe("auto")
+      expect(boxStyle.overflowY).toBe("hidden")
+      expect(boxStyle.minWidth).toBe("0")
+
+      const tokenStyle = window.getComputedStyle(valueToken)
+      expect(tokenStyle.whiteSpace).toBe("pre")
+      expect(tokenStyle.overflowWrap).toBe("normal")
+    },
+  )
 })

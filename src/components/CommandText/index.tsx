@@ -1,5 +1,5 @@
 import React from "react"
-import styled from "styled-components"
+import styled, { css } from "styled-components"
 
 export type CommandTokenRole =
   | "launcher"
@@ -53,6 +53,31 @@ export const commandSegmentsOf = (command: string): CommandToken[][] => {
   return segments
 }
 
+// Shared horizontal-scroll containment for command boxes rendering CommandText.
+// Matches PathText's thin horizontal scrollbar so long paths or URLs scroll
+// inside the box instead of overflowing the box or its host popover/dialog.
+export const commandScrollStyles = css`
+  display: block;
+  flex: 1;
+  min-width: 0;
+  max-width: 100%;
+  overflow-x: auto;
+  overflow-y: hidden;
+  /* Some hosts, like popovers, set nowrap; a command wraps between its parts. */
+  white-space: normal;
+  scrollbar-width: thin;
+  scrollbar-color: ${({ theme }) => theme.color.scrollbarThumb} transparent;
+
+  &::-webkit-scrollbar {
+    height: 0.4rem;
+  }
+
+  &::-webkit-scrollbar-thumb {
+    background: ${({ theme }) => theme.color.scrollbarThumb};
+    border-radius: 0.2rem;
+  }
+`
+
 const Root = styled.span`
   display: block;
 `
@@ -77,12 +102,13 @@ const Segment = styled.span<{ $prompt: boolean }>`
   `}
 `
 
-// Only URLs and values such as a quoted workspace can outgrow a line.
+// Tokens never break mid-value; arguments and quoted values such as a
+// workspace path use `pre` so consecutive spaces survive both display and
+// selection while long values scroll horizontally inside their command box.
 const Token = styled.span<{ $role: CommandTokenRole }>`
   white-space: ${({ $role }) =>
-    $role === "argument" || $role === "value" ? "pre-wrap" : "nowrap"};
-  overflow-wrap: ${({ $role }) =>
-    $role === "argument" || $role === "value" ? "anywhere" : "normal"};
+    $role === "argument" || $role === "value" ? "pre" : "nowrap"};
+  overflow-wrap: normal;
   color: ${({ theme, $role }) =>
     $role === "launcher"
       ? theme.color.contentSecondary

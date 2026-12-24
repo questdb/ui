@@ -10,6 +10,10 @@ const Body = styled.div`
   flex: 1;
 `
 
+const Message = styled.span`
+  overflow-wrap: break-word;
+`
+
 // An error in the chat; a console-authored command alongside it is shown like
 // every other command, to copy as one line.
 export const ChatErrorText = ({
@@ -23,7 +27,7 @@ export const ChatErrorText = ({
   if (!command) return <>{text}</>
   return (
     <Body>
-      <span>{text}</span>
+      <Message>{text}</Message>
       <CopyableCommand command={command} />
     </Body>
   )

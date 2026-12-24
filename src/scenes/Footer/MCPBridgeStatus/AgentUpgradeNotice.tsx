@@ -17,6 +17,7 @@ const Text = styled.div`
   display: flex;
   flex-direction: column;
   gap: 0.2rem;
+  flex: 1;
   min-width: 0;
   line-height: 1.4;
 `

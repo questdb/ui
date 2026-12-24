@@ -326,4 +326,44 @@ describe("ChatAgentPopover", () => {
     ])
     expect(onClose).toHaveBeenCalledOnce()
   })
+
+  it.each([
+    {
+      name: "reconnect instructions",
+      status: "disconnected",
+      versionMismatch: null as "minor" | "major" | null,
+      hook: "agent-popover-reconnect",
+    },
+    {
+      name: "version update notice",
+      status: "connected",
+      versionMismatch: "minor" as "minor" | "major" | null,
+      hook: "agent-popover-version-mismatch",
+    },
+  ])(
+    "constrains and scrolls long workspace restart commands inside $name",
+    ({ status, versionMismatch, hook }) => {
+      // Given a paired Pi agent with a long workspace path
+      bridge.status = status
+      bridge.versionMismatch = versionMismatch
+      const cwd =
+        "/Users/questdb/Desktop/workspaces/very-long-repository-path/sub  dir"
+
+      // When the popover renders the status band containing CopyableCommand
+      renderPopover("Pi", "pi", cwd)
+      const band = getHook(hook)
+      const code = within(band).getByRole("code")
+      const commandRow = code.parentElement!
+      const textColumn = commandRow.parentElement!
+
+      // Then the text column, command row, and code box constrain width and allow horizontal scrolling
+      expect(window.getComputedStyle(textColumn).flexGrow).toBe("1")
+      expect(window.getComputedStyle(textColumn).minWidth).toBe("0")
+      expect(window.getComputedStyle(commandRow).minWidth).toBe("0")
+      expect(window.getComputedStyle(commandRow).width).toBe("100%")
+      expect(window.getComputedStyle(code).overflowX).toBe("auto")
+      expect(window.getComputedStyle(code).overflowY).toBe("hidden")
+      expect(window.getComputedStyle(code).minWidth).toBe("0")
+    },
+  )
 })

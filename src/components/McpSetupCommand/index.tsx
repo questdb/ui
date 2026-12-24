@@ -3,14 +3,13 @@ import styled from "styled-components"
 import { CopyButton } from "../CopyButton"
 import { CopyCommand } from "../icons/copy-command"
 import { MCP_SETUP_COMMAND } from "../../utils/mcp/protocolVersion"
-import { CommandText } from "../CommandText"
+import { CommandText, commandScrollStyles } from "../CommandText"
 import { color } from "../../utils"
 import { trackEvent } from "../../modules/ConsoleEventTracker"
 import { ConsoleEvent } from "../../modules/ConsoleEventTracker/events"
 
 const Code = styled.span`
-  flex: 1;
-  min-width: 0;
+  ${commandScrollStyles}
   background: transparent;
   font-family: ${({ theme }) => theme.fontMonospace};
   font-size: 1.3rem;
