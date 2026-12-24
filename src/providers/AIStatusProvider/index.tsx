@@ -202,6 +202,8 @@ export const dropTransientTail = (
 
 type BaseAIStatusContextType = {
   status: AIOperationStatus | null
+  // Monotonic per-turn id; increments whenever a new operation starts.
+  operationId: number
   isOperationBlocking: () => boolean
   setStatus: (
     status: AIOperationStatus | null,
@@ -248,6 +250,7 @@ export const AIStatusProvider: React.FC<AIStatusProviderProps> = ({
   const localAgent = useLocalAgent()
   const localAgentSchemaAccess = useLocalAgentSchemaAccess()
   const [status, setStatusState] = useState<AIOperationStatus | null>(null)
+  const [operationId, setOperationId] = useState(0)
   const [currentOperation, setCurrentOperation] = useState<OperationHistory>([])
   const [operationFailed, setOperationFailed] = useState(false)
   const abortControllerRef = useRef(new AbortController())
@@ -394,6 +397,9 @@ export const AIStatusProvider: React.FC<AIStatusProviderProps> = ({
           currentOperationRef.current = startsNewOperation
             ? [statusPayload]
             : [...settledHistory, statusPayload]
+          if (startsNewOperation) {
+            setOperationId((id) => id + 1)
+          }
         }
         if (onUpdate) {
           onUpdate([...currentOperationRef.current])
@@ -467,6 +473,7 @@ export const AIStatusProvider: React.FC<AIStatusProviderProps> = ({
 
   const baseContext = {
     status,
+    operationId,
     isOperationBlocking,
     setStatus,
     getOperationSignal,

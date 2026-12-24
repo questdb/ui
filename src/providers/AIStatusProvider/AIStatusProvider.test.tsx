@@ -424,4 +424,40 @@ describe("AIStatusProvider", () => {
     expect(steps[1].args).toEqual({ content: "q1" })
     expect(steps[1].endedAt).toBeGreaterThanOrEqual(steps[1].timestamp)
   })
+
+  it("increments operationId for each new turn, including steered Aborted to Processing", () => {
+    // Given an idle provider
+    const status = renderStatus()
+    expect(status().operationId).toBe(0)
+
+    // When Turn 1 runs, retries, and is steered
+    act(() => status().setStatus(AIOperationStatus.Processing))
+    expect(status().operationId).toBe(1)
+    act(() => {
+      status().setStatus(AIOperationStatus.RunningQuery, {
+        content: "SELECT 1",
+      })
+      status().setStatus(AIOperationStatus.Processing, { truncateTo: 1 })
+      status().steerOperation()
+    })
+    expect(status().status).toBe(AIOperationStatus.Aborted)
+    expect(status().operationId).toBe(1)
+
+    // When Turn 2 starts immediately from Aborted
+    act(() => status().setStatus(AIOperationStatus.Processing))
+    expect(status().operationId).toBe(2)
+
+    // When steering and starting Turn 3 happen in the same batch
+    act(() => {
+      status().steerOperation()
+      status().setStatus(AIOperationStatus.Processing)
+    })
+    expect(status().operationId).toBe(3)
+
+    // Then completing keeps the turn's id until Turn 4 starts
+    act(() => status().setStatus(null))
+    expect(status().operationId).toBe(3)
+    act(() => status().setStatus(AIOperationStatus.Processing))
+    expect(status().operationId).toBe(4)
+  })
 })

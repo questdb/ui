@@ -28,6 +28,7 @@ const workspace = vi.hoisted(() => ({
 const turn = vi.hoisted(() => ({
   questions: [] as AgentQuestionMessage[],
   history: [] as OperationHistory,
+  operationId: 1,
   ended: null as "completed" | "failed" | null,
   openChatWindow: (_conversationId: string) => undefined as void,
 }))
@@ -57,6 +58,7 @@ vi.mock("../../providers/AIStatusProvider", async (importOriginal) => {
     ...original,
     useAIStatus: () => ({
       status: turn.ended ? null : (turn.history.at(-1)?.type ?? null),
+      operationId: turn.operationId,
       operationFailed: turn.ended === "failed",
       currentOperation: turn.history,
       abortOperation: () => undefined,
@@ -115,6 +117,7 @@ beforeEach(() => {
   vi.clearAllMocks()
   turn.questions = []
   turn.ended = null
+  turn.operationId = 1
   turn.history = [{ type: AIOperationStatus.Processing, timestamp: 1 }]
 })
 
@@ -195,6 +198,72 @@ describe("the state of a plan and of the turn", () => {
     expect(icons("Completed")).toBe(0)
     expect(icons("Failed")).toBe(2)
   })
+})
+
+it("stays dismissed for the rest of a turn and re-shows when steered into the next turn", async () => {
+  // Given a running turn whose floating indicator the user dismisses
+  const store = createStore(rootReducer)
+  const renderIndicator = () => (
+    <Provider store={store}>
+      <AIStatusIndicator />
+    </Provider>
+  )
+  const view = renderComponent(renderIndicator())
+  expect(screen.getByRole("status")).toHaveTextContent("Working...")
+
+  await userEvent.click(
+    screen.getByRole("button", { name: "Dismiss AI status" }),
+  )
+  expect(screen.queryByRole("status")).toBeNull()
+
+  // When Turn 1 moves through its own steps and is steered (Aborted)
+  for (const nextStatus of [
+    AIOperationStatus.RunningQuery,
+    AIOperationStatus.GeneratingResponse,
+    AIOperationStatus.Aborted,
+  ]) {
+    turn.history = [...turn.history, { type: nextStatus, timestamp: 2 }]
+    view.rerender(renderIndicator())
+    expect(screen.queryByRole("status")).toBeNull()
+  }
+
+  // When Turn 2 starts immediately from Aborted -> Processing
+  turn.operationId = 2
+  turn.history = [{ type: AIOperationStatus.Processing, timestamp: 3 }]
+  view.rerender(renderIndicator())
+
+  // Then the indicator re-shows for Turn 2 and remains visible on completion
+  expect(screen.getByRole("status")).toHaveTextContent("Working...")
+  turn.ended = "completed"
+  view.rerender(renderIndicator())
+  expect(screen.getByRole("status")).toHaveTextContent("Completed")
+
+  // When a later turn is dismissed and finishes normally, it stays hidden
+  turn.ended = null
+  turn.operationId = 3
+  turn.history = [{ type: AIOperationStatus.Processing, timestamp: 4 }]
+  view.rerender(renderIndicator())
+  await userEvent.click(
+    screen.getByRole("button", { name: "Dismiss AI status" }),
+  )
+  expect(screen.queryByRole("status")).toBeNull()
+  turn.ended = "completed"
+  view.rerender(renderIndicator())
+  expect(screen.queryByRole("status")).toBeNull()
+
+  // When a running turn is dismissed and steered in a single batched render
+  turn.ended = null
+  turn.operationId = 4
+  turn.history = [{ type: AIOperationStatus.Processing, timestamp: 5 }]
+  view.rerender(renderIndicator())
+  await userEvent.click(
+    screen.getByRole("button", { name: "Dismiss AI status" }),
+  )
+  expect(screen.queryByRole("status")).toBeNull()
+  turn.operationId = 5
+  turn.history = [{ type: AIOperationStatus.Processing, timestamp: 6 }]
+  view.rerender(renderIndicator())
+  expect(screen.getByRole("status")).toHaveTextContent("Working...")
 })
 
 describe("the AI status indicator in notebook Fullscreen", () => {

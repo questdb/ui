@@ -231,6 +231,7 @@ const AssistantModesContainer = styled.div`
 export const AIStatusIndicator: React.FC = () => {
   const {
     status,
+    operationId,
     operationFailed,
     currentOperation,
     abortOperation,
@@ -239,14 +240,16 @@ export const AIStatusIndicator: React.FC = () => {
   const { chatWindowState, isLoadingMessages, openChatWindow } =
     useAIConversation()
   const [expanded, setExpanded] = useState(false)
-  const [dismissed, setDismissed] = useState<{ requestId?: string } | null>(
-    null,
-  )
+  const [dismissed, setDismissed] = useState<{
+    operationId?: number
+    requestId?: string
+  } | null>(null)
   const isCompleted = status === null && currentOperation.length > 0
   const isAborted = status === AIOperationStatus.Aborted
   const assistantModesRef = useRef<HTMLDivElement | null>(null)
   const activeSidebar = useSelector(selectors.console.getActiveSidebar)
-  const statusRef = useRef<AIOperationStatus | null>(null)
+  const statusRef = useRef<AIOperationStatus | null>(status)
+  const operationIdRef = useRef<number | undefined>(operationId)
   const pendingQuestion = useLocalAgent()?.questions[0]
   const viewChatId =
     pendingQuestion?.conversationId ?? chatWindowState.activeConversationId
@@ -291,7 +294,7 @@ export const AIStatusIndicator: React.FC = () => {
     if (isCompleted) {
       clearOperation()
     }
-    setDismissed({ requestId: pendingQuestion?.requestId })
+    setDismissed({ operationId, requestId: pendingQuestion?.requestId })
   }
 
   const handleScrollNeeded = () => {
@@ -310,22 +313,29 @@ export const AIStatusIndicator: React.FC = () => {
   }, [operationSections, expanded])
 
   useEffect(() => {
-    if (statusRef.current === null && status !== null) {
+    if (
+      operationIdRef.current !== operationId ||
+      (!isBlockingAIStatus(statusRef.current) && isBlockingAIStatus(status))
+    ) {
       setDismissed(null)
     }
     if (status === null && activeSidebar?.type === "aiChat") {
       clearOperation()
     }
     statusRef.current = status
-  }, [status, activeSidebar, clearOperation])
+    operationIdRef.current = operationId
+  }, [status, operationId, activeSidebar, clearOperation])
+
+  const isDismissed =
+    dismissed !== null &&
+    dismissed.operationId === operationId &&
+    (!pendingQuestion || dismissed.requestId === pendingQuestion.requestId)
 
   if (
     !currentOperation ||
     currentOperation.length === 0 ||
     // Dismissing progress doesn't dismiss a later question in the same turn.
-    (dismissed &&
-      (!pendingQuestion ||
-        dismissed.requestId === pendingQuestion.requestId)) ||
+    isDismissed ||
     (pendingQuestion ? questionVisible : fullscreen || chatSelected)
   ) {
     return null
