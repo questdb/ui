@@ -66,6 +66,63 @@ describe("formatColumnType", () => {
   })
 })
 
+const fallbackCellCases: {
+  label: string
+  value: unknown
+  column?: ColumnDefinition
+  expected: string
+}[] = [
+  { label: "undefined", value: undefined, expected: "undefined" },
+  {
+    label: "undefined in an ARRAY column",
+    value: undefined,
+    column: col("x", "ARRAY", { dim: 1, elemType: "INT" }),
+    expected: "undefined",
+  },
+  { label: "bigint", value: BigInt(42), expected: "42" },
+  {
+    label: "plain object",
+    value: { a: 1, b: "two" },
+    expected: '{"a":1,"b":"two"}',
+  },
+  { label: "empty array", value: [], expected: "" },
+  { label: "array of numbers", value: [1, 2, 3], expected: "1,2,3" },
+  { label: "array of strings", value: ["a", "b"], expected: "a,b" },
+  {
+    label: "array of primitives with null",
+    value: [1, null, true],
+    expected: "1,null,true",
+  },
+  {
+    label: "array of objects",
+    value: [{ a: 1 }, { b: 2 }],
+    expected: '[{"a":1},{"b":2}]',
+  },
+  {
+    label: "mixed primitive and object array",
+    value: [1, { a: 2 }],
+    expected: '[1,{"a":2}]',
+  },
+  {
+    label: "nested arrays",
+    value: [
+      [1, 2],
+      [3, 4],
+    ],
+    expected: "[[1,2],[3,4]]",
+  },
+  {
+    label: "nested arrays and objects",
+    value: [[{ a: 1 }], { b: [2, { c: 3 }] }],
+    expected: '[[{"a":1}],{"b":[2,{"c":3}]}]',
+  },
+  {
+    label: "object containing nested array and object",
+    value: { a: [1, { b: 2 }] },
+    expected: '{"a":[1,{"b":2}]}',
+  },
+]
+
 describe("formatCellValue", () => {
   it("returns 'null' for null", () => {
     expect(formatCellValue(null)).toBe("null")
@@ -149,6 +206,18 @@ describe("formatCellValue", () => {
     )
     expect(out).not.toContain("...")
   })
+
+  it.each(fallbackCellCases)(
+    "formats $label without producing [object Object]",
+    ({ value, column, expected }) => {
+      // Given a fallback or compound cell value
+      // When formatting it for display
+      const out = formatCellValue(value, column)
+
+      // Then it produces the expected string representation
+      expect(out).toBe(expected)
+    },
+  )
 })
 
 describe("formatCellValueForCopy", () => {
@@ -200,6 +269,18 @@ describe("formatCellValueForCopy", () => {
 
     expect(out).toBe("line1\nline2\r\nline3")
   })
+
+  it.each(fallbackCellCases)(
+    "formats $label without producing [object Object]",
+    ({ value, column, expected }) => {
+      // Given a fallback or compound cell value
+      // When formatting it for copy
+      const out = formatCellValueForCopy(value, column)
+
+      // Then it produces the expected string representation
+      expect(out).toBe(expected)
+    },
+  )
 })
 
 describe("toSingleLineDisplay", () => {

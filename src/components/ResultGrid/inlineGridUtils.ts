@@ -6,7 +6,7 @@ import {
   type ColumnFormat,
   type ColumnFormats,
 } from "../../utils/formats/columnFormat"
-import type { CellValue, MaxColumnWidth, ResultGridRow } from "./types"
+import type { MaxColumnWidth, ResultGridRow } from "./types"
 import { theme } from "../../theme"
 import {
   CELL_FONT_SIZE_PX,
@@ -416,12 +416,16 @@ export const formatColumnType = (col: ColumnDefinition): string => {
   return elemType.toLowerCase() + "[]".repeat(dim)
 }
 
+const isObjectLike = (value: unknown): boolean =>
+  value !== null && typeof value === "object"
+
 export const formatCellValue = (
   value: unknown,
   col?: ColumnDefinition,
   columnWidth?: number,
 ): string => {
   if (value === null) return "null"
+  if (value === undefined) return "undefined"
   if (typeof value === "boolean") return value ? "true" : "false"
 
   if (col && isArrayColumn(col)) {
@@ -441,18 +445,21 @@ export const formatCellValue = (
   if (typeof value === "number" || typeof value === "bigint") {
     return String(value)
   }
-  if (value === undefined) return "undefined"
-  // An array outside an array column reads as before (Array#toString); any
-  // other object as JSON, not "[object Object]".
-  if (Array.isArray(value)) return value.join(",")
+  // Flat primitive arrays outside an array column read comma-joined; arrays
+  // containing objects or nested arrays, and plain objects, serialize as JSON
+  // rather than "[object Object]".
+  if (Array.isArray(value) && !value.some(isObjectLike)) {
+    return value.map((item: unknown) => formatCellValue(item)).join(",")
+  }
   return JSON.stringify(value) ?? ""
 }
 
 export const formatCellValueForCopy = (
-  value: CellValue,
+  value: unknown,
   col?: ColumnDefinition,
 ): string => {
   if (value === null) return "null"
+  if (value === undefined) return "undefined"
 
   if (col && isArrayColumn(col)) {
     return formatArrayFull(value, col)
