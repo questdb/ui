@@ -866,13 +866,21 @@ it("holds a queued follow-up when the active API turn fails so Turn 1 stays retr
   vi.setSystemTime(Date.now() + 3000)
   await userEvent.click(getByHook("retry-button"))
   await screen.findByText("Retried Turn 1.")
+  const sendNow = await screen.findByRole("button", { name: "Send now" })
+  expect(queryByHook("retry-button")).not.toBeInTheDocument()
   expect(server.requests).toHaveLength(2)
   expect(getByHook("chat-queued-message-text")).toHaveTextContent(
     "Now group those results by 1h.",
   )
+  expect(getByHook("chat-queued-message")).toHaveTextContent(
+    "Queued message held. Send, edit, or remove it.",
+  )
+  expect(getByHook("chat-queued-message")).not.toHaveTextContent(
+    "Previous reply failed",
+  )
 
   vi.setSystemTime(Date.now() + 3000)
-  await userEvent.click(screen.getByRole("button", { name: "Send now" }))
+  await userEvent.click(sendNow)
   await screen.findByText("Follow-up answer.")
   expect(server.requests).toHaveLength(3)
   expect(lastRequestText(server)).toContain("Now group those results by 1h.")

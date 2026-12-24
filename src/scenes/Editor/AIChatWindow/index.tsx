@@ -60,8 +60,8 @@ import { ChatMessages } from "./ChatMessages"
 import type { QuestionDrafts } from "./QuestionCard"
 import {
   ChatInput,
+  getQueueHoldState,
   queueBlockedReason,
-  wasQueueCancelled,
   type QueuedEntry,
   type ChatInputHandle,
   type ChatQueue,
@@ -585,36 +585,59 @@ const AIChatWindow: React.FC = () => {
     }
   }
 
-  const lastBlockingSignalRef = useRef<AbortSignal | null>(null)
+  const lastBlockingTurnRef = useRef<{
+    signal: AbortSignal
+    conversationId: string | null
+  } | null>(null)
   const failedSignalsRef = useRef(new WeakSet<AbortSignal>())
-  const settledFailedSignal =
+  const settledFailedTurn =
     !isBlockingAIStatus(aiStatus) && operationFailed
-      ? lastBlockingSignalRef.current
+      ? lastBlockingTurnRef.current
       : null
-  const isFailedTurnSignal = (signal: AbortSignal | undefined) =>
-    signal !== undefined &&
-    (signal === settledFailedSignal || failedSignalsRef.current.has(signal))
+  const shouldHoldForFailedTurn = (
+    id: string,
+    entry: QueuedEntry,
+    failedTurn: { signal: AbortSignal; conversationId: string | null },
+  ) =>
+    !entry.saving &&
+    !entry.heldByStop &&
+    entry.holdReason !== "stopped" &&
+    (entry.waitingFor === failedTurn.signal ||
+      (failedTurn.conversationId === id &&
+        (entry.holdReason === "retried" ||
+          (!entry.holdReason && !entry.waitingFor))))
+  const isWaitingOnFailedTurn = (id: string, entry: QueuedEntry) =>
+    (entry.waitingFor !== undefined &&
+      failedSignalsRef.current.has(entry.waitingFor)) ||
+    (settledFailedTurn !== null &&
+      shouldHoldForFailedTurn(id, entry, settledFailedTurn))
 
   useLayoutEffect(() => {
     if (isBlockingAIStatus(aiStatus)) {
-      lastBlockingSignalRef.current = getOperationSignal()
+      const signal = getOperationSignal()
+      if (lastBlockingTurnRef.current?.signal !== signal) {
+        lastBlockingTurnRef.current = { signal, conversationId }
+      } else if (
+        lastBlockingTurnRef.current.conversationId === null &&
+        conversationId !== null
+      ) {
+        lastBlockingTurnRef.current = { signal, conversationId }
+      }
       return
     }
-    const failedSignal = operationFailed ? lastBlockingSignalRef.current : null
-    if (failedSignal) {
-      failedSignalsRef.current.add(failedSignal)
+    const failedTurn = operationFailed ? lastBlockingTurnRef.current : null
+    if (failedTurn) {
+      failedSignalsRef.current.add(failedTurn.signal)
     }
-    lastBlockingSignalRef.current = null
-    if (!failedSignal) return
+    lastBlockingTurnRef.current = null
+    if (!failedTurn) return
     setChatQueue((current) => {
       let changed = false
       const next: ChatQueue = {}
       for (const [id, entry] of Object.entries(current)) {
         if (
-          !entry.saving &&
-          !entry.holdReason &&
-          !entry.heldByStop &&
-          entry.waitingFor === failedSignal
+          shouldHoldForFailedTurn(id, entry, failedTurn) &&
+          (entry.holdReason !== "failed" || entry.waitingFor !== undefined)
         ) {
           const { waitingFor: _waitingFor, ...rest } = entry
           next[id] = { ...rest, holdReason: "failed" }
@@ -625,29 +648,39 @@ const AIChatWindow: React.FC = () => {
       }
       return changed ? next : current
     })
-  }, [aiStatus, operationFailed, getOperationSignal, setChatQueue])
+  }, [
+    aiStatus,
+    operationFailed,
+    conversationId,
+    getOperationSignal,
+    setChatQueue,
+  ])
 
-  const canDispatchQueued = (id: string, entry: QueuedEntry) =>
-    canUse &&
-    !isLoadingMessages &&
-    deleteTargetRef.current !== id &&
-    deletingConversationRef.current !== id &&
-    !isOperationBlocking() &&
-    !getOperationSignal().aborted &&
-    !entry.saving &&
-    !entry.heldByStop &&
-    !entry.holdReason &&
-    !isFailedTurnSignal(entry.waitingFor) &&
-    !wasQueueCancelled(entry) &&
-    !(entry.queuedForLocalAgent && currentModel !== LOCAL_AGENT_MODEL) &&
-    (currentModel !== LOCAL_AGENT_MODEL ||
-      hasReadyLocalAgent(localAgentChannel)) &&
-    queueBlockedReason(
-      entry,
-      currentModel === LOCAL_AGENT_MODEL
-        ? (localAgentChannel?.getSnapshot() ?? null)
-        : null,
-    ) === null
+  const canDispatchQueued = (id: string, entry: QueuedEntry) => {
+    const hold = getQueueHoldState(entry, {
+      currentModel,
+      localAgentSessionId: localAgentChannel?.sessionId ?? null,
+      failedTurn: isWaitingOnFailedTurn(id, entry),
+    })
+    return (
+      canUse &&
+      !isLoadingMessages &&
+      deleteTargetRef.current !== id &&
+      deletingConversationRef.current !== id &&
+      !isOperationBlocking() &&
+      !getOperationSignal().aborted &&
+      !entry.saving &&
+      !hold.blocksDispatch &&
+      (currentModel !== LOCAL_AGENT_MODEL ||
+        hasReadyLocalAgent(localAgentChannel)) &&
+      queueBlockedReason(
+        entry,
+        currentModel === LOCAL_AGENT_MODEL
+          ? (localAgentChannel?.getSnapshot() ?? null)
+          : null,
+      ) === null
+    )
+  }
 
   const dispatchQueuedRef = useRef<
     | ((
@@ -731,8 +764,9 @@ const AIChatWindow: React.FC = () => {
             turnResult?.waitingForTransport === true ||
             turnResult?.agentDisconnected === true
           // A transient transport drop or disconnect restores the entry so
-          // reconnect can dispatch it (or agent_offline can ask before API
-          // fallback). Any other refusal keeps Edit and Remove without looping.
+          // reconnect can dispatch it (or offline/session-mismatch holds can
+          // confirm before sending elsewhere). Any other refusal keeps Edit
+          // and Remove without looping.
           setChatQueue((current) =>
             current[id] === submission
               ? {
@@ -1204,6 +1238,19 @@ const AIChatWindow: React.FC = () => {
         {
           replaceOnRetry: replacedIds,
           onUserMessageAccepted: () => {
+            // Once the failed turn is replaced by the retry, keep any queued
+            // follow-up held neutrally rather than repeating stale failure copy.
+            setChatQueue((current) => {
+              const entry = current[conversationId]
+              if (!entry || entry.saving || entry.holdReason !== "failed") {
+                return current
+              }
+              const { waitingFor: _waitingFor, ...rest } = entry
+              return {
+                ...current,
+                [conversationId]: { ...rest, holdReason: "retried" },
+              }
+            })
             // Commands after the failure now precede the replacement request.
             setCommandNotes((current) => {
               const notes = current[conversationId]

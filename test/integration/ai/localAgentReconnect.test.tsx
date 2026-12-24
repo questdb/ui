@@ -2361,6 +2361,79 @@ it.each(["open", "closed"] as const)(
   },
 )
 
+it.each(["open", "closed"] as const)(
+  "holds an idle reconnect-queued prompt when a different agent or workspace pairs with the drawer %s",
+  async (drawerState) => {
+    // Given an idle prompt queued while Agent A is reconnecting
+    const server = chatServer("openai", [])
+    const { reconnect, replace } = await openNotebookChat()
+    let waiting = reconnect()
+    await sendMessage("Idle prompt for Agent A only.")
+    expect(getByHook("chat-queued-message")).toHaveTextContent(
+      "Waiting for Mock local agent.",
+    )
+    if (drawerState === "closed") {
+      await userEvent.click(getByHook("chat-window-close"))
+      expect(queryByHook("ai-chat-window")).not.toBeInTheDocument()
+    }
+
+    // When Agent A exhausts reconnects and Agent B in another workspace pairs
+    for (let attempt = 1; attempt <= MAX_RECONNECT_ATTEMPTS; attempt++) {
+      act(() => {
+        waiting.close(1006)
+      })
+      if (attempt < MAX_RECONNECT_ATTEMPTS) {
+        act(() => {
+          document.dispatchEvent(new Event("visibilitychange"))
+        })
+        const next = sockets.at(-1)!
+        act(() => next.open())
+        waiting = next
+      }
+    }
+    expect(getLocalAgentChannel()).toBeNull()
+    const replacement = await replace({
+      id: "other-local",
+      label: "Other local agent",
+      cwd: "/tmp/other-workspace",
+    })
+
+    // Then Agent B does not receive the prompt automatically, even with drawer closed
+    await act(async () => {
+      await Promise.resolve()
+    })
+    expect(replacement.prompts()).toHaveLength(0)
+    expect(server.requests).toHaveLength(0)
+
+    if (drawerState === "closed") {
+      await userEvent.click(
+        screen.getByRole("button", { name: "Open sample chat" }),
+      )
+      await waitFor(() =>
+        expect(getByHook("chat-queued-message")).toBeVisible(),
+      )
+    }
+    expect(getByHook("chat-queued-message")).toHaveTextContent(
+      "A different agent or workspace is connected. Send with Other local agent, edit, or remove this message.",
+    )
+    const confirm = screen.getByRole("button", {
+      name: "Send with Other local agent",
+    })
+    expect(confirm).toBeEnabled()
+
+    // And confirming dispatches the queued prompt to Agent B cleanly
+    await userEvent.click(confirm)
+    await waitFor(() => expect(replacement.prompts()).toHaveLength(1))
+    expect(promptText(replacement.prompts()[0])).toContain(
+      "Idle prompt for Agent A only.",
+    )
+    expect(queryByHook("chat-queued-message")).not.toBeInTheDocument()
+    act(() => answer(replacement, "Confirmed by Agent B."))
+    await screen.findByText("Confirmed by Agent B.")
+    expect(server.requests).toHaveLength(0)
+  },
+)
+
 it("holds a queued follow-up when a connected local-agent turn fails so Turn 1 stays retryable", async () => {
   // Given a running local-agent turn and a queued follow-up
   const { first } = await openNotebookChat()

@@ -17,7 +17,12 @@ import type {
 } from "../../../utils/localAgent/localAgentChannel"
 import type { AgentQuestionMessage } from "../../../utils/localAgent/protocol"
 import type { EffortControl } from "./ComposerControls/modelOptions"
-import { ChatInput, type ChatQueue } from "./ChatInput"
+import {
+  ChatInput,
+  getQueueHoldState,
+  type ChatQueue,
+  type QueuedEntry,
+} from "./ChatInput"
 
 let composerEffort: EffortControl | null = null
 
@@ -56,15 +61,19 @@ const fakeChannel = (
     current: string
     choices: { value: string; name: string }[]
   },
+  options?: { label?: string; sessionId?: string },
 ) => {
+  const info = { id, label: options?.label ?? id }
   const snapshot = {
-    info: { id, label: id },
+    info,
     acceptsImages: true,
     config: { model },
     questions: [],
     commands: [{ name: "summary", description: "Summarize", hint: null }],
   }
   return {
+    info,
+    ...(options?.sessionId && { sessionId: options.sessionId }),
     getSnapshot: () => snapshot,
     isTransportReady: () => true,
     subscribe: () => () => undefined,
@@ -75,8 +84,9 @@ const renderInput = (
   initial: LocalAgentChannel | null = null,
   onCommandNote?: React.ComponentProps<typeof ChatInput>["onCommandNote"],
   extraProps?: Partial<React.ComponentProps<typeof ChatInput>>,
+  initialQueue: ChatQueue = {},
 ) => {
-  let submitted: ChatQueue = {}
+  let submitted: ChatQueue = initialQueue
   const Input = ({
     channel,
     id,
@@ -84,7 +94,7 @@ const renderInput = (
     channel: LocalAgentChannel | null
     id: string
   }) => {
-    const [queue, setQueueState] = useState<ChatQueue>({})
+    const [queue, setQueueState] = useState<ChatQueue>(initialQueue)
     submitted = queue
     return (
       <LocalAgentContext.Provider value={channel}>
@@ -938,4 +948,244 @@ it("requires explicit confirmation before sending an agent-queued message to a f
     text: "Analyze internal salaries",
     queuedForLocalAgent: false,
   })
+})
+
+const baseEntry = (overrides: Partial<QueuedEntry> = {}): QueuedEntry => ({
+  text: "Check latest trades",
+  images: [],
+  agentCommand: false,
+  ...overrides,
+})
+
+const abortedSignal = () => {
+  const controller = new AbortController()
+  controller.abort()
+  return controller.signal
+}
+
+it.each([
+  {
+    name: "unheld API message",
+    entry: baseEntry({ queuedForLocalAgent: false }),
+    context: { currentModel: "openai:gpt-5-mini", localAgentSessionId: null },
+    expected: {
+      isHeld: false,
+      blocksDispatch: false,
+      canConfirm: false,
+    },
+  },
+  {
+    name: "same local agent session reconnect",
+    entry: baseEntry({
+      queuedForLocalAgent: true,
+      queuedForAgentSessionId: "session-a",
+    }),
+    context: {
+      currentModel: LOCAL_AGENT_MODEL,
+      localAgentSessionId: "session-a",
+    },
+    expected: {
+      agentSessionMismatch: false,
+      isHeld: false,
+      blocksDispatch: false,
+      canConfirm: false,
+    },
+  },
+  {
+    name: "different local agent or workspace session",
+    entry: baseEntry({
+      queuedForLocalAgent: true,
+      queuedForAgentSessionId: "session-a",
+    }),
+    context: {
+      currentModel: LOCAL_AGENT_MODEL,
+      localAgentSessionId: "session-b",
+    },
+    expected: {
+      agentSessionMismatch: true,
+      isHeld: true,
+      blocksDispatch: true,
+      canConfirm: true,
+    },
+  },
+  {
+    name: "agent offline fallback to API model",
+    entry: baseEntry({
+      queuedForLocalAgent: true,
+      queuedForAgentSessionId: "session-a",
+    }),
+    context: { currentModel: "openai:gpt-5-mini", localAgentSessionId: null },
+    expected: {
+      agentOfflineFallback: true,
+      isHeld: true,
+      blocksDispatch: true,
+      canConfirm: true,
+    },
+  },
+  {
+    name: "held by failed turn",
+    entry: baseEntry({ holdReason: "failed" }),
+    context: { currentModel: "openai:gpt-5-mini", localAgentSessionId: null },
+    expected: {
+      heldByFailure: true,
+      isHeld: true,
+      blocksDispatch: true,
+      canConfirm: true,
+    },
+  },
+  {
+    name: "waiting on just-settled failed turn signal",
+    entry: baseEntry(),
+    context: {
+      currentModel: "openai:gpt-5-mini",
+      localAgentSessionId: null,
+      failedTurn: true,
+    },
+    expected: {
+      heldByFailure: true,
+      isHeld: true,
+      blocksDispatch: true,
+      canConfirm: true,
+    },
+  },
+  {
+    name: "held neutrally after retry replaced failed turn",
+    entry: baseEntry({ holdReason: "retried" }),
+    context: { currentModel: "openai:gpt-5-mini", localAgentSessionId: null },
+    expected: {
+      heldByFailure: false,
+      heldAfterRetry: true,
+      isHeld: true,
+      blocksDispatch: true,
+      canConfirm: true,
+    },
+  },
+  {
+    name: "held by stop",
+    entry: baseEntry({ heldByStop: true, holdReason: "stopped" }),
+    context: { currentModel: "openai:gpt-5-mini", localAgentSessionId: null },
+    expected: {
+      heldByStop: true,
+      isHeld: true,
+      blocksDispatch: true,
+      canConfirm: false,
+    },
+  },
+  {
+    name: "cancelled ordinary message pending auto-restore",
+    entry: baseEntry({ waitingFor: abortedSignal() }),
+    context: { currentModel: "openai:gpt-5-mini", localAgentSessionId: null },
+    expected: {
+      cancelled: true,
+      heldByStop: false,
+      isHeld: false,
+      blocksDispatch: true,
+      canConfirm: false,
+    },
+  },
+  {
+    name: "cancelled agent command",
+    entry: baseEntry({ agentCommand: true, waitingFor: abortedSignal() }),
+    context: {
+      currentModel: LOCAL_AGENT_MODEL,
+      localAgentSessionId: "session-a",
+    },
+    expected: {
+      cancelled: true,
+      heldByStop: true,
+      isHeld: true,
+      blocksDispatch: true,
+      canConfirm: false,
+    },
+  },
+])("classifies queue hold state: $name", ({ entry, context, expected }) => {
+  // Given a queued entry and active destination context
+  // When evaluating unified hold state
+  const state = getQueueHoldState(entry, context)
+
+  // Then dispatch, confirmation, and specific hold flags match
+  expect(state).toMatchObject(expected)
+})
+
+it("holds a local-agent prompt on agent/workspace session mismatch until confirmed", async () => {
+  // Given a prompt queued for Agent A
+  const agentA = fakeChannel("agent-a", undefined, {
+    label: "Agent A",
+    sessionId: "session-a",
+  })
+  const agentB = fakeChannel("agent-b", undefined, {
+    label: "Other local agent",
+    sessionId: "session-b",
+  })
+  configure(null, LOCAL_AGENT_MODEL)
+  const view = renderInput(agentA)
+  const input = getHook("chat-input-textarea")
+  await userEvent.type(input, "Prompt for workspace A{Enter}")
+  expect(view.submitted()).toMatchObject({
+    text: "Prompt for workspace A",
+    queuedForLocalAgent: true,
+    queuedForAgentSessionId: "session-a",
+  })
+
+  // When a different agent or workspace pairs on the same tab
+  view.rerender(agentB)
+
+  // Then the message is held, names Agent B, refuses merges, and updates sessionId on confirm
+  expect(getHook("chat-queued-message")).toHaveTextContent(
+    "A different agent or workspace is connected. Send with Other local agent, edit, or remove this message.",
+  )
+  await userEvent.type(input, "Extra text for B{Enter}")
+  expect(screen.getByRole("alert")).toHaveTextContent(
+    "Edit or remove the queued message before sending.",
+  )
+  expect(view.submitted()?.text).toBe("Prompt for workspace A")
+
+  const confirm = screen.getByRole("button", {
+    name: "Send with Other local agent",
+  })
+  expect(confirm).toBeEnabled()
+  await userEvent.click(confirm)
+  expect(view.submitted()).toMatchObject({
+    text: "Prompt for workspace A",
+    queuedForLocalAgent: true,
+    queuedForAgentSessionId: "session-b",
+  })
+})
+
+it("shows neutral confirmation copy for a queued message held after Retry", async () => {
+  // Given a queued message transitioned to a neutral post-retry hold
+  const retriedQueue: ChatQueue = {
+    c1: baseEntry({ text: "Follow-up after retry", holdReason: "retried" }),
+  }
+  configure(AIOperationStatus.Processing, "openai:gpt-5-mini")
+  const view = renderInput(null, undefined, undefined, retriedQueue)
+
+  // When Retry is still running
+  expect(getHook("chat-queued-message")).toHaveTextContent(
+    "Queued message held while this reply finishes.",
+  )
+  expect(getHook("chat-queued-message")).not.toHaveTextContent(
+    "Previous reply failed",
+  )
+  expect(queryHook("chat-queued-send-now")).not.toBeInTheDocument()
+
+  // Then once Retry completes, neutral confirmation copy and Send now are shown
+  configure(null, "openai:gpt-5-mini")
+  view.rerender(null)
+  expect(getHook("chat-queued-message")).toHaveTextContent(
+    "Queued message held. Send, edit, or remove it.",
+  )
+  expect(getHook("chat-queued-message")).not.toHaveTextContent(
+    "Previous reply failed",
+  )
+  const sendNow = screen.getByRole("button", { name: "Send now" })
+  expect(sendNow).toBeEnabled()
+
+  // And confirming clears holdReason so the message can dispatch
+  await userEvent.click(sendNow)
+  expect(view.submitted()).toMatchObject({
+    text: "Follow-up after retry",
+    queuedForLocalAgent: false,
+  })
+  expect(view.submitted()?.holdReason).toBeUndefined()
 })
