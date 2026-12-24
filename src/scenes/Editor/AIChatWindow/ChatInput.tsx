@@ -226,6 +226,9 @@ export const wasQueueCancelled = (entry: QueuedEntry) =>
   entry.waitingFor?.aborted === true &&
   entry.waitingFor.reason !== STEERED_ABORT_REASON
 
+export const hasDurableQueueHold = (entry: QueuedEntry): boolean =>
+  Boolean(entry.heldByStop || entry.holdReason)
+
 export type QueueHoldContext = {
   currentModel: string | null
   localAgentSessionId: string | null
@@ -233,6 +236,7 @@ export type QueueHoldContext = {
 }
 
 export type QueueHoldState = {
+  hasDurableHold: boolean
   heldByStop: boolean
   cancelled: boolean
   heldByFailure: boolean
@@ -246,11 +250,15 @@ export type QueueHoldState = {
 
 // Single source of truth for whether a queued entry is held, blocked from
 // automatic dispatch/steering, or waiting on explicit user confirmation.
+// Durable holds (`hasDurableHold`) are stored on the entry itself; derived
+// transient holds (`agentCommand && cancelled`, `agentOfflineFallback`,
+// `agentSessionMismatch`, `failedTurn`) depend on external state.
 export const getQueueHoldState = (
   entry: QueuedEntry,
   { currentModel, localAgentSessionId, failedTurn = false }: QueueHoldContext,
 ): QueueHoldState => {
   const cancelled = wasQueueCancelled(entry)
+  const hasDurableHold = hasDurableQueueHold(entry)
   const heldByStop = Boolean(
     entry.heldByStop ||
       entry.holdReason === "stopped" ||
@@ -284,6 +292,7 @@ export const getQueueHoldState = (
       agentSessionMismatch)
 
   return {
+    hasDurableHold,
     heldByStop,
     cancelled,
     heldByFailure,
@@ -929,17 +938,21 @@ const ConversationInput = forwardRef<ChatInputHandle, ChatInputProps>(
           readingAttachment.current)
       ) {
         // Keep both messages until the user chooses Edit or Remove.
+        // Preserve existing durable holds ("failed"/"retried"/"stopped") while
+        // promoting transient holds to a durable stop hold so clearing
+        // waitingFor or switching models/sessions never auto-dispatches.
         setQueue((current) => {
           if (current[conversationId] !== queued) return current
-          if (queuedIsHeld) {
+          if (hasDurableQueueHold(queued)) {
             if (!queued.waitingFor) return current
             const { waitingFor: _waitingFor, ...rest } = queued
             return { ...current, [conversationId]: rest }
           }
+          const { waitingFor: _waitingFor, ...rest } = queued
           return {
             ...current,
             [conversationId]: {
-              ...queued,
+              ...rest,
               heldByStop: true,
               holdReason: "stopped",
             },
@@ -1028,6 +1041,7 @@ const ConversationInput = forwardRef<ChatInputHandle, ChatInputProps>(
       !queuedHold?.heldByFailure &&
       !queuedHold?.heldAfterRetry &&
       !queuedHold?.agentSessionMismatch &&
+      !queuedHold?.cancelled &&
       (!queuedHold?.agentOfflineFallback || Boolean(queueBlocked))
         ? sendQueuedNow
         : canConfirmQueued

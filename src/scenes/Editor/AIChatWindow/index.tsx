@@ -61,7 +61,9 @@ import type { QuestionDrafts } from "./QuestionCard"
 import {
   ChatInput,
   getQueueHoldState,
+  hasDurableQueueHold,
   queueBlockedReason,
+  wasQueueCancelled,
   type QueuedEntry,
   type ChatInputHandle,
   type ChatQueue,
@@ -602,6 +604,7 @@ const AIChatWindow: React.FC = () => {
     !entry.saving &&
     !entry.heldByStop &&
     entry.holdReason !== "stopped" &&
+    !(entry.agentCommand && wasQueueCancelled(entry)) &&
     (entry.waitingFor === failedTurn.signal ||
       (failedTurn.conversationId === id &&
         (entry.holdReason === "retried" ||
@@ -630,12 +633,27 @@ const AIChatWindow: React.FC = () => {
       failedSignalsRef.current.add(failedTurn.signal)
     }
     lastBlockingTurnRef.current = null
-    if (!failedTurn) return
     setChatQueue((current) => {
       let changed = false
       const next: ChatQueue = {}
       for (const [id, entry] of Object.entries(current)) {
         if (
+          !entry.saving &&
+          entry.agentCommand &&
+          wasQueueCancelled(entry) &&
+          !hasDurableQueueHold(entry)
+        ) {
+          // Promote cancelled agent commands (e.g. stopped via
+          // AIStatusIndicator while the drawer was closed) to a durable stop hold.
+          const { waitingFor: _waitingFor, ...rest } = entry
+          next[id] = {
+            ...rest,
+            heldByStop: true,
+            holdReason: "stopped",
+          }
+          changed = true
+        } else if (
+          failedTurn &&
           shouldHoldForFailedTurn(id, entry, failedTurn) &&
           (entry.holdReason !== "failed" || entry.waitingFor !== undefined)
         ) {
@@ -767,16 +785,17 @@ const AIChatWindow: React.FC = () => {
           // reconnect can dispatch it (or offline/session-mismatch holds can
           // confirm before sending elsewhere). Any other refusal keeps Edit
           // and Remove without looping.
-          setChatQueue((current) =>
-            current[id] === submission
-              ? {
-                  ...current,
-                  [id]: transientLocalAgent
-                    ? entry
-                    : { ...entry, heldByStop: true, holdReason: "stopped" },
-                }
-              : current,
-          )
+          setChatQueue((current) => {
+            if (current[id] !== submission) return current
+            if (transientLocalAgent) {
+              return { ...current, [id]: entry }
+            }
+            const { waitingFor: _waitingFor, ...rest } = entry
+            return {
+              ...current,
+              [id]: { ...rest, heldByStop: true, holdReason: "stopped" },
+            }
+          })
           // If the entry changed while waiting, reconsider the queue.
           setQueuePreparation((count) => count + 1)
         })

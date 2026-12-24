@@ -969,6 +969,7 @@ it.each([
     entry: baseEntry({ queuedForLocalAgent: false }),
     context: { currentModel: "openai:gpt-5-mini", localAgentSessionId: null },
     expected: {
+      hasDurableHold: false,
       isHeld: false,
       blocksDispatch: false,
       canConfirm: false,
@@ -985,6 +986,7 @@ it.each([
       localAgentSessionId: "session-a",
     },
     expected: {
+      hasDurableHold: false,
       agentSessionMismatch: false,
       isHeld: false,
       blocksDispatch: false,
@@ -1002,6 +1004,7 @@ it.each([
       localAgentSessionId: "session-b",
     },
     expected: {
+      hasDurableHold: false,
       agentSessionMismatch: true,
       isHeld: true,
       blocksDispatch: true,
@@ -1016,6 +1019,7 @@ it.each([
     }),
     context: { currentModel: "openai:gpt-5-mini", localAgentSessionId: null },
     expected: {
+      hasDurableHold: false,
       agentOfflineFallback: true,
       isHeld: true,
       blocksDispatch: true,
@@ -1027,6 +1031,7 @@ it.each([
     entry: baseEntry({ holdReason: "failed" }),
     context: { currentModel: "openai:gpt-5-mini", localAgentSessionId: null },
     expected: {
+      hasDurableHold: true,
       heldByFailure: true,
       isHeld: true,
       blocksDispatch: true,
@@ -1042,6 +1047,7 @@ it.each([
       failedTurn: true,
     },
     expected: {
+      hasDurableHold: false,
       heldByFailure: true,
       isHeld: true,
       blocksDispatch: true,
@@ -1053,6 +1059,7 @@ it.each([
     entry: baseEntry({ holdReason: "retried" }),
     context: { currentModel: "openai:gpt-5-mini", localAgentSessionId: null },
     expected: {
+      hasDurableHold: true,
       heldByFailure: false,
       heldAfterRetry: true,
       isHeld: true,
@@ -1065,6 +1072,7 @@ it.each([
     entry: baseEntry({ heldByStop: true, holdReason: "stopped" }),
     context: { currentModel: "openai:gpt-5-mini", localAgentSessionId: null },
     expected: {
+      hasDurableHold: true,
       heldByStop: true,
       isHeld: true,
       blocksDispatch: true,
@@ -1076,6 +1084,7 @@ it.each([
     entry: baseEntry({ waitingFor: abortedSignal() }),
     context: { currentModel: "openai:gpt-5-mini", localAgentSessionId: null },
     expected: {
+      hasDurableHold: false,
       cancelled: true,
       heldByStop: false,
       isHeld: false,
@@ -1091,6 +1100,7 @@ it.each([
       localAgentSessionId: "session-a",
     },
     expected: {
+      hasDurableHold: false,
       cancelled: true,
       heldByStop: true,
       isHeld: true,
@@ -1189,3 +1199,91 @@ it("shows neutral confirmation copy for a queued message held after Retry", asyn
   })
   expect(view.submitted()?.holdReason).toBeUndefined()
 })
+
+it.each([
+  {
+    name: "promotes cancelled agent command to a durable stop hold",
+    currentModel: LOCAL_AGENT_MODEL,
+    channel: () => fakeChannel("agent", undefined, { sessionId: "session-a" }),
+    entry: () =>
+      baseEntry({
+        text: "/summary",
+        agentCommand: true,
+        queuedForLocalAgent: true,
+        queuedForAgentSessionId: "session-a",
+        waitingFor: abortedSignal(),
+      }),
+    expected: { heldByStop: true, holdReason: "stopped" as const },
+  },
+  {
+    name: "promotes offline-fallback hold to a durable stop hold",
+    currentModel: "openai:gpt-5-mini",
+    channel: () => null,
+    entry: () =>
+      baseEntry({
+        text: "Break down by department.",
+        queuedForLocalAgent: true,
+        queuedForAgentSessionId: "session-a",
+        waitingFor: new AbortController().signal,
+      }),
+    expected: { heldByStop: true, holdReason: "stopped" as const },
+  },
+  {
+    name: "promotes session-mismatch hold to a durable stop hold",
+    currentModel: LOCAL_AGENT_MODEL,
+    channel: () =>
+      fakeChannel("agent-b", undefined, {
+        label: "Other agent",
+        sessionId: "session-b",
+      }),
+    entry: () =>
+      baseEntry({
+        text: "Prompt for workspace A",
+        queuedForLocalAgent: true,
+        queuedForAgentSessionId: "session-a",
+        waitingFor: new AbortController().signal,
+      }),
+    expected: { heldByStop: true, holdReason: "stopped" as const },
+  },
+  {
+    name: "preserves durable failed hold while clearing waitingFor",
+    currentModel: "openai:gpt-5-mini",
+    channel: () => null,
+    entry: () =>
+      baseEntry({
+        text: "Follow-up after failure",
+        holdReason: "failed",
+        waitingFor: new AbortController().signal,
+      }),
+    expected: { heldByStop: undefined, holdReason: "failed" as const },
+  },
+  {
+    name: "preserves durable retried hold while clearing waitingFor",
+    currentModel: "openai:gpt-5-mini",
+    channel: () => null,
+    entry: () =>
+      baseEntry({
+        text: "Follow-up after retry",
+        holdReason: "retried",
+        waitingFor: new AbortController().signal,
+      }),
+    expected: { heldByStop: undefined, holdReason: "retried" as const },
+  },
+])(
+  "Stop in ChatInput $name",
+  async ({ currentModel, channel, entry, expected }) => {
+    // Given an active reply and a held queued entry
+    const abortOperation = vi.fn()
+    configure(AIOperationStatus.Processing, currentModel, { abortOperation })
+    const view = renderInput(channel(), undefined, undefined, { c1: entry() })
+
+    // When the user clicks Stop in the composer
+    await userEvent.click(getHook("chat-stop-button"))
+
+    // Then the entry carries the expected durable hold with no stale waitingFor
+    expect(abortOperation).toHaveBeenCalledOnce()
+    expect(view.submitted()?.waitingFor).toBeUndefined()
+    expect(view.submitted()?.heldByStop).toBe(expected.heldByStop)
+    expect(view.submitted()?.holdReason).toBe(expected.holdReason)
+  },
+)
