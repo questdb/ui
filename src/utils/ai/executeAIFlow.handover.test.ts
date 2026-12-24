@@ -536,7 +536,7 @@ it("does not send a privileged prompt if Read is revoked during preparation", as
   const chat = chatOf(apiTurns)
   const result = await executeAIFlow(chatTurn(chat, "Count trades", {}), {
     ...chat.callbacks,
-    persistFirstMessage: () => {
+    saveBeforeSend: () => {
       agent.bridge.read = false
       return Promise.resolve(true)
     },

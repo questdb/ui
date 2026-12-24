@@ -171,7 +171,7 @@ type AIConversationContextType = {
     messageId: string,
   ) => Promise<void>
   persistMessages: (conversationId: ConversationId) => Promise<void>
-  persistFirstMessage: (
+  saveBeforeSend: (
     conversationId: ConversationId,
     message: ConversationMessage,
   ) => Promise<boolean>
@@ -488,13 +488,12 @@ export const AIConversationProvider: React.FC<{
     },
     [saveTranscript],
   )
-  const persistFirstMessage = useCallback(
+  const saveBeforeSend = useCallback(
     async (id: ConversationId, message: ConversationMessage) => {
       const session = sessionRef.current
       if (session?.id !== id) return false
       const draft = draftsRef.current.get(id)
-      if (draft?.hasMessages || !(await session.saveFirst(message, draft)))
-        return false
+      if (!(await session.saveBeforeSend(message, draft))) return false
       if (draft && draftsRef.current.has(id))
         setDraft(id, {
           ...draft,
@@ -662,9 +661,7 @@ export const AIConversationProvider: React.FC<{
       message: ConversationMessage,
       messageIdsToRemove?: ReadonlySet<string>,
     ) => {
-      const session = sessionRef.current
-      if (!session) return
-      session.edit((prev) => {
+      setActiveConversationMessages((prev) => {
         let newMessages = [...prev]
         if (messageIdsToRemove) {
           newMessages = newMessages.filter(
@@ -674,11 +671,6 @@ export const AIConversationProvider: React.FC<{
         // Keep the original message object so stored payloads can be reused.
         newMessages.push(message)
         return newMessages
-      })
-      // Do not leave this to the turn's final save: a reload can lose the turn,
-      // but the agent keeps what it read.
-      session.saveLocalAgentAccess().catch((error) => {
-        console.error("Failed to save local-agent access:", error)
       })
     },
     [],
@@ -1472,7 +1464,7 @@ export const AIConversationProvider: React.FC<{
       acceptSuggestion,
       rejectSuggestion,
       persistMessages,
-      persistFirstMessage,
+      saveBeforeSend,
     }),
     [
       setIsStreaming,
@@ -1509,7 +1501,7 @@ export const AIConversationProvider: React.FC<{
       acceptSuggestion,
       rejectSuggestion,
       persistMessages,
-      persistFirstMessage,
+      saveBeforeSend,
     ],
   )
 

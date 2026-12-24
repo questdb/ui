@@ -58,7 +58,7 @@ export const useConversationTurn = () => {
     markDelivered,
     setIsStreaming,
     persistMessages,
-    persistFirstMessage,
+    saveBeforeSend,
     updateConversationName,
     updateMessagesWithCompaction,
     bindConversationToNotebook,
@@ -162,8 +162,11 @@ export const useConversationTurn = () => {
             turn.release()
             await saving
           },
-          persistFirstMessage:
-            turn.messages.length === 0 ? persistFirstMessage : undefined,
+          // Once a new chat's first message is saved, its turn must show it.
+          // Otherwise nothing changed yet, so a Stop meanwhile drops the turn.
+          saveBeforeSend: async (...args) =>
+            (await saveBeforeSend(...args)) &&
+            (turn.messages.length === 0 || canDispatch()),
           updateConversationName,
           getLastRoundMessages: () => Promise.resolve(lastRound(turn.messages)),
           bindConversationToNotebook,

@@ -774,6 +774,59 @@ it("keeps an agent turn's image, tool output and diff out of the saved transcrip
   }
 })
 
+it("sends nothing from an existing chat until the agent's access is stored, and keeps what the user typed", async () => {
+  // Given a chat with a failed question, and no storage left
+  const { id } = await seedChat("Trades", {
+    messages: [
+      { id: "q", role: "user", content: "Count trades", timestamp: 1 },
+      {
+        id: "a",
+        role: "assistant",
+        content: null,
+        error: "Connection lost",
+        timestamp: 2,
+      },
+    ],
+  })
+  const agent = mockAgent({ canRead: true, canAccessSchema: true })
+  const prompts = () => agent.sent.filter(({ type }) => type === "agent_prompt")
+  try {
+    renderChat("openai", undefined, localAgentSettings)
+    await openChat()
+    await waitFor(() => expect(getByHook("retry-button")).toBeEnabled())
+    const storage = vi
+      .spyOn(IDBObjectStore.prototype, "put")
+      .mockImplementation(() => {
+        throw new DOMException("Quota exceeded", "QuotaExceededError")
+      })
+
+    // When the user retries it, then types another message
+    await userEvent.click(getByHook("retry-button"))
+    expect(await screen.findByText("Failed to save conversation")).toBeVisible()
+    expect(getByHook("chat-message-error")).toHaveTextContent("Connection lost")
+    await sendMessage("Plot trades")
+
+    // Then the message waits for the user, and the agent received neither
+    await waitFor(() =>
+      expect(getByHook("chat-queued-message")).toHaveTextContent(
+        "Plot tradesEditQueued message held. Choose Edit to restore it",
+      ),
+    )
+    expect(prompts()).toEqual([])
+
+    // And once storage has room, the access is stored before the prompt goes out
+    storage.mockRestore()
+    await userEvent.click(getByHook("retry-button"))
+    await waitForAgentPrompt(agent.sent)
+    expect(await aiConversationStore.getMeta(id)).toMatchObject({
+      localAgentHadReadAccess: true,
+      localAgentHadSchemaAccess: true,
+    })
+  } finally {
+    agent.dispose()
+  }
+})
+
 it("withholds canonical SQL from a privileged suggest_query turn when handing over to a restricted agent", async () => {
   // Given a blank chat where a privileged API turn suggests SQL without acceptance
   const secretSql = "SELECT 'LIVE_SUGGEST_QUERY_SECRET_777' FROM vault"

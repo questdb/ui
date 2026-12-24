@@ -107,8 +107,7 @@ export class ConversationSession {
   // Access only ever goes from unset to true, so saving it again is harmless
   // and writes nothing once it is stored. It is saved before the transcript, on
   // its own: neither a conflict nor a refused edit can roll it back.
-  async saveLocalAgentAccess() {
-    const access = this.localAgentAccess
+  private async saveLocalAgentAccess(access = this.localAgentAccess) {
     if (access.localAgentHadReadAccess || access.localAgentHadSchemaAccess)
       await aiConversationStore.updateMeta(this.id, access)
   }
@@ -270,11 +269,20 @@ export class ConversationSession {
     }
   }
 
-  saveFirst(message: ConversationMessage, draft?: ConversationMeta) {
+  // Every prompt waits for this save. An agent keeps what it reads, even when
+  // the turn itself is never saved, so the access its message grants must be
+  // stored first. A new chat stores it together with the message.
+  saveBeforeSend(message: ConversationMessage, draft?: ConversationMeta) {
     return this.enqueue(async () => {
-      if (this.deleted || this.messages.length) return false
+      if (this.deleted) return false
       const first: [ConversationMessage] = [message]
       try {
+        if (this.messages.length) {
+          await this.saveLocalAgentAccess(
+            mergeLocalAgentAccess(undefined, [first]),
+          )
+          return !this.deleted
+        }
         if (
           !(await aiConversationStore.saveFirstMessage(this.id, first, draft))
         ) {

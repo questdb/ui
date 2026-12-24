@@ -236,7 +236,8 @@ export type AIFlowCallbacks = {
   ) => void
   setIsStreaming: (streaming: boolean) => void
   persistMessages: (conversationId: string) => Promise<void>
-  persistFirstMessage?: (
+  // Nothing is added or sent unless this save succeeds.
+  saveBeforeSend?: (
     conversationId: ConversationId,
     message: ConversationMessage,
   ) => Promise<boolean>
@@ -800,8 +801,8 @@ export async function executeAIFlow(
     }),
   }
   if (
-    callbacks.persistFirstMessage &&
-    !(await callbacks.persistFirstMessage(conversationId, message))
+    callbacks.saveBeforeSend &&
+    !(await callbacks.saveBeforeSend(conversationId, message))
   ) {
     capturedDigest?.finish(false)
     return { success: false }
