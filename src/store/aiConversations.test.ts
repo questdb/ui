@@ -698,6 +698,87 @@ describe("ConversationSession", () => {
     })
   })
 
+  it.each([
+    {
+      label: "applying a suggestion the other tab rejected, then Retry",
+      localReply: {},
+      discard: async (
+        session: ConversationSession,
+        suggestion: ConversationMessage,
+      ) => {
+        const applied = await session.commit(true, {
+          suggestion,
+          field: "isAccepted",
+          note: "User accepted your latest change.",
+          sql: { resolveCurrentSQL: () => ({ currentSQL: "SELECT 42" }) },
+        })
+        expect(applied).toBe("conflict")
+        session.edit((current) =>
+          current.filter(({ id }) => id !== "u2" && id !== "a2"),
+        )
+        expect(await session.commit(true)).toBe("saved")
+      },
+    },
+    {
+      label: "starting a turn on a reply the other tab also changed",
+      localReply: { content: "Changed here." },
+      discard: async (session: ConversationSession) => {
+        const turn = await session.beginTurn(() => {})
+        turn?.release()
+      },
+    },
+  ])(
+    "keeps the record of a local agent's access when its unsaved turn is discarded by $label",
+    async ({ localReply, discard }) => {
+      // Given an agent turn that browser storage had no room for
+      const suggestion = { ...assistantMessage("a1"), sql: "SELECT 42" }
+      await aiConversationStore.saveConversation(
+        conversation("chat", [userMessage("u1"), suggestion]),
+      )
+      const opened = await aiConversationStore.openMessages("chat")
+      const session = new ConversationSession("chat", opened, () => {})
+      const agentTurn = {
+        addressedToLocalAgentSessionId: "agent",
+        readAccess: "granted" as const,
+        schemaAccess: "granted" as const,
+      }
+      session.edit(([question, reply]) => [
+        question,
+        { ...reply, ...localReply },
+        { ...userMessage("u2"), ...agentTurn },
+        { ...assistantMessage("a2"), ...agentTurn },
+      ])
+      vi.spyOn(console, "error").mockImplementation(() => {})
+      vi.spyOn(toast, "error").mockImplementation(() => "")
+      const storage = vi.spyOn(IDBObjectStore.prototype, "put")
+      const put = storage.getMockImplementation()!
+      storage.mockImplementation(() => {
+        throw new DOMException("Quota exceeded", "QuotaExceededError")
+      })
+      expect(await session.commit(true)).toBe("storageError")
+      storage.mockImplementation(put)
+
+      // When space frees up and another tab's decision discards the turn
+      const rejected = [opened[0], { ...opened[1], isRejected: true }]
+      await aiConversationStore.saveMessages("chat", rejected, {
+        basedOn: opened,
+      })
+      await discard(session, opened[1])
+
+      // Then the turn is gone, but not the access it had
+      expect(await aiConversationStore.getMessages("chat")).toEqual(rejected)
+      expect(await aiConversationStore.getMeta("chat")).toMatchObject({
+        localAgentHadReadAccess: true,
+        localAgentHadSchemaAccess: true,
+      })
+
+      // And recording it again writes nothing
+      writes = []
+      expect(await session.commit(true)).toBe("unchanged")
+      expect(writes).toEqual([])
+    },
+  )
+
   it("keeps currentSQL consistent with the merged transcript across interleaved cross-tab rejectSuggestion and saveMessages", async () => {
     // Given a chat with a pending suggestion a1 over baseline SELECT 10 open in two tabs
     const baselineKey = createQueryKey("SELECT 10", 0)

@@ -3,13 +3,10 @@ import type { ConversationMeta } from "../../store/db"
 import {
   aiConversationStore,
   applyConversationMetaPatch,
-  diffLocalAgentAccess,
-  hasLocalAgentAccessFlags,
   mergeLocalAgentAccess,
   mergeMessages,
   MessageConflictError,
   metaHasLocalAgentAccess,
-  pickLocalAgentAccess,
   shouldApplyPendingCurrentSQL,
   SuggestionNotApplied,
   type LocalAgentAccessMeta,
@@ -68,8 +65,6 @@ export class ConversationSession {
   private turn: { abort: () => void } | null = null
   private deleted = false
   private localAgentAccess: LocalAgentAccessMeta
-  private persistedLocalAgentAccess: LocalAgentAccessMeta
-  private savingLocalAgentAccess: LocalAgentAccessMeta = {}
   private _pendingCurrentSQL: PendingCurrentSQL | undefined
   private _contentRevision = 0
   owner = Symbol()
@@ -97,7 +92,6 @@ export class ConversationSession {
   ) {
     this.base = messages
     this.localAgentAccess = mergeLocalAgentAccess(initialMeta, [messages])
-    this.persistedLocalAgentAccess = pickLocalAgentAccess(initialMeta)
   }
 
   setPendingCurrentSQL(pendingSQL: PendingCurrentSQL | undefined) {
@@ -110,46 +104,13 @@ export class ConversationSession {
     return metaHasLocalAgentAccess(this.localAgentAccess, permission)
   }
 
-  unpersistedLocalAgentAccess(): LocalAgentAccessMeta {
-    return diffLocalAgentAccess(
-      this.persistedLocalAgentAccess,
-      this.localAgentAccess,
-    )
-  }
-
-  claimLocalAgentAccessForPersist(): LocalAgentAccessMeta {
-    const patch = diffLocalAgentAccess(
-      mergeLocalAgentAccess(
-        this.persistedLocalAgentAccess,
-        [],
-        this.savingLocalAgentAccess,
-      ),
-      this.localAgentAccess,
-    )
-    if (hasLocalAgentAccessFlags(patch)) {
-      this.savingLocalAgentAccess = mergeLocalAgentAccess(
-        this.savingLocalAgentAccess,
-        [],
-        patch,
-      )
-    }
-    return patch
-  }
-
-  finishLocalAgentAccessPersist(patch: LocalAgentAccessMeta, saved: boolean) {
-    if (saved) {
-      this.persistedLocalAgentAccess = mergeLocalAgentAccess(
-        this.persistedLocalAgentAccess,
-        [],
-        patch,
-      )
-    }
-    if (patch.localAgentHadReadAccess) {
-      delete this.savingLocalAgentAccess.localAgentHadReadAccess
-    }
-    if (patch.localAgentHadSchemaAccess) {
-      delete this.savingLocalAgentAccess.localAgentHadSchemaAccess
-    }
+  // Access only ever goes from unset to true, so saving it again is harmless
+  // and writes nothing once it is stored. It is saved before the transcript, on
+  // its own: neither a conflict nor a refused edit can roll it back.
+  async saveLocalAgentAccess() {
+    const access = this.localAgentAccess
+    if (access.localAgentHadReadAccess || access.localAgentHadSchemaAccess)
+      await aiConversationStore.updateMeta(this.id, access)
   }
 
   get dirty() {
@@ -232,11 +193,6 @@ export class ConversationSession {
     try {
       const latest = await aiConversationStore.openSnapshot(this.id, this.base)
       if (!latest) return this.invalidate()
-      this.persistedLocalAgentAccess = mergeLocalAgentAccess(
-        this.persistedLocalAgentAccess,
-        [],
-        latest.meta,
-      )
       this.localAgentAccess = mergeLocalAgentAccess(
         this.localAgentAccess,
         [latest.messages],
@@ -262,14 +218,7 @@ export class ConversationSession {
     }
     try {
       const meta = await this.enqueue(async () => {
-        if (draft) {
-          this.localAgentAccess = mergeLocalAgentAccess(
-            this.localAgentAccess,
-            [],
-            draft,
-          )
-          return draft
-        }
+        if (draft) return draft
         const latest = await aiConversationStore.openSnapshot(
           this.id,
           this.base,
@@ -278,11 +227,6 @@ export class ConversationSession {
           this.invalidate()
           return null
         }
-        this.persistedLocalAgentAccess = mergeLocalAgentAccess(
-          this.persistedLocalAgentAccess,
-          [],
-          latest.meta,
-        )
         this.localAgentAccess = mergeLocalAgentAccess(
           this.localAgentAccess,
           [latest.messages],
@@ -294,6 +238,7 @@ export class ConversationSession {
           } catch (error) {
             if (!(error instanceof MessageConflictError)) throw error
             // The other tab wins; the turn continues on its version.
+            await this.saveLocalAgentAccess()
             this.showSaved(latest.messages)
             toast.error(CHANGED_IN_ANOTHER_TAB)
           }
@@ -336,17 +281,6 @@ export class ConversationSession {
           toast.error("The conversation changed. Reopen it before sending.")
           return false
         }
-        const savedAccess = mergeLocalAgentAccess(draft, [first])
-        this.localAgentAccess = mergeLocalAgentAccess(
-          this.localAgentAccess,
-          [],
-          savedAccess,
-        )
-        this.persistedLocalAgentAccess = mergeLocalAgentAccess(
-          this.persistedLocalAgentAccess,
-          [],
-          savedAccess,
-        )
         this.base = first
         return !this.deleted
       } catch {
@@ -364,12 +298,11 @@ export class ConversationSession {
       if (this.deleted) return "deleted"
       const local = this.messages
       const basedOn = this.base
-      const accessPatch = this.unpersistedLocalAgentAccess()
-      const hasAccessPatch = hasLocalAgentAccessFlags(accessPatch)
       const pendingSQL = this._pendingCurrentSQL
-      if (local === basedOn && !local.length && !hasAccessPatch && !pendingSQL)
-        return "unchanged"
       try {
+        await this.saveLocalAgentAccess()
+        if (local === basedOn && !local.length && !pendingSQL)
+          return "unchanged"
         // Stage the decision inside the save queue. Neither a concurrent flush
         // nor a failed save can publish the note without its SQL, or vice versa.
         let messages = local
@@ -400,12 +333,11 @@ export class ConversationSession {
           saved = await aiConversationStore.saveMessages(
             this.id,
             messages,
-            messages === basedOn && !hasAccessPatch && !pendingSQL
+            messages === basedOn && !pendingSQL
               ? undefined
               : {
                   basedOn,
                   ...(updateTimestamp && { updatedAt: Date.now() }),
-                  ...(hasAccessPatch && { localAgentAccess: accessPatch }),
                   ...(pendingSQL && !decision && { pendingSQL }),
                   ...(decision && {
                     suggestionSQL: {
@@ -438,13 +370,6 @@ export class ConversationSession {
             this.callbacks?.onPendingSQLChange?.(undefined)
           }
           return "unchanged"
-        }
-        if (hasAccessPatch) {
-          this.persistedLocalAgentAccess = mergeLocalAgentAccess(
-            this.persistedLocalAgentAccess,
-            [],
-            accessPatch,
-          )
         }
         if (!conflict && pendingSQL && this._pendingCurrentSQL === pendingSQL) {
           this._pendingCurrentSQL = undefined

@@ -64,14 +64,14 @@ export type LocalAgentAccessMeta = Pick<
   "localAgentHadReadAccess" | "localAgentHadSchemaAccess"
 >
 
-export const messageHasLocalAgentAccess = (
+const messageHasLocalAgentAccess = (
   message: ConversationMessage,
   permission: "readAccess" | "schemaAccess",
 ): boolean =>
   message.addressedToLocalAgentSessionId !== undefined &&
   message[permission] !== "restricted"
 
-export const messagesHaveLocalAgentAccess = (
+const messagesHaveLocalAgentAccess = (
   messages: readonly ConversationMessage[] | undefined,
   permission: "readAccess" | "schemaAccess",
 ): boolean =>
@@ -86,13 +86,6 @@ export const metaHasLocalAgentAccess = (
   permission === "readAccess"
     ? meta?.localAgentHadReadAccess === true
     : meta?.localAgentHadSchemaAccess === true
-
-export const pickLocalAgentAccess = (
-  meta: LocalAgentAccessMeta | undefined,
-): LocalAgentAccessMeta => ({
-  ...(meta?.localAgentHadReadAccess && { localAgentHadReadAccess: true }),
-  ...(meta?.localAgentHadSchemaAccess && { localAgentHadSchemaAccess: true }),
-})
 
 export const mergeLocalAgentAccess = (
   meta: LocalAgentAccessMeta | undefined,
@@ -110,21 +103,6 @@ export const mergeLocalAgentAccess = (
       messagesHaveLocalAgentAccess(messages, "schemaAccess"),
     )) && { localAgentHadSchemaAccess: true }),
 })
-
-export const diffLocalAgentAccess = (
-  persisted: LocalAgentAccessMeta | undefined,
-  desired: LocalAgentAccessMeta | undefined,
-): LocalAgentAccessMeta => ({
-  ...(!persisted?.localAgentHadReadAccess &&
-    desired?.localAgentHadReadAccess && { localAgentHadReadAccess: true }),
-  ...(!persisted?.localAgentHadSchemaAccess &&
-    desired?.localAgentHadSchemaAccess && { localAgentHadSchemaAccess: true }),
-})
-
-export const hasLocalAgentAccessFlags = (
-  access: LocalAgentAccessMeta | undefined,
-): boolean =>
-  Boolean(access?.localAgentHadReadAccess || access?.localAgentHadSchemaAccess)
 
 export type ResolvedCurrentSQL = {
   currentSQL: string
@@ -525,7 +503,6 @@ export const aiConversationStore = {
     options?: {
       basedOn?: ConversationMessage[]
       updatedAt?: number
-      localAgentAccess?: LocalAgentAccessMeta
       pendingSQL?: PendingCurrentSQL
       suggestionSQL?: SuggestionSQL & { messageId: string }
       onMetaCommitted?: (
@@ -535,7 +512,6 @@ export const aiConversationStore = {
     },
   ): Promise<ConversationMessage[] | "unchanged" | "deleted"> {
     if (
-      !hasLocalAgentAccessFlags(options?.localAgentAccess) &&
       !options?.pendingSQL &&
       !options?.suggestionSQL &&
       savedTranscripts.get(messages)?.conversationId === conversationId
@@ -568,15 +544,7 @@ export const aiConversationStore = {
           saved = await aiConversationStore.getMessages(conversationId)
           next = mergeMessages(base, messages, saved, messageId)
           if (next === saved && !options?.suggestionSQL) {
-            const accessPatch = diffLocalAgentAccess(
-              meta,
-              mergeLocalAgentAccess(
-                meta,
-                [saved, base, next],
-                options?.localAgentAccess,
-              ),
-            )
-            const pendingSQLPatch =
+            const metaPatch: Partial<ConversationMeta> =
               shouldApplyPendingCurrentSQL(next, options?.pendingSQL) &&
               (meta.currentSQL !== options.pendingSQL.currentSQL ||
                 meta.currentSQLReadAccess !==
@@ -590,11 +558,7 @@ export const aiConversationStore = {
                     currentSQLSchemaAccess:
                       options.pendingSQL.currentSQLSchemaAccess,
                   }
-                : undefined
-            const metaPatch: Partial<ConversationMeta> = {
-              ...accessPatch,
-              ...pendingSQLPatch,
-            }
+                : {}
             if (Object.keys(metaPatch).length > 0) {
               await db.ai_conversations.update(conversationId, metaPatch)
             }
@@ -607,19 +571,6 @@ export const aiConversationStore = {
             }
           }
         }
-        const existing =
-          saved ??
-          (!meta.localAgentHadReadAccess || !meta.localAgentHadSchemaAccess
-            ? await aiConversationStore.getMessages(conversationId)
-            : undefined)
-        const accessPatch = diffLocalAgentAccess(
-          meta,
-          mergeLocalAgentAccess(
-            meta,
-            [existing, base, next],
-            options?.localAgentAccess,
-          ),
-        )
         // Stage the transcript first. Only its winning writer may edit; a
         // refused edit aborts the transaction, leaving the suggestion pending.
         const toMark = await putMessages(conversationId, next, saved)
@@ -641,7 +592,6 @@ export const aiConversationStore = {
             ? resolveCurrentSQL(meta, next)
             : pendingSQLPatch),
           ...target,
-          ...accessPatch,
           hasMessages: next.length > 0,
           messagesRevision: revision,
           ...(options?.updatedAt !== undefined && {

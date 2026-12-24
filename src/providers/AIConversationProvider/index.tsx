@@ -13,9 +13,7 @@ import { db, type ConversationMeta } from "../../store/db"
 import {
   aiConversationStore,
   applyConversationMetaPatch,
-  hasLocalAgentAccessFlags,
   mergeLocalAgentAccess,
-  messagesHaveLocalAgentAccess,
   metaHasLocalAgentAccess,
   resolveCurrentSQLAfterRejection,
   type AppliedSuggestion,
@@ -467,11 +465,7 @@ export const AIConversationProvider: React.FC<{
         conversationMetasRef.current.get(id) ?? draftsRef.current.get(id)
       if (metaHasLocalAgentAccess(meta, permission)) return true
       const session = sessionRef.current
-      if (session?.id !== id) return false
-      return (
-        session.hasLocalAgentAccess(permission) ||
-        messagesHaveLocalAgentAccess(session.messages, permission)
-      )
+      return session?.id === id && session.hasLocalAgentAccess(permission)
     },
     [],
   )
@@ -681,26 +675,13 @@ export const AIConversationProvider: React.FC<{
         newMessages.push(message)
         return newMessages
       })
-      const accessPatch = session.claimLocalAgentAccessForPersist()
-      if (!hasLocalAgentAccessFlags(accessPatch)) return
-      const draft = draftsRef.current.get(session.id)
-      if (draft) setDraft(session.id, { ...draft, ...accessPatch })
-      if (
-        (!draft || draft.hasMessages) &&
-        typeof aiConversationStore.updateMeta === "function"
-      ) {
-        void aiConversationStore.updateMeta(session.id, accessPatch).then(
-          () => session.finishLocalAgentAccessPersist(accessPatch, true),
-          (error) => {
-            session.finishLocalAgentAccessPersist(accessPatch, false)
-            console.error("Failed to save local-agent access:", error)
-          },
-        )
-      } else {
-        session.finishLocalAgentAccessPersist(accessPatch, false)
-      }
+      // Do not leave this to the turn's final save: a reload can lose the turn,
+      // but the agent keeps what it read.
+      session.saveLocalAgentAccess().catch((error) => {
+        console.error("Failed to save local-agent access:", error)
+      })
     },
-    [setDraft],
+    [],
   )
 
   const removeMessages = useCallback((messageIdsToRemove: string[]) => {
