@@ -189,8 +189,6 @@ const AttachButton = styled(IconButton)<{ $alongsideStop: boolean }>`
   bottom: 0.8rem;
 `
 
-export type QueueHoldReason = "stopped" | "failed" | "retried"
-
 // A submitted message waiting for the answer to end or for context preparation.
 export type QueuedEntry = {
   text: string
@@ -201,108 +199,208 @@ export type QueuedEntry = {
   saving?: boolean
   // The agent it goes to, known once it is being saved.
   channel?: ReturnType<typeof useLocalAgentChannel>
-  heldByStop?: boolean
-  holdReason?: QueueHoldReason
+  // The user stopped the reply it waited for, or that reply failed.
+  holdReason?: "stopped" | "failed"
   preparationFailed?: boolean
   waitingFor?: AbortSignal
 }
 
 export type ChatQueue = Record<string, QueuedEntry>
 
-// A queued message goes to the model selected when it is sent. This is why
-// that model cannot take it; `agent` is null for an API model.
-export const queueBlockedReason = (
-  entry: QueuedEntry,
-  agent: ReturnType<typeof useLocalAgent>,
-): string | null => {
-  if (entry.images.length > 0 && !agent?.acceptsImages)
-    return "The selected model does not read images. Edit or remove this message."
-  if (entry.agentCommand && !isAgentCommand(entry.text, agent))
-    return "The selected model does not have this command. Edit or remove it."
-  return null
-}
-
 export const wasQueueCancelled = (entry: QueuedEntry) =>
   entry.waitingFor?.aborted === true &&
   entry.waitingFor.reason !== STEERED_ABORT_REASON
 
-export const hasDurableQueueHold = (entry: QueuedEntry): boolean =>
-  Boolean(entry.heldByStop || entry.holdReason)
-
-export type QueueHoldContext = {
+export type QueueDestination = {
   currentModel: string | null
-  localAgentSessionId: string | null
-  failedTurn?: boolean
+  // The connected agent, also while another model is selected.
+  agent: ReturnType<typeof useLocalAgent>
+  agentSessionId: string | null
 }
 
-export type QueueHoldState = {
-  hasDurableHold: boolean
-  heldByStop: boolean
-  cancelled: boolean
-  heldByFailure: boolean
-  heldAfterRetry: boolean
-  agentNotSelected: boolean
-  agentSessionMismatch: boolean
-  isHeld: boolean
-  blocksDispatch: boolean
-  canConfirm: boolean
-}
-
-// Single source of truth for whether a queued entry is held, blocked from
-// automatic dispatch/steering, or waiting on explicit user confirmation.
-// Durable holds (`hasDurableHold`) are stored on the entry itself; derived
-// transient holds (`agentCommand && cancelled`, `agentNotSelected`,
-// `agentSessionMismatch`, `failedTurn`) depend on external state.
-export const getQueueHoldState = (
+// Why a queued message cannot go to the selected model by itself.
+export const getQueueHold = (
   entry: QueuedEntry,
-  { currentModel, localAgentSessionId, failedTurn = false }: QueueHoldContext,
-): QueueHoldState => {
-  const cancelled = wasQueueCancelled(entry)
-  const hasDurableHold = hasDurableQueueHold(entry)
-  const heldByStop = Boolean(
-    entry.heldByStop ||
-      entry.holdReason === "stopped" ||
-      (entry.agentCommand && cancelled),
-  )
-  const heldByFailure =
-    !heldByStop && (entry.holdReason === "failed" || failedTurn)
-  const heldAfterRetry = !heldByStop && entry.holdReason === "retried"
-  const agentNotSelected = Boolean(
-    entry.queuedForLocalAgent && currentModel !== LOCAL_AGENT_MODEL,
-  )
-  const agentSessionMismatch = Boolean(
-    entry.queuedForLocalAgent &&
-      currentModel === LOCAL_AGENT_MODEL &&
-      entry.queuedForAgentSessionId &&
-      localAgentSessionId &&
-      localAgentSessionId !== entry.queuedForAgentSessionId,
-  )
-  const isHeld =
-    heldByStop ||
-    heldByFailure ||
-    heldAfterRetry ||
-    agentNotSelected ||
-    agentSessionMismatch
-  const blocksDispatch = isHeld || cancelled
-  const canConfirm =
-    !heldByStop &&
-    (heldByFailure ||
-      heldAfterRetry ||
-      agentNotSelected ||
-      agentSessionMismatch)
-
+  { currentModel, agent, agentSessionId }: QueueDestination,
+) => {
+  const usesAgent = currentModel === LOCAL_AGENT_MODEL
+  const selectedAgent = usesAgent ? agent : null
+  const stopped = entry.holdReason === "stopped" || wasQueueCancelled(entry)
+  const failed = entry.holdReason === "failed"
+  const readdressed = !entry.queuedForLocalAgent
+    ? null
+    : !usesAgent
+      ? "agent-not-selected"
+      : entry.queuedForAgentSessionId &&
+          agentSessionId &&
+          agentSessionId !== entry.queuedForAgentSessionId
+        ? "other-agent"
+        : null
+  const unsupported =
+    entry.images.length > 0 && !selectedAgent?.acceptsImages
+      ? "image"
+      : entry.agentCommand && !isAgentCommand(entry.text, selectedAgent)
+        ? "command"
+        : null
   return {
-    hasDurableHold,
-    heldByStop,
-    cancelled,
-    heldByFailure,
-    heldAfterRetry,
-    agentNotSelected,
-    agentSessionMismatch,
-    isHeld,
-    blocksDispatch,
-    canConfirm,
+    stopped,
+    failed,
+    readdressed,
+    unsupported,
+    blocksDispatch: Boolean(stopped || failed || readdressed || unsupported),
   }
+}
+
+export type QueueRowFacts = QueueDestination & {
+  // The selected model as the user knows it.
+  destination: string | null
+  agentReady: boolean
+  composerEnabled: boolean
+  isAnswering: boolean
+  // Whether Send now can stop the running answer.
+  canSteer: boolean
+  // The latest reply of the chat ended with an error, and can be retried.
+  lastReplyFailed: boolean
+  canRetry: boolean
+  draft: {
+    isEmpty: boolean
+    isAgentCommand: boolean
+    imageCount: number
+    isReadingImage: boolean
+  }
+}
+
+export type QueueRow = {
+  note?: string
+  canEdit: boolean
+  // "steer" stops the answer for the message; "confirm" releases a held one.
+  send: {
+    kind: "steer" | "confirm"
+    label?: string
+    title?: string
+    disabled: boolean
+  } | null
+}
+
+const capitalize = (text: string) => `${text[0].toUpperCase()}${text.slice(1)}`
+
+// Everything the row of a queued message shows. The note names a step only
+// from the actions decided here, so that it cannot offer one that is missing.
+export const getQueueRow = (
+  entry: QueuedEntry,
+  facts: QueueRowFacts,
+): QueueRow => {
+  const {
+    currentModel,
+    agent,
+    destination,
+    composerEnabled,
+    isAnswering,
+    draft,
+  } = facts
+  const { stopped, failed, readdressed, unsupported } = getQueueHold(
+    entry,
+    facts,
+  )
+  // An agent reports its commands and image support once it has started.
+  const waitsForAgent =
+    currentModel === LOCAL_AGENT_MODEL &&
+    (!facts.agentReady || (unsupported !== null && agent?.state === "starting"))
+
+  const draftConflict = !composerEnabled
+    ? undefined
+    : draft.isReadingImage
+      ? "Wait for the draft images to finish loading before choosing Edit."
+      : entry.agentCommand && !draft.isEmpty
+        ? "Clear the draft text and remove any draft images, then choose Edit again to restore the queued command."
+        : draft.isAgentCommand
+          ? "Clear the draft command, then choose Edit to restore the queued message."
+          : exceedsImageLimit(entry.images.length + draft.imageCount)
+            ? `Remove draft images before editing; a message can contain up to ${MAX_IMAGES} images.`
+            : undefined
+  const canEdit = composerEnabled && !draftConflict
+
+  const needsConfirmation = failed || readdressed !== null
+  const canConfirm =
+    needsConfirmation &&
+    !stopped &&
+    !unsupported &&
+    !waitsForAgent &&
+    !isAnswering &&
+    composerEnabled
+  const showsSteer =
+    isAnswering &&
+    !stopped &&
+    (!needsConfirmation ||
+      (!failed && readdressed === "agent-not-selected" && unsupported !== null))
+  const sendWith = readdressed && destination && `Send with ${destination}`
+  const send: QueueRow["send"] = canConfirm
+    ? {
+        kind: "confirm",
+        label: sendWith || "Send now",
+        title: sendWith
+          ? `Send this queued message with ${destination}`
+          : "Send this queued message",
+        disabled: draft.isReadingImage,
+      }
+    : showsSteer
+      ? { kind: "steer", disabled: !facts.canSteer }
+      : null
+
+  const note = () => {
+    if (draftConflict) return draftConflict
+    const held = `${entry.agentCommand ? "Command" : "Queued message"} held`
+    // Without a usable model the composer is disabled, and so is Edit.
+    const setUp = !entry.queuedForLocalAgent
+      ? "select a model"
+      : `${agent ? "select" : "reconnect"} your agent`
+    if (stopped)
+      return `${held}. ${canEdit ? "Choose Edit to restore it" : `${capitalize(setUp)} to edit it`}, or remove it.`
+
+    const steps = (message: string) => {
+      const offered = [
+        ...(canConfirm ? [sendWith || "send"] : []),
+        ...(composerEnabled ? [] : [setUp]),
+        ...(canEdit ? ["edit"] : []),
+        `remove ${message}`,
+      ]
+      return offered.length > 2
+        ? `${offered.slice(0, -1).join(", ")}, or ${offered.at(-1)}`
+        : offered.join(" or ")
+    }
+    if (unsupported && currentModel && !waitsForAgent)
+      return unsupported === "image"
+        ? `The selected model does not read images. ${capitalize(steps("this message"))}.`
+        : `The selected model does not have this command. ${capitalize(steps("it"))}.`
+
+    const cause =
+      readdressed &&
+      (!agent
+        ? "your agent is offline"
+        : readdressed === "agent-not-selected"
+          ? "this message was written for your agent"
+          : waitsForAgent
+            ? "this message was written for a different agent or workspace"
+            : "a different agent or workspace is connected")
+    const previousFailed =
+      failed && facts.lastReplyFailed ? "previous reply failed" : null
+    const reasons = [previousFailed, cause].filter(Boolean).join(" and ")
+    const next = waitsForAgent
+      ? `Waiting for ${agent?.info.label ?? "your agent"}.`
+      : isAnswering
+        ? needsConfirmation && `${held} while this reply finishes.`
+        : cause
+          ? `${capitalize(steps("this message"))}.`
+          : previousFailed && facts.canRetry
+            ? `${held} so you can retry, or ${steps("it")}.`
+            : (needsConfirmation || !composerEnabled) &&
+              `${held}. ${capitalize(steps("it"))}.`
+    return (
+      [reasons && `${capitalize(reasons)}.`, next].filter(Boolean).join(" ") ||
+      undefined
+    )
+  }
+  return { note: note(), canEdit, send }
 }
 
 const ContextBadgeContainer = styled.div`
@@ -360,6 +458,8 @@ export type ChatInputProps = {
   }) => void
   disabled?: boolean
   localAgentTransportReady?: boolean
+  lastReplyFailed?: boolean
+  canRetry?: boolean
   questionDrafts?: QuestionDrafts
   placeholder?: string
   contextSQL?: string
@@ -398,6 +498,8 @@ const ConversationInput = forwardRef<ChatInputHandle, ChatInputProps>(
       onCommandNote,
       disabled = false,
       localAgentTransportReady = false,
+      lastReplyFailed = false,
+      canRetry = false,
       questionDrafts,
       placeholder = "Ask a question or request a refinement...",
       contextSQL,
@@ -495,24 +597,31 @@ const ConversationInput = forwardRef<ChatInputHandle, ChatInputProps>(
       [setQueue],
     )
 
-    const fallbackModelLabel = useMemo(() => {
-      if (!currentModel || currentModel === LOCAL_AGENT_MODEL) return null
+    const destination = useMemo(() => {
+      if (!currentModel) return null
+      if (currentModel === LOCAL_AGENT_MODEL)
+        return localAgent?.info.label ?? null
       const option = getAllModelOptions(aiAssistantSettings).find(
         (candidate) => candidate.value === currentModel,
       )
-      return option?.label ?? currentModel
-    }, [aiAssistantSettings, currentModel])
+      return `${option?.label ?? currentModel} via API`
+    }, [aiAssistantSettings, currentModel, localAgent])
 
-    const queueBlocked = queued && queueBlockedReason(queued, selectedAgent)
-    const waitingForBridge =
-      currentModel === LOCAL_AGENT_MODEL && !localAgentTransportReady
-    const holdContext: QueueHoldContext = {
+    const queueDestination: QueueDestination = {
       currentModel,
-      localAgentSessionId: localAgentChannel?.sessionId ?? null,
+      agent: localAgent,
+      agentSessionId: localAgentChannel?.sessionId ?? null,
     }
-    const queuedHold = queued ? getQueueHoldState(queued, holdContext) : null
-    const queuedIsHeld = queuedHold?.isHeld ?? false
-    const queuedCancelled = queuedHold?.cancelled ?? false
+    const queuedHold = queued && getQueueHold(queued, queueDestination)
+    // The shortcut can create the queue. Use the same readiness checks for
+    // both controls, sampling the live transport and image read on activation.
+    const canSteer = (reading: boolean, transportReady: boolean) =>
+      !disabled &&
+      !reading &&
+      !queuedHold?.blocksDispatch &&
+      (currentModel !== LOCAL_AGENT_MODEL || transportReady)
+    const canSteerNow =
+      isAIInProgress && canSteer(isReadingAttachment, localAgentTransportReady)
     const agentCommands = composerModel.usesAgent
       ? (localAgent?.commands ?? [])
       : null
@@ -527,44 +636,43 @@ const ConversationInput = forwardRef<ChatInputHandle, ChatInputProps>(
     )
     const draftCommand = parseCommand(input, runnableCommands)
     const draftIsAgentCommand = draftCommand?.command.source === "agent"
-    const queueEditHint = (() => {
-      if (!queued) return
-      if (isReadingAttachment)
-        return "Wait for the draft images to finish loading before choosing Edit."
-      if (queued.agentCommand && (input !== "" || attachments.length > 0))
-        return "Clear the draft text and remove any draft images, then choose Edit again to restore the queued command."
-      if (draftIsAgentCommand)
-        return "Clear the draft command, then choose Edit to restore the queued message."
-      if (exceedsImageLimit(queued.images.length + attachments.length))
-        return `Remove draft images before editing; a message can contain up to ${MAX_IMAGES} images.`
-    })()
+    const queueRow =
+      queued &&
+      getQueueRow(queued, {
+        ...queueDestination,
+        destination,
+        agentReady: localAgentTransportReady,
+        composerEnabled: !disabled,
+        isAnswering: isAIInProgress,
+        canSteer: canSteerNow,
+        lastReplyFailed,
+        canRetry,
+        draft: {
+          isEmpty: input === "" && attachments.length === 0,
+          isAgentCommand: draftIsAgentCommand,
+          imageCount: attachments.length,
+          isReadingImage: isReadingAttachment,
+        },
+      })
+    const canEditQueued = queueRow?.canEdit === true
 
+    // A message stopped outside the drawer returns to the composer, as it
+    // does when the user stops the reply here.
     useEffect(() => {
       if (
         isAIInProgress ||
-        disabled ||
         !conversationId ||
         !queued ||
         queued.agentCommand ||
-        queuedIsHeld ||
-        queueEditHint ||
+        !wasQueueCancelled(queued) ||
+        !canEditQueued ||
         readingAttachment.current ||
-        !queuedCancelled ||
         !unqueue(conversationId, queued)
       )
         return
       setInput((current) => [queued.text, current].filter(Boolean).join("\n\n"))
       setAttachments((current) => [...queued.images, ...current])
-    }, [
-      isAIInProgress,
-      disabled,
-      conversationId,
-      queued,
-      queuedIsHeld,
-      queuedCancelled,
-      queueEditHint,
-      unqueue,
-    ])
+    }, [isAIInProgress, conversationId, queued, canEditQueued, unqueue])
 
     const clearInput = () => {
       setInput("")
@@ -697,25 +805,17 @@ const ConversationInput = forwardRef<ChatInputHandle, ChatInputProps>(
       const submitted = setQueue((current) => {
         const previous = current[conversationId]
         if (previous?.saving) return current
-        const previousHold = previous
-          ? getQueueHoldState(previous, holdContext)
-          : null
-        if (
-          previous &&
-          !previous.agentCommand &&
-          (previousHold?.blocksDispatch ||
-            queueBlockedReason(previous, selectedAgent))
-        ) {
+        const previousHeld =
+          previous !== undefined &&
+          getQueueHold(previous, queueDestination).blocksDispatch
+        if (previousHeld && !previous.agentCommand) {
           error = "Edit or remove the queued message before sending."
           return current
         }
         if (previous && (agentCommand || previous.agentCommand)) {
-          error =
-            previous.agentCommand &&
-            (previousHold?.blocksDispatch ||
-              queueBlockedReason(previous, selectedAgent))
-              ? "Agent commands must send separately. Edit or remove the held command first."
-              : "Agent commands must send separately."
+          error = previousHeld
+            ? "Agent commands must send separately. Edit or remove the held command first."
+            : "Agent commands must send separately."
           return current
         }
         if (exceedsImageLimit((previous?.images.length ?? 0) + images.length)) {
@@ -865,7 +965,7 @@ const ConversationInput = forwardRef<ChatInputHandle, ChatInputProps>(
     // Takes the queued message back into the input for editing.
     const editQueued = () => {
       if (!conversationId || !queued) return
-      if (queueEditHint || readingAttachment.current) return
+      if (!canEditQueued || readingAttachment.current) return
       if (!unqueue(conversationId, queued)) return
       setInput((current) =>
         current ? `${queued.text}\n\n${current}` : queued.text,
@@ -933,28 +1033,22 @@ const ConversationInput = forwardRef<ChatInputHandle, ChatInputProps>(
         conversationId &&
         queued &&
         (queued.agentCommand ||
-          queuedIsHeld ||
-          queueEditHint ||
+          queued.holdReason ||
+          queuedHold?.readdressed ||
+          !canEditQueued ||
           readingAttachment.current)
       ) {
         // Keep both messages until the user chooses Edit or Remove.
-        // Preserve existing durable holds ("failed"/"retried"/"stopped") while
-        // promoting transient holds to a durable stop hold so clearing
-        // waitingFor or switching models/sessions never auto-dispatches.
+        // Hold it for good: without the reason, dropping waitingFor or
+        // switching models could send it.
         setQueue((current) => {
           if (current[conversationId] !== queued) return current
-          if (hasDurableQueueHold(queued)) {
-            if (!queued.waitingFor) return current
-            const { waitingFor: _waitingFor, ...rest } = queued
-            return { ...current, [conversationId]: rest }
-          }
           const { waitingFor: _waitingFor, ...rest } = queued
           return {
             ...current,
             [conversationId]: {
               ...rest,
-              heldByStop: true,
-              holdReason: "stopped",
+              holdReason: queued.holdReason ?? "stopped",
             },
           }
         })
@@ -966,18 +1060,10 @@ const ConversationInput = forwardRef<ChatInputHandle, ChatInputProps>(
 
     // Explicitly confirms sending a held queued message to the active destination.
     const confirmSendQueued = () => {
-      if (!conversationId || !queued) return
-      if (
-        disabled ||
-        readingAttachment.current ||
-        queueBlocked ||
-        waitingForBridge
-      )
-        return
+      if (!conversationId || !queued || readingAttachment.current) return
       setQueue((current) => {
         if (current[conversationId] !== queued) return current
         const {
-          heldByStop: _heldByStop,
           holdReason: _holdReason,
           waitingFor: _waitingFor,
           preparationFailed: _preparationFailed,
@@ -997,14 +1083,6 @@ const ConversationInput = forwardRef<ChatInputHandle, ChatInputProps>(
       })
     }
 
-    // The shortcut can create the queue. Use the same readiness checks for
-    // both controls, sampling the live transport and image read on activation.
-    const canSteer = (reading: boolean, transportReady: boolean) =>
-      !disabled &&
-      !queueBlocked &&
-      !reading &&
-      !queuedHold?.blocksDispatch &&
-      (currentModel !== LOCAL_AGENT_MODEL || transportReady)
     const sendQueuedNow = () => {
       if (
         canSteer(
@@ -1015,90 +1093,13 @@ const ConversationInput = forwardRef<ChatInputHandle, ChatInputProps>(
         steerOperation()
     }
 
-    const canConfirmQueued = Boolean(
-      !isAIInProgress &&
-        !disabled &&
-        !queueBlocked &&
-        !waitingForBridge &&
-        queuedHold?.canConfirm,
-    )
-    const newDestination = queuedHold?.agentNotSelected
-      ? fallbackModelLabel && `${fallbackModelLabel} via API`
-      : queuedHold?.agentSessionMismatch && localAgentChannel?.info.label
-    const confirmSendLabel = newDestination
-      ? `Send with ${newDestination}`
-      : "Send now"
-    const confirmSendTitle = newDestination
-      ? `Send this queued message with ${newDestination}`
-      : "Send this queued message"
-
-    const onSendNow =
-      isAIInProgress &&
-      !queuedHold?.heldByStop &&
-      !queuedHold?.heldByFailure &&
-      !queuedHold?.heldAfterRetry &&
-      !queuedHold?.agentSessionMismatch &&
-      !queuedHold?.cancelled &&
-      (!queuedHold?.agentNotSelected || Boolean(queueBlocked))
-        ? sendQueuedNow
-        : canConfirmQueued
-          ? confirmSendQueued
-          : undefined
-    const sendNowDisabled = isAIInProgress
-      ? !canSteer(isReadingAttachment, localAgentTransportReady)
-      : disabled || isReadingAttachment
     const showDraftShortcut =
-      isAIInProgress &&
+      canSteerNow &&
       hasDraft &&
-      onSendNow &&
-      !sendNowDisabled &&
       !sendingImmediately &&
-      !queueEditHint &&
+      (!queued || canEditQueued) &&
       draftCommand?.command.source !== "console" &&
       (attachments.length === 0 || acceptsImages)
-    const queueBlockedText = (() => {
-      if (!queued || !queuedHold) return undefined
-      if (queueEditHint) return queueEditHint
-      const itemLabel = queued.agentCommand ? "Command" : "Queued message"
-      const agentLabel = localAgentChannel?.info.label ?? "your agent"
-      if (queuedHold.heldByStop) {
-        return `${itemLabel} held. Choose Edit to restore it, or remove it.`
-      }
-      if (queueBlocked) return queueBlocked
-      if (queuedHold.agentNotSelected || queuedHold.agentSessionMismatch) {
-        const cause = !localAgentChannel
-          ? "your agent is offline"
-          : queuedHold.agentNotSelected
-            ? "this message was written for your agent"
-            : waitingForBridge
-              ? "this message was written for a different agent or workspace"
-              : "a different agent or workspace is connected"
-        const sentence = queuedHold.heldByFailure
-          ? `Previous reply failed and ${cause}.`
-          : `${cause[0].toUpperCase()}${cause.slice(1)}.`
-        if (waitingForBridge) return `${sentence} Waiting for ${agentLabel}.`
-        const action =
-          !disabled && newDestination
-            ? `Send with ${newDestination}`
-            : `${localAgentChannel ? "Select" : "Reconnect"} your agent`
-        return `${sentence} ${action}, edit, or remove this message.`
-      }
-      if (queuedHold.heldByFailure) {
-        return waitingForBridge
-          ? `Previous reply failed. Waiting for ${agentLabel}.`
-          : `Previous reply failed. ${itemLabel} held so you can retry, or send, edit, or remove it.`
-      }
-      if (queuedHold.heldAfterRetry) {
-        if (waitingForBridge) return `Waiting for ${agentLabel}.`
-        return isAIInProgress
-          ? `${itemLabel} held while this reply finishes.`
-          : `${itemLabel} held. Send, edit, or remove it.`
-      }
-      if (waitingForBridge) {
-        return `Waiting for ${agentLabel}.`
-      }
-      return undefined
-    })()
     const combinedSendHintId = useId()
     const combinedSendHint =
       queued && showDraftShortcut
@@ -1176,18 +1177,24 @@ const ConversationInput = forwardRef<ChatInputHandle, ChatInputProps>(
           }
         }}
       >
-        {queued && (!sendingImmediately || attachError) && (
+        {queued && queueRow && (!sendingImmediately || attachError) && (
           <QueuedMessage
             text={queued.text}
             imageCount={queued.images.length}
             removeOnly={Boolean(question)}
-            onSendNow={onSendNow}
-            sendNowLabel={canConfirmQueued ? confirmSendLabel : undefined}
-            sendNowTitle={canConfirmQueued ? confirmSendTitle : undefined}
-            sendNowDisabled={sendNowDisabled}
-            showShortcut={isAIInProgress && !hasDraft && !sendNowDisabled}
-            blockedReason={queueBlockedText}
-            editDisabled={Boolean(queueEditHint)}
+            onSendNow={
+              queueRow.send?.kind === "steer"
+                ? sendQueuedNow
+                : queueRow.send
+                  ? confirmSendQueued
+                  : undefined
+            }
+            sendNowLabel={queueRow.send?.label}
+            sendNowTitle={queueRow.send?.title}
+            sendNowDisabled={queueRow.send?.disabled ?? true}
+            showShortcut={canSteerNow && !hasDraft}
+            blockedReason={queueRow.note}
+            editDisabled={!canEditQueued}
             onEdit={editQueued}
             onRemove={() => conversationId && unqueue(conversationId, queued)}
           />

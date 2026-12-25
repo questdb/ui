@@ -20,9 +20,11 @@ import { EXPECTED_MCP_VERSION } from "../../../utils/mcp/protocolVersion"
 import type { EffortControl } from "./ComposerControls/modelOptions"
 import {
   ChatInput,
-  getQueueHoldState,
+  getQueueHold,
+  getQueueRow,
   type ChatQueue,
   type QueuedEntry,
+  type QueueRowFacts,
 } from "./ChatInput"
 
 let composerEffort: EffortControl | null = null
@@ -283,7 +285,7 @@ it("keeps a draft agent command separate from an ordinary queue on Edit and Stop
   // Then neither recovery path merges the text, and the command can still be sent alone
   expect(view.submitted()).toMatchObject({
     text: "Explain the sample",
-    heldByStop: true,
+    holdReason: "stopped",
   })
   expect(input).toHaveValue("/summary formatting")
   await userEvent.click(
@@ -1001,159 +1003,305 @@ const abortedSignal = () => {
   return controller.signal
 }
 
-it.each([
-  {
-    name: "unheld API message",
-    entry: baseEntry({ queuedForLocalAgent: false }),
-    context: { currentModel: "openai:gpt-5-mini", localAgentSessionId: null },
-    expected: {
-      hasDurableHold: false,
-      isHeld: false,
-      blocksDispatch: false,
-      canConfirm: false,
-    },
-  },
-  {
-    name: "same local agent session reconnect",
-    entry: baseEntry({
-      queuedForLocalAgent: true,
-      queuedForAgentSessionId: "session-a",
-    }),
-    context: {
-      currentModel: LOCAL_AGENT_MODEL,
-      localAgentSessionId: "session-a",
-    },
-    expected: {
-      hasDurableHold: false,
-      agentSessionMismatch: false,
-      isHeld: false,
-      blocksDispatch: false,
-      canConfirm: false,
-    },
-  },
-  {
-    name: "different local agent or workspace session",
-    entry: baseEntry({
-      queuedForLocalAgent: true,
-      queuedForAgentSessionId: "session-a",
-    }),
-    context: {
-      currentModel: LOCAL_AGENT_MODEL,
-      localAgentSessionId: "session-b",
-    },
-    expected: {
-      hasDurableHold: false,
-      agentSessionMismatch: true,
-      isHeld: true,
-      blocksDispatch: true,
-      canConfirm: true,
-    },
-  },
-  {
-    name: "agent offline fallback to API model",
-    entry: baseEntry({
-      queuedForLocalAgent: true,
-      queuedForAgentSessionId: "session-a",
-    }),
-    context: { currentModel: "openai:gpt-5-mini", localAgentSessionId: null },
-    expected: {
-      hasDurableHold: false,
-      agentNotSelected: true,
-      isHeld: true,
-      blocksDispatch: true,
-      canConfirm: true,
-    },
-  },
-  {
-    name: "held by failed turn",
-    entry: baseEntry({ holdReason: "failed" }),
-    context: { currentModel: "openai:gpt-5-mini", localAgentSessionId: null },
-    expected: {
-      hasDurableHold: true,
-      heldByFailure: true,
-      isHeld: true,
-      blocksDispatch: true,
-      canConfirm: true,
-    },
-  },
-  {
-    name: "waiting on just-settled failed turn signal",
-    entry: baseEntry(),
-    context: {
-      currentModel: "openai:gpt-5-mini",
-      localAgentSessionId: null,
-      failedTurn: true,
-    },
-    expected: {
-      hasDurableHold: false,
-      heldByFailure: true,
-      isHeld: true,
-      blocksDispatch: true,
-      canConfirm: true,
-    },
-  },
-  {
-    name: "held neutrally after retry replaced failed turn",
-    entry: baseEntry({ holdReason: "retried" }),
-    context: { currentModel: "openai:gpt-5-mini", localAgentSessionId: null },
-    expected: {
-      hasDurableHold: true,
-      heldByFailure: false,
-      heldAfterRetry: true,
-      isHeld: true,
-      blocksDispatch: true,
-      canConfirm: true,
-    },
-  },
-  {
-    name: "held by stop",
-    entry: baseEntry({ heldByStop: true, holdReason: "stopped" }),
-    context: { currentModel: "openai:gpt-5-mini", localAgentSessionId: null },
-    expected: {
-      hasDurableHold: true,
-      heldByStop: true,
-      isHeld: true,
-      blocksDispatch: true,
-      canConfirm: false,
-    },
-  },
-  {
-    name: "cancelled ordinary message pending auto-restore",
-    entry: baseEntry({ waitingFor: abortedSignal() }),
-    context: { currentModel: "openai:gpt-5-mini", localAgentSessionId: null },
-    expected: {
-      hasDurableHold: false,
-      cancelled: true,
-      heldByStop: false,
-      isHeld: false,
-      blocksDispatch: true,
-      canConfirm: false,
-    },
-  },
-  {
-    name: "cancelled agent command",
-    entry: baseEntry({ agentCommand: true, waitingFor: abortedSignal() }),
-    context: {
-      currentModel: LOCAL_AGENT_MODEL,
-      localAgentSessionId: "session-a",
-    },
-    expected: {
-      hasDurableHold: false,
-      cancelled: true,
-      heldByStop: true,
-      isHeld: true,
-      blocksDispatch: true,
-      canConfirm: false,
-    },
-  },
-])("classifies queue hold state: $name", ({ entry, context, expected }) => {
-  // Given a queued entry and active destination context
-  // When evaluating unified hold state
-  const state = getQueueHoldState(entry, context)
+const queuedAgent = {
+  ...fakeChannel("agent", undefined, { label: "Agent A" }).getSnapshot(),
+  state: "ready",
+} as LocalAgentSnapshot
 
-  // Then dispatch, confirmation, and specific hold flags match
-  expect(state).toMatchObject(expected)
-})
+// An idle chat with a usable model and an empty draft.
+const rowFacts: Omit<QueueRowFacts, "currentModel" | "agent"> = {
+  agentSessionId: "session-a",
+  destination: "Agent A",
+  agentReady: true,
+  composerEnabled: true,
+  isAnswering: false,
+  canSteer: false,
+  lastReplyFailed: false,
+  canRetry: false,
+  draft: {
+    isEmpty: true,
+    isAgentCommand: false,
+    imageCount: 0,
+    isReadingImage: false,
+  },
+}
+const onAgent = {
+  ...rowFacts,
+  currentModel: LOCAL_AGENT_MODEL,
+  agent: queuedAgent,
+}
+const onOtherAgent = {
+  ...onAgent,
+  agent: { ...queuedAgent, info: { ...queuedAgent.info, label: "Agent B" } },
+  agentSessionId: "session-b",
+  destination: "Agent B",
+}
+const agentGone = { agent: null, agentSessionId: null, agentReady: false }
+const onApi = {
+  ...rowFacts,
+  ...agentGone,
+  currentModel: "openai:gpt-5-mini",
+  destination: "GPT 5 Mini via API",
+}
+const noModel = {
+  ...rowFacts,
+  ...agentGone,
+  currentModel: null,
+  destination: null,
+  composerEnabled: false,
+}
+const answering = { isAnswering: true }
+const replyFailed = { lastReplyFailed: true, canRetry: true }
+const forAgent = {
+  queuedForLocalAgent: true,
+  queuedForAgentSessionId: "session-a",
+}
+const command = { ...forAgent, text: "/summary", agentCommand: true }
+const image = {
+  ...forAgent,
+  images: [{ mimeType: "image/png" as const, data: "eA==" }],
+}
+const failed = { holdReason: "failed" as const }
+const stopped = { holdReason: "stopped" as const }
+
+type QueueRowCase = [
+  name: string,
+  entry: Partial<QueuedEntry>,
+  facts: QueueRowFacts,
+  note: string | undefined,
+  // The label of an enabled button that sends, or how it is not offered.
+  send: string | null,
+  // Whether it can be edited, and whether it stays until the user acts.
+  but?: { canEdit?: boolean; held?: boolean },
+]
+
+it.each<QueueRowCase>([
+  // Nothing holds it: it goes when the answer ends
+  ["for the API", {}, onApi, undefined, null, { held: false }],
+  [
+    "for the same agent session",
+    forAgent,
+    onAgent,
+    undefined,
+    null,
+    { held: false },
+  ],
+  [
+    "while the agent answers",
+    forAgent,
+    { ...onAgent, ...answering, canSteer: true },
+    undefined,
+    "steer",
+    { held: false },
+  ],
+  [
+    "while the agent reconnects",
+    command,
+    { ...onAgent, agentReady: false },
+    "Waiting for Agent A.",
+    null,
+    { held: false },
+  ],
+  [
+    "while the agent has not reported its commands",
+    command,
+    { ...onAgent, agent: { ...queuedAgent, state: "starting", commands: [] } },
+    "Waiting for Agent A.",
+    null,
+  ],
+  // Its agent is not the one selected
+  [
+    "for another agent session",
+    forAgent,
+    onOtherAgent,
+    "A different agent or workspace is connected. Send with Agent B, edit, or remove this message.",
+    "Send with Agent B",
+  ],
+  [
+    "for another agent session while a reply runs",
+    { ...forAgent, ...failed },
+    { ...onOtherAgent, ...answering },
+    "A different agent or workspace is connected. Queued message held while this reply finishes.",
+    null,
+  ],
+  [
+    "for another agent session, reconnecting",
+    forAgent,
+    { ...onOtherAgent, agentReady: false },
+    "This message was written for a different agent or workspace. Waiting for Agent B.",
+    null,
+  ],
+  [
+    "for an offline agent",
+    forAgent,
+    onApi,
+    "Your agent is offline. Send with GPT 5 Mini via API, edit, or remove this message.",
+    "Send with GPT 5 Mini via API",
+  ],
+  [
+    "for an offline agent while an API model answers",
+    { ...forAgent, ...failed },
+    { ...onApi, ...answering },
+    "Your agent is offline. Queued message held while this reply finishes.",
+    null,
+  ],
+  [
+    "for an offline agent whose reply failed",
+    { ...forAgent, ...failed },
+    { ...onApi, ...replyFailed },
+    "Previous reply failed and your agent is offline. Send with GPT 5 Mini via API, edit, or remove this message.",
+    "Send with GPT 5 Mini via API",
+  ],
+  // The selected model lacks what the message needs
+  [
+    "command for an API model",
+    command,
+    onApi,
+    "The selected model does not have this command. Edit or remove it.",
+    null,
+  ],
+  [
+    "image for an API model",
+    image,
+    { ...onApi, ...answering },
+    "The selected model does not read images. Edit or remove this message.",
+    "disabled",
+  ],
+  // No model can be used, so the composer is disabled
+  [
+    "with no model",
+    forAgent,
+    noModel,
+    "Your agent is offline. Reconnect your agent or remove this message.",
+    null,
+    { canEdit: false },
+  ],
+  [
+    "with no model and the agent connected",
+    forAgent,
+    { ...noModel, agent: queuedAgent },
+    "This message was written for your agent. Select your agent or remove this message.",
+    null,
+    { canEdit: false },
+  ],
+  [
+    "command with no model, beside a draft",
+    command,
+    { ...noModel, draft: { ...rowFacts.draft, isEmpty: false } },
+    "Your agent is offline. Reconnect your agent or remove this message.",
+    null,
+    { canEdit: false },
+  ],
+  [
+    "image with no model",
+    image,
+    noModel,
+    "Your agent is offline. Reconnect your agent or remove this message.",
+    null,
+    { canEdit: false },
+  ],
+  [
+    "for the API with no model",
+    failed,
+    noModel,
+    "Queued message held. Select a model or remove it.",
+    null,
+    { canEdit: false },
+  ],
+  [
+    "stopped, with no model",
+    { ...command, ...stopped },
+    noModel,
+    "Command held. Reconnect your agent to edit it, or remove it.",
+    null,
+    { canEdit: false },
+  ],
+  // The reply it waited for failed
+  [
+    "after a failed reply",
+    failed,
+    { ...onApi, ...replyFailed },
+    "Previous reply failed. Queued message held so you can retry, or send, edit, or remove it.",
+    "Send now",
+  ],
+  [
+    "after a failed reply that cannot be retried",
+    failed,
+    { ...onApi, lastReplyFailed: true },
+    "Previous reply failed. Queued message held. Send, edit, or remove it.",
+    "Send now",
+  ],
+  [
+    "after a failed reply, reconnecting",
+    failed,
+    { ...onAgent, lastReplyFailed: true, agentReady: false },
+    "Previous reply failed. Waiting for Agent A.",
+    null,
+  ],
+  [
+    "while a reply follows the failed one",
+    failed,
+    { ...onApi, ...answering },
+    "Queued message held while this reply finishes.",
+    null,
+  ],
+  [
+    "once a reply followed the failed one",
+    failed,
+    onApi,
+    "Queued message held. Send, edit, or remove it.",
+    "Send now",
+  ],
+  // The user stopped the reply it waited for: only Edit brings it back
+  [
+    "stopped",
+    stopped,
+    onApi,
+    "Queued message held. Choose Edit to restore it, or remove it.",
+    null,
+  ],
+  [
+    "cancelled command",
+    { ...command, waitingFor: abortedSignal() },
+    onAgent,
+    "Command held. Choose Edit to restore it, or remove it.",
+    null,
+  ],
+  [
+    "cancelled message of an offline agent",
+    { ...forAgent, waitingFor: abortedSignal() },
+    onApi,
+    "Queued message held. Choose Edit to restore it, or remove it.",
+    null,
+  ],
+  [
+    "cancelled message with another agent connected",
+    { ...forAgent, waitingFor: abortedSignal() },
+    onOtherAgent,
+    "Queued message held. Choose Edit to restore it, or remove it.",
+    null,
+  ],
+])(
+  "says why a queued message waits and offers only what works: %s",
+  (_name, entry, facts, note, send, { canEdit = true, held = true } = {}) => {
+    // Given a queued entry and the state of the chat
+    const queued = baseEntry(entry)
+
+    // When deciding what its row shows
+    const row = getQueueRow(queued, facts)
+
+    // Then the reason, the actions and the destination agree
+    const shown =
+      row.send && (row.send.disabled ? "disabled" : (row.send.label ?? "steer"))
+    expect({ note: row.note, send: shown, canEdit: row.canEdit }).toEqual({
+      note,
+      send,
+      canEdit,
+    })
+    // And it goes by itself only when nothing holds it
+    expect(getQueueHold(queued, facts).blocksDispatch).toBe(held)
+  },
+)
 
 it("holds a local-agent prompt on agent/workspace session mismatch until confirmed", async () => {
   // Given a prompt queued for Agent A
@@ -1200,37 +1348,20 @@ it("holds a local-agent prompt on agent/workspace session mismatch until confirm
   })
 })
 
-it("shows neutral confirmation copy for a queued message held after Retry", async () => {
-  // Given a queued message transitioned to a neutral post-retry hold
-  const retriedQueue: ChatQueue = {
-    c1: baseEntry({ text: "Follow-up after retry", holdReason: "retried" }),
-  }
+it("sends a message held after a failed reply only once the user confirms", async () => {
+  // Given a message whose earlier reply failed, while a retry runs
   configure(AIOperationStatus.Processing, "openai:gpt-5-mini")
-  const view = renderInput(null, undefined, undefined, retriedQueue)
-
-  // When Retry is still running
-  expect(getHook("chat-queued-message")).toHaveTextContent(
-    "Queued message held while this reply finishes.",
-  )
-  expect(getHook("chat-queued-message")).not.toHaveTextContent(
-    "Previous reply failed",
-  )
+  const view = renderInput(null, undefined, undefined, {
+    c1: baseEntry({ text: "Follow-up after retry", holdReason: "failed" }),
+  })
   expect(queryHook("chat-queued-send-now")).not.toBeInTheDocument()
 
-  // Then once Retry completes, neutral confirmation copy and Send now are shown
+  // When the retry ends and the user sends the message
   configure(null, "openai:gpt-5-mini")
   view.rerender(null)
-  expect(getHook("chat-queued-message")).toHaveTextContent(
-    "Queued message held. Send, edit, or remove it.",
-  )
-  expect(getHook("chat-queued-message")).not.toHaveTextContent(
-    "Previous reply failed",
-  )
-  const sendNow = screen.getByRole("button", { name: "Send now" })
-  expect(sendNow).toBeEnabled()
+  await userEvent.click(screen.getByRole("button", { name: "Send now" }))
 
-  // And confirming clears holdReason so the message can dispatch
-  await userEvent.click(sendNow)
+  // Then nothing holds it any more
   expect(view.submitted()).toMatchObject({
     text: "Follow-up after retry",
     queuedForLocalAgent: false,
@@ -1251,7 +1382,7 @@ it.each([
         queuedForAgentSessionId: "session-a",
         waitingFor: abortedSignal(),
       }),
-    expected: { heldByStop: true, holdReason: "stopped" as const },
+    expected: "stopped",
   },
   {
     name: "promotes offline-fallback hold to a durable stop hold",
@@ -1264,7 +1395,7 @@ it.each([
         queuedForAgentSessionId: "session-a",
         waitingFor: new AbortController().signal,
       }),
-    expected: { heldByStop: true, holdReason: "stopped" as const },
+    expected: "stopped",
   },
   {
     name: "promotes session-mismatch hold to a durable stop hold",
@@ -1281,7 +1412,7 @@ it.each([
         queuedForAgentSessionId: "session-a",
         waitingFor: new AbortController().signal,
       }),
-    expected: { heldByStop: true, holdReason: "stopped" as const },
+    expected: "stopped",
   },
   {
     name: "preserves durable failed hold while clearing waitingFor",
@@ -1293,19 +1424,7 @@ it.each([
         holdReason: "failed",
         waitingFor: new AbortController().signal,
       }),
-    expected: { heldByStop: undefined, holdReason: "failed" as const },
-  },
-  {
-    name: "preserves durable retried hold while clearing waitingFor",
-    currentModel: "openai:gpt-5-mini",
-    channel: () => null,
-    entry: () =>
-      baseEntry({
-        text: "Follow-up after retry",
-        holdReason: "retried",
-        waitingFor: new AbortController().signal,
-      }),
-    expected: { heldByStop: undefined, holdReason: "retried" as const },
+    expected: "failed",
   },
 ])(
   "Stop in ChatInput $name",
@@ -1321,7 +1440,6 @@ it.each([
     // Then the entry carries the expected durable hold with no stale waitingFor
     expect(abortOperation).toHaveBeenCalledOnce()
     expect(view.submitted()?.waitingFor).toBeUndefined()
-    expect(view.submitted()?.heldByStop).toBe(expected.heldByStop)
-    expect(view.submitted()?.holdReason).toBe(expected.holdReason)
+    expect(view.submitted()?.holdReason).toBe(expected)
   },
 )

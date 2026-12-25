@@ -2749,3 +2749,46 @@ it("keeps a message queued for the agent held after the user stops an API model'
   expect(first.prompts()).toHaveLength(1)
   expect(second.prompts()).toHaveLength(0)
 })
+
+it.each(["an API model", "another agent"] as const)(
+  "returns a message stopped outside the drawer to the composer when %s takes over before it opens",
+  async (successor) => {
+    // Given a follow-up queued for the agent and the drawer closed
+    const { first, replace } = await openNotebookChat()
+    await sendMessage("Analyze the trades table.")
+    await waitFor(() => expect(first.prompts()).toHaveLength(1))
+    const [turn1] = first.prompts()
+    await sendMessage("Keep this follow-up.")
+    await userEvent.click(getByHook("chat-window-close"))
+
+    // When the user stops the reply outside the drawer and the agent is gone
+    // by the time they open the chat
+    await userEvent.click(getByHook("ai-status-stop"))
+    await endCancelled(first, turn1)
+    const replacement =
+      successor === "another agent"
+        ? await replace({
+            id: "other",
+            label: "Other agent",
+            cwd: "/tmp/other",
+          })
+        : null
+    if (!replacement)
+      await userEvent.click(
+        screen.getByRole("button", { name: "Disconnect fake bridge" }),
+      )
+    await userEvent.click(
+      screen.getByRole("button", { name: "Open sample chat" }),
+    )
+
+    // Then nothing offers to send it, and it is a draft again
+    await waitFor(() =>
+      expect(getByHook("chat-input-textarea")).toHaveValue(
+        "Keep this follow-up.",
+      ),
+    )
+    expect(queryByHook("chat-queued-message")).not.toBeInTheDocument()
+    expect(replacement?.prompts() ?? []).toHaveLength(0)
+    expect(fetch).not.toHaveBeenCalled()
+  },
+)

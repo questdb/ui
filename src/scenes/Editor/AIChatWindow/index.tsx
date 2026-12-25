@@ -52,6 +52,7 @@ import {
 } from "../Monaco/utils"
 import { trimSemicolonForDisplay } from "../../../providers/AIConversationProvider/utils"
 import {
+  AIOperationStatus,
   isBlockingAIStatus,
   useAIStatus,
 } from "../../../providers/AIStatusProvider"
@@ -62,9 +63,7 @@ import { ChatMessages } from "./ChatMessages"
 import type { QuestionDrafts } from "./QuestionCard"
 import {
   ChatInput,
-  getQueueHoldState,
-  hasDurableQueueHold,
-  queueBlockedReason,
+  getQueueHold,
   wasQueueCancelled,
   type QueuedEntry,
   type ChatInputHandle,
@@ -604,13 +603,10 @@ const AIChatWindow: React.FC = () => {
     failedTurn: { signal: AbortSignal; conversationId: string | null },
   ) =>
     !entry.saving &&
-    !entry.heldByStop &&
-    entry.holdReason !== "stopped" &&
-    !(entry.agentCommand && wasQueueCancelled(entry)) &&
+    entry.holdReason === undefined &&
+    !wasQueueCancelled(entry) &&
     (entry.waitingFor === failedTurn.signal ||
-      (failedTurn.conversationId === id &&
-        (entry.holdReason === "retried" ||
-          (!entry.holdReason && !entry.waitingFor))))
+      (failedTurn.conversationId === id && !entry.waitingFor))
   const isWaitingOnFailedTurn = (id: string, entry: QueuedEntry) =>
     (entry.waitingFor !== undefined &&
       failedSignalsRef.current.has(entry.waitingFor)) ||
@@ -631,40 +627,18 @@ const AIChatWindow: React.FC = () => {
       return
     }
     const failedTurn = operationFailed ? lastBlockingTurnRef.current : null
-    if (failedTurn) {
-      failedSignalsRef.current.add(failedTurn.signal)
-    }
     lastBlockingTurnRef.current = null
+    if (!failedTurn) return
+    failedSignalsRef.current.add(failedTurn.signal)
     setChatQueue((current) => {
       let changed = false
       const next: ChatQueue = {}
       for (const [id, entry] of Object.entries(current)) {
-        if (
-          !entry.saving &&
-          entry.agentCommand &&
-          wasQueueCancelled(entry) &&
-          !hasDurableQueueHold(entry)
-        ) {
-          // Promote cancelled agent commands (e.g. stopped via
-          // AIStatusIndicator while the drawer was closed) to a durable stop hold.
-          const { waitingFor: _waitingFor, ...rest } = entry
-          next[id] = {
-            ...rest,
-            heldByStop: true,
-            holdReason: "stopped",
-          }
-          changed = true
-        } else if (
-          failedTurn &&
-          shouldHoldForFailedTurn(id, entry, failedTurn) &&
-          (entry.holdReason !== "failed" || entry.waitingFor !== undefined)
-        ) {
-          const { waitingFor: _waitingFor, ...rest } = entry
-          next[id] = { ...rest, holdReason: "failed" }
-          changed = true
-        } else {
-          next[id] = entry
-        }
+        next[id] = entry
+        if (!shouldHoldForFailedTurn(id, entry, failedTurn)) continue
+        const { waitingFor: _waitingFor, ...rest } = entry
+        next[id] = { ...rest, holdReason: "failed" }
+        changed = true
       }
       return changed ? next : current
     })
@@ -677,10 +651,10 @@ const AIChatWindow: React.FC = () => {
   ])
 
   const canDispatchQueued = (id: string, entry: QueuedEntry) => {
-    const hold = getQueueHoldState(entry, {
+    const { blocksDispatch } = getQueueHold(entry, {
       currentModel,
-      localAgentSessionId: localAgentChannel?.sessionId ?? null,
-      failedTurn: isWaitingOnFailedTurn(id, entry),
+      agent: localAgentChannel?.getSnapshot() ?? null,
+      agentSessionId: localAgentChannel?.sessionId ?? null,
     })
     return (
       canUse &&
@@ -690,15 +664,10 @@ const AIChatWindow: React.FC = () => {
       !isOperationBlocking() &&
       !getOperationSignal().aborted &&
       !entry.saving &&
-      !hold.blocksDispatch &&
+      !blocksDispatch &&
+      !isWaitingOnFailedTurn(id, entry) &&
       (currentModel !== LOCAL_AGENT_MODEL ||
-        hasReadyLocalAgent(localAgentChannel)) &&
-      queueBlockedReason(
-        entry,
-        currentModel === LOCAL_AGENT_MODEL
-          ? (localAgentChannel?.getSnapshot() ?? null)
-          : null,
-      ) === null
+        hasReadyLocalAgent(localAgentChannel))
     )
   }
 
@@ -795,7 +764,7 @@ const AIChatWindow: React.FC = () => {
             const { waitingFor: _waitingFor, ...rest } = entry
             return {
               ...current,
-              [id]: { ...rest, heldByStop: true, holdReason: "stopped" },
+              [id]: { ...rest, holdReason: "stopped" },
             }
           })
           // If the entry changed while waiting, reconsider the queue.
@@ -1107,6 +1076,23 @@ const AIChatWindow: React.FC = () => {
     return `Retry with ${model?.label ?? currentModel} via API`
   }
 
+  // Matches when the chat shows an enabled Retry, for a queued message's note.
+  const { visibleEntries, lastVisibleUserIndex } = useMemo(
+    () => projectConversationTurns(messages),
+    [messages],
+  )
+  const lastEntry = visibleEntries.at(-1)
+  const lastReplyError =
+    lastEntry?.type === "assistantTurn"
+      ? lastEntry.anchorMessage.error
+      : undefined
+  const canRetry =
+    Boolean(lastReplyError) &&
+    lastVisibleUserIndex >= 0 &&
+    !isStreaming &&
+    !isBlockingAIStatus(aiStatus) &&
+    !getRetryDisabledReason(messages[lastVisibleUserIndex])
+
   const handleRetry = async (userMessageId: string) => {
     if (!conversationId || isOperationBlocking()) return
     const active = getChatDispatchState(conversationId)
@@ -1260,19 +1246,6 @@ const AIChatWindow: React.FC = () => {
         {
           replaceOnRetry: replacedIds,
           onUserMessageAccepted: () => {
-            // Once the failed turn is replaced by the retry, keep any queued
-            // follow-up held neutrally rather than repeating stale failure copy.
-            setChatQueue((current) => {
-              const entry = current[conversationId]
-              if (!entry || entry.saving || entry.holdReason !== "failed") {
-                return current
-              }
-              const { waitingFor: _waitingFor, ...rest } = entry
-              return {
-                ...current,
-                [conversationId]: { ...rest, holdReason: "retried" },
-              }
-            })
             // Commands after the failure now precede the replacement request.
             setCommandNotes((current) => {
               const notes = current[conversationId]
@@ -1533,6 +1506,11 @@ const AIChatWindow: React.FC = () => {
                 onCommandNote={addCommandNote}
                 disabled={!canUse}
                 localAgentTransportReady={localAgentTransportReady}
+                lastReplyFailed={
+                  Boolean(lastReplyError) &&
+                  lastReplyError !== AIOperationStatus.Aborted
+                }
+                canRetry={canRetry}
                 questionDrafts={questionDrafts.current}
                 placeholder={getPlaceholder()}
                 contextSQL={queryInfo.queryText}
