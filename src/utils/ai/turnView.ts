@@ -1,5 +1,8 @@
 import type { ConversationMessage } from "../../providers/AIConversationProvider/types"
-import { startsConversationTurn } from "../../providers/AIConversationProvider/utils"
+import {
+  isUnchangedSuggestion,
+  startsConversationTurn,
+} from "../../providers/AIConversationProvider/utils"
 import { AIOperationStatus } from "../../providers/AIStatusProvider"
 import type {
   ContentSlice,
@@ -96,24 +99,22 @@ export function projectConversationTurns(
   }
 }
 
+// The suggestion that waits for the user's decision. Only the newest one can:
+// a later suggestion replaces an undecided one, also when it goes back to the
+// accepted query.
 export function getLastTurnWithUnactionedDiff(
   messages: ConversationMessage[],
 ): ConversationMessage | null {
   const { turns } = projectConversationTurns(messages)
-  for (let i = turns.length - 1; i >= 0; i--) {
-    const anchor = turns[i].anchorMessage
-    if (
-      !anchor.hideFromUI &&
-      anchor.sql !== undefined &&
-      anchor.previousSQL !== undefined &&
-      anchor.sql.trim() !== anchor.previousSQL.trim() &&
-      !anchor.isAccepted &&
-      !anchor.isRejected
-    ) {
-      return anchor
-    }
-  }
-  return null
+  const newest = turns.findLast(
+    ({ anchorMessage }) => !anchorMessage.hideFromUI && anchorMessage.sql,
+  )?.anchorMessage
+  return newest?.previousSQL !== undefined &&
+    !newest.isAccepted &&
+    !newest.isRejected &&
+    !isUnchangedSuggestion(newest)
+    ? newest
+    : null
 }
 
 export function getScrollLength(

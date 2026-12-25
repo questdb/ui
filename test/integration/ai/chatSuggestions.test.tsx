@@ -667,6 +667,75 @@ it.each(["Control", "Meta"])(
   },
 )
 
+it.each([
+  { repeated: "right away", later: [{ sql: "SELECT 1;" }], shown: "SELECT 1" },
+  {
+    repeated: "after an undecided one",
+    later: [{ sql: "SELECT 2;" }, { sql: "SELECT 1;" }],
+    shown: "SELECT 1",
+  },
+  {
+    repeated: "never, but another one is accepted after an undecided one",
+    later: [{ sql: "SELECT 2;" }, { sql: "SELECT 3;", isAccepted: true }],
+    shown: "SELECT 3",
+  },
+])(
+  "asks for no decision in the preview of an accepted query (suggested again: $repeated)",
+  async ({ later, shown }) => {
+    // Given an accepted query and the suggestions after it, the shown one last
+    const chat = await seedChat("Query", {
+      currentSQL: shown,
+      messages: [
+        { sql: "SELECT 1;", previousSQL: "", isAccepted: true },
+        ...later.map((message) => ({ ...message, previousSQL: "SELECT 1" })),
+      ].flatMap((message, index) => [
+        {
+          id: `request-${index}`,
+          role: "user" as const,
+          content: "Suggest a query.",
+          timestamp: Date.now(),
+        },
+        {
+          id: `suggestion-${index}`,
+          role: "assistant" as const,
+          content: "Here it is.",
+          timestamp: Date.now(),
+          ...message,
+        },
+      ]),
+    })
+    editorAdapter.overrides = {
+      activeBuffer: {
+        id: 42,
+        label: "AI Suggestion",
+        position: 0,
+        value: "",
+        isPreviewBuffer: true,
+        previewContent: {
+          type: "diff",
+          original: "SELECT 1",
+          modified: `${shown}\n`,
+          conversationId: chat.id,
+        },
+      },
+    }
+
+    // When the user opens its Diff preview beside the chat
+    renderChat("openai", <Editor />)
+    await openChat()
+    await waitFor(() =>
+      expect(getAllByHook("inline-diff-container")).toHaveLength(
+        later.length + 1,
+      ),
+    )
+
+    // Then there is nothing to accept or reject
+    expect(getByHook("diff-editor-container")).toBeInTheDocument()
+    expect(queryByHook("diff-accept-button")).not.toBeInTheDocument()
+    expect(queryByHook("diff-reject-button")).not.toBeInTheDocument()
+  },
+)
+
 describe("accepting a suggestion from a chat bound to no tab", () => {
   let editor: EditorContext | undefined
   const CaptureEditor = () => {

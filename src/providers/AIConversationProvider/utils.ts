@@ -1,7 +1,17 @@
+import { normalizeQueryText } from "../../scenes/Editor/Monaco/utils"
 import type { ConversationMessage } from "./types"
 
 export const startsConversationTurn = (message: ConversationMessage) =>
   message.role === "user" && !message.hideFromUI
+
+// Whether a suggestion repeats the query the user already accepted. Their
+// texts can differ in a trailing semicolon.
+export const isUnchangedSuggestion = ({
+  sql = "",
+  previousSQL,
+}: Pick<ConversationMessage, "sql" | "previousSQL">): boolean =>
+  previousSQL !== undefined &&
+  normalizeQueryText(sql) === normalizeQueryText(previousSQL)
 
 // Saved summaries, including those from older builds, have this envelope.
 const SUMMARY_PREFIX = "## PREVIOUS CONVERSATION SUMMARY:\n\n"

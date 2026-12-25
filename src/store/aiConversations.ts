@@ -7,12 +7,12 @@ import {
   type SplitMessage,
 } from "./messagePayloads"
 import {
+  isUnchangedSuggestion,
   startsConversationTurn,
   withoutCompaction,
 } from "../providers/AIConversationProvider/utils"
 import {
   getQueryInfoFromKey,
-  normalizeQueryText,
   type QueryKey,
 } from "../scenes/Editor/Monaco/utils"
 import type {
@@ -126,11 +126,6 @@ const hasNonEmptySQL = (
   typeof message.sql === "string" &&
   message.sql.trim() !== ""
 
-const isUnchangedSQLSuggestion = (message: ConversationMessage): boolean =>
-  message.previousSQL !== undefined &&
-  normalizeQueryText(message.sql ?? "") ===
-    normalizeQueryText(message.previousSQL)
-
 const newestNonRejectedSQLMessage = (
   messages: ConversationMessage[],
 ): ConversationMessage | undefined => {
@@ -168,7 +163,7 @@ export const resolveCurrentSQLAfterRejection = (
         !hasNonEmptySQL(message) ||
         (!message.isAccepted &&
           !message.isRejected &&
-          isUnchangedSQLSuggestion(message))
+          isUnchangedSuggestion(message))
       ) {
         continue
       }

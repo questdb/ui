@@ -56,6 +56,7 @@ import { trackEvent } from "../../modules/ConsoleEventTracker"
 import { ConsoleEvent } from "../../modules/ConsoleEventTracker/events"
 import { toastScriptRunning } from "../EditorProvider/scriptRunningToast"
 import { planSuggestionApply, suggestionTabOf } from "./suggestionTarget"
+import { isUnchangedSuggestion } from "./utils"
 
 export type AcceptSuggestionParams = {
   conversationId: ConversationId
@@ -713,9 +714,10 @@ export const AIConversationProvider: React.FC<{
           if (updates.sql.trim()) {
             // The latest suggestion is the current query, also when it goes
             // back to the accepted one, which keeps its own access.
-            const isAccepted =
-              normalizeQueryText(updates.sql) ===
-              normalizeQueryText(acceptedSQL)
+            const isAccepted = isUnchangedSuggestion({
+              sql: updates.sql,
+              previousSQL: acceptedSQL,
+            })
             pendingSQL = {
               messageId,
               currentSQL: isAccepted ? acceptedSQL : updates.sql,
