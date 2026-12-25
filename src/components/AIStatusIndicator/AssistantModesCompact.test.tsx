@@ -156,6 +156,65 @@ describe("AssistantModesCompact", () => {
     expect(stepState("assistant-mode-plan")).toBe("done")
   })
 
+  it("keeps a plan the user collapsed closed at each new step, while another step they opened closes", async () => {
+    // Given a live answer with a plan
+    const steps: OperationHistory = [
+      { type: AIOperationStatus.Thinking, content: "Hm", timestamp: 1 },
+      {
+        type: AIOperationStatus.Planning,
+        args: {
+          plan: [{ content: "Read the schema", status: "in_progress" }],
+          callId: "plan",
+        },
+        timestamp: 2,
+        endedAt: 2,
+      },
+      {
+        type: AIOperationStatus.UsingAgentTools,
+        args: { name: "ls", callId: "c1" },
+        timestamp: 3,
+        endedAt: 4,
+      },
+      {
+        type: AIOperationStatus.InvestigatingTable,
+        args: { name: "trades", callId: "c2" },
+        timestamp: 5,
+      },
+    ]
+    const answer = (count: number, isLive = true) => (
+      <AssistantModesCompact
+        operationHistory={steps.slice(0, count)}
+        status={isLive ? steps[count - 1].type : null}
+        isLive={isLive}
+      />
+    )
+    const header = (name: RegExp) => screen.getByRole("button", { name })
+    const openSteps = () =>
+      [/Thinking/, /Plan/, /Using agent tools/i, /Investigating table/i].map(
+        (name) =>
+          screen.queryByRole("button", { name, expanded: true }) !== null,
+      )
+    const { rerender } = renderComponent(answer(2))
+    expect(openSteps()).toEqual([false, true, false, false])
+
+    // When the user closes the plan and opens the thoughts
+    await userEvent.click(header(/Plan/))
+    await userEvent.click(header(/Thinking/))
+    expect(openSteps()).toEqual([true, false, false, false])
+
+    // Then each new step opens alone
+    rerender(answer(3))
+    expect(openSteps()).toEqual([false, false, true, false])
+    rerender(answer(4))
+    expect(openSteps()).toEqual([false, false, false, true])
+
+    // And a plan the user opened again stays open until the answer ends
+    await userEvent.click(header(/Plan/))
+    expect(openSteps()).toEqual([false, true, false, true])
+    rerender(answer(4, false))
+    expect(openSteps()).toEqual([false, false, false, false])
+  })
+
   it("opens a saved answer that holds a step without a type, as an earlier build saved a tool it did not have", () => {
     // Given the steps saved after the model called a tool named "constructor"
     const saved = [

@@ -728,12 +728,10 @@ export const AssistantModesCompact: React.FC<AssistantModesCompactProps> = ({
   collapsed = false,
   endTimestamp,
 }) => {
-  const [collapsedSections, setCollapsedSections] = useState<
-    Record<string, boolean>
-  >({})
+  // Only what the user opened (true) or closed (false).
+  const [userChoices, setUserChoices] = useState<Record<string, boolean>>({})
   const [collapsedProcessingExpanded, setCollapsedProcessingExpanded] =
     useState(false)
-  const prevSectionCountRef = useRef(0)
   const containerRef = useRef<HTMLDivElement>(null)
 
   const operationSections = useMemo(
@@ -750,68 +748,14 @@ export const AssistantModesCompact: React.FC<AssistantModesCompactProps> = ({
 
   // Once text follows the block, it no longer grows.
   const isGrowing = isLive && !collapsed
-  const prevIsGrowingRef = useRef(isGrowing)
+  const [hasGrown, setHasGrown] = useState(isGrowing)
+  if (isGrowing && !hasGrown) setHasGrown(true)
 
-  useEffect(() => {
-    if (prevIsGrowingRef.current && !isGrowing) {
-      const allCollapsed: Record<string, boolean> = {}
-      operationSections.forEach((section) => {
-        allCollapsed[section.id] = true
-      })
-      setCollapsedSections(allCollapsed)
-    } else if (
-      isGrowing &&
-      operationSections.length > prevSectionCountRef.current
-    ) {
-      const newCollapsed: Record<string, boolean> = {}
-      operationSections.forEach((section, index) => {
-        // The plan stays open while the agent works through it.
-        if (
-          index < operationSections.length - 1 &&
-          section.type !== AIOperationStatus.Planning
-        ) {
-          newCollapsed[section.id] = true
-        }
-      })
-      setCollapsedSections(newCollapsed)
-      onScrollNeeded?.()
-    }
-    prevSectionCountRef.current = operationSections.length
-    prevIsGrowingRef.current = isGrowing
-  }, [operationSections, isGrowing, onScrollNeeded])
-
-  // A live step can grow without a new one, like a query that arrives after
-  // its step was announced; the chat follows it as it does new steps.
+  // The chat follows a live answer: a new step, or one that grows, like a
+  // query that arrives after its step was announced.
   useEffect(() => {
     if (isGrowing) onScrollNeeded?.()
   }, [operationHistory, isGrowing, onScrollNeeded])
-
-  const handleToggleSection = (sectionId: string) => {
-    setCollapsedSections((prev) => {
-      const section = operationSections.find((s) => s.id === sectionId)
-      const isExpandable = section ? getIsExpandableSection(section) : false
-      const sectionIndex = operationSections.findIndex(
-        (s) => s.id === sectionId,
-      )
-      const isLastSection = sectionIndex === operationSections.length - 1
-      const defaultExpanded = collapsed
-        ? false
-        : isLive
-          ? isLastSection || section?.type === AIOperationStatus.Planning
-          : true
-
-      if (prev[sectionId] === undefined) {
-        return {
-          ...prev,
-          [sectionId]: defaultExpanded && isExpandable,
-        }
-      }
-      return {
-        ...prev,
-        [sectionId]: !prev[sectionId],
-      }
-    })
-  }
 
   const durationText = useMemo(() => {
     if (operationHistory.length === 0) return null
@@ -831,16 +775,23 @@ export const AssistantModesCompact: React.FC<AssistantModesCompactProps> = ({
 
   const sectionsContent = operationSections.map((section, index) => {
     const isExpandable = getIsExpandableSection(section)
-    const isLastSection = index === operationSections.length - 1
-    const defaultExpanded = collapsed
-      ? false
-      : isLive
-        ? isLastSection || section.type === AIOperationStatus.Planning
-        : true
+    const isPlan = section.type === AIOperationStatus.Planning
+    // While the answer grows, its newest step is open, and so is the plan the
+    // agent works through. A saved answer opens with every step open.
+    const isOpenByDefault = isGrowing
+      ? isPlan || index === operationSections.length - 1
+      : !collapsed && !hasGrown
+    // The key is how long a choice holds: until the answer stops growing for
+    // the plan, until the next step starts for any other step.
+    const choiceKey = !isGrowing
+      ? `${section.id}-ended`
+      : isPlan
+        ? section.id
+        : `${section.id}-of-${operationSections.length}`
     const isExpanded =
-      collapsedSections[section.id] === undefined
-        ? defaultExpanded && isExpandable
-        : !collapsedSections[section.id] && isExpandable
+      isExpandable && (userChoices[choiceKey] ?? isOpenByDefault)
+    const toggleSection = () =>
+      setUserChoices((prev) => ({ ...prev, [choiceKey]: !isExpanded }))
     const nextSection: OperationSection | undefined =
       operationSections[index + 1]
     const sectionDuration = getSectionDuration(
@@ -851,10 +802,9 @@ export const AssistantModesCompact: React.FC<AssistantModesCompactProps> = ({
     const isQuerySection =
       section.type === AIOperationStatus.RunningQuery ||
       section.type === AIOperationStatus.ValidatingQuery
-    const plan =
-      section.type === AIOperationStatus.Planning
-        ? (section.operations[section.operations.length - 1]?.args?.plan ?? [])
-        : null
+    const plan = isPlan
+      ? (section.operations[section.operations.length - 1]?.args?.plan ?? [])
+      : null
     const isContentSection =
       section.type === AIOperationStatus.Thinking || isQuerySection || !!plan
     const sectionContentText =
@@ -875,15 +825,13 @@ export const AssistantModesCompact: React.FC<AssistantModesCompactProps> = ({
           role={isExpandable ? "button" : "presentation"}
           tabIndex={isExpandable ? 0 : undefined}
           aria-expanded={isExpandable ? isExpanded : undefined}
-          onClick={
-            isExpandable ? () => handleToggleSection(section.id) : undefined
-          }
+          onClick={isExpandable ? toggleSection : undefined}
           onKeyDown={
             isExpandable
               ? (e: React.KeyboardEvent) => {
                   if (e.key === "Enter" || e.key === " ") {
                     e.preventDefault()
-                    handleToggleSection(section.id)
+                    toggleSection()
                   }
                 }
               : undefined
