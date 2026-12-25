@@ -19,7 +19,8 @@ export type AgentConfigChoice = {
 
 export type AgentConfigSetting = {
   id: string
-  current: string
+  // Null when the value in use is not known.
+  current: string | null
   choices: AgentConfigChoice[]
 }
 

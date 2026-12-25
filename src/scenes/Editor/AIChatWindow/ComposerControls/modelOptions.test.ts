@@ -262,6 +262,19 @@ describe("effortControlFor", () => {
     { value: "high", label: "High" },
   ]
   const withoutEffort = { ...agent.config!, effort: null }
+  const unknownEffort = {
+    ...withoutEffort,
+    effort: {
+      id: "thinking",
+      current: null,
+      choices: levels.map(({ value, label }) => ({
+        value,
+        name: label,
+        description: null,
+        group: null,
+      })),
+    },
+  }
 
   it.each([
     ["the levels of a new chat", agent, { choices: levels, unconfirmed: true }],
@@ -284,16 +297,22 @@ describe("effortControlFor", () => {
       { ...agent, config: null },
       { choices: [] },
     ],
+    [
+      "the levels of its own model when a new chat's effort is null",
+      { ...agent, config: unknownEffort },
+      { choices: levels },
+      { config: unknownEffort, effort: null },
+    ],
   ])(
-    "gives a chat whose model is not known %s, with none as current",
-    (_, reported, expected) => {
+    "gives a chat whose model or effort is not known %s, with none as current",
+    (_, reported, expected, ownChat?) => {
       // When
       const control = effortControlFor(
         LOCAL_AGENT_MODEL,
         settings,
         reported,
-        { ...agentPreferences, effort: "low" },
-        null,
+        { ...agentPreferences, effort: ownChat ? ownChat.effort : "low" },
+        ownChat?.config ?? null,
       )
 
       // Then
