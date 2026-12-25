@@ -264,7 +264,7 @@ describe("effortControlFor", () => {
   const withoutEffort = { ...agent.config!, effort: null }
 
   it.each([
-    ["the levels of a new chat", agent, levels],
+    ["the levels of a new chat", agent, { choices: levels }],
     [
       "another open chat's levels when a new chat has none",
       {
@@ -272,16 +272,21 @@ describe("effortControlFor", () => {
         config: withoutEffort,
         conversationConfigs: { other: agent.config! },
       },
-      levels,
+      { choices: levels },
     ],
     [
-      "a pending effort when no levels are reported",
+      "an effort shown only on request when no levels are reported",
       { ...agent, config: withoutEffort },
-      [],
+      { choices: [], onRequest: true },
+    ],
+    [
+      "a pending effort while the agent starts",
+      { ...agent, config: null },
+      { choices: [] },
     ],
   ])(
     "gives a chat whose model is not known %s, with none as current",
-    (_, reported, choices) => {
+    (_, reported, expected) => {
       // When
       const control = effortControlFor(
         LOCAL_AGENT_MODEL,
@@ -292,7 +297,7 @@ describe("effortControlFor", () => {
       )
 
       // Then
-      expect(control).toEqual({ current: null, choices })
+      expect(control).toEqual({ current: null, ...expected })
     },
   )
 })

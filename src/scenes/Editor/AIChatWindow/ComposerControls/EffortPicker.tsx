@@ -46,6 +46,8 @@ export const EffortPicker = ({
     handsOff.current = true
     // Only a new request opens it.
   }, [openSignal])
+  const isOpen = open && !disabled
+  if (control.onRequest && !isOpen) return null
   const { choices } = control
   const current =
     control.current === null
@@ -54,7 +56,7 @@ export const EffortPicker = ({
         choices.at(0))
   const label = current?.label ?? "Pending"
   return (
-    <SelectMenu.Root open={open && !disabled} onOpenChange={changeOpen}>
+    <SelectMenu.Root open={isOpen} onOpenChange={changeOpen}>
       <RadixDropdownMenu.Trigger asChild>
         <ComposerTrigger
           label={

@@ -50,6 +50,9 @@ export type EffortChoice = {
 export type EffortControl = {
   current: string | null
   choices: EffortChoice[]
+  // Nothing suggests that there are levels to wait for: the picker shows only
+  // while it answers /effort.
+  onRequest?: true
 }
 
 export const EFFORT_PENDING_TEXT =
@@ -291,6 +294,7 @@ export const effortControlFor = (
         value: choice.value,
         label: capitalize(choice.name),
       })),
+      ...(model === null && agent.config && !offered && { onRequest: true }),
     }
   }
   if (!currentModel) return null

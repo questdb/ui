@@ -878,6 +878,41 @@ it("shows each chat the model and effort of its own agent session", async () => 
   )
 })
 
+it("shows no effort picker in a reopened chat of an agent that reports no effort levels, and /effort says why", async () => {
+  // Given an answered chat of an agent that lists models but no effort levels
+  const config = { ...AGENT_CONFIG, effort: null }
+  await openChatWithAgent(config, {
+    ...gpt5Selected(),
+    selectedModel: LOCAL_AGENT_MODEL,
+  })
+  await sendMessage("First question")
+  await completeAgentTurn("First answer.")
+
+  // When its session is not open, so its model is not known
+  reportConfig(config, [], {})
+  expect(getByHook("chat-model-picker")).toHaveAccessibleName(
+    "Model: Claude Code",
+  )
+
+  // Then no picker shows, and a level is refused without saying that the
+  // model has none
+  const unknown =
+    "The agent has not reported this model's effort levels yet. Send a message to get them."
+  const picker = () => screen.queryByRole("button", { name: /^Effort/ })
+  expect(picker()).not.toBeInTheDocument()
+  await runCommand("/effort high")
+  expect(getByHook("chat-command-error")).toHaveTextContent(unknown)
+
+  // And /effort alone opens the same answer, which leaves with its picker
+  await userEvent.clear(getByHook("chat-input-textarea"))
+  await runCommand("/effort")
+  expect(await screen.findByRole("menu")).toHaveTextContent(unknown)
+  await userEvent.keyboard("{Escape}")
+  await waitFor(() => expect(getByHook("chat-input-textarea")).toHaveFocus())
+  expect(screen.queryByRole("menu")).not.toBeInTheDocument()
+  expect(picker()).not.toBeInTheDocument()
+})
+
 it.each(["the user stops it", "it fails", "the agent exits"])(
   "names an answer without output after the model its session ran on when %s",
   async (end) => {
