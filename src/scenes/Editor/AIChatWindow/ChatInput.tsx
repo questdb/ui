@@ -207,9 +207,21 @@ export type QueuedEntry = {
 
 export type ChatQueue = Record<string, QueuedEntry>
 
+// Whether the user stopped a reply, other than by sending a message instead.
+export const wasReplyStopped = (signal: AbortSignal | undefined) =>
+  signal?.aborted === true && signal.reason !== STEERED_ABORT_REASON
+
 export const wasQueueCancelled = (entry: QueuedEntry) =>
-  entry.waitingFor?.aborted === true &&
-  entry.waitingFor.reason !== STEERED_ABORT_REASON
+  wasReplyStopped(entry.waitingFor)
+
+// Keeps the message until the user acts, whatever model is selected next.
+export const holdQueued = (
+  entry: QueuedEntry,
+  reason: NonNullable<QueuedEntry["holdReason"]>,
+): QueuedEntry => {
+  const { waitingFor: _waitingFor, ...rest } = entry
+  return { ...rest, holdReason: entry.holdReason ?? reason }
+}
 
 export type QueueDestination = {
   currentModel: string | null
@@ -1042,19 +1054,11 @@ const ConversationInput = forwardRef<ChatInputHandle, ChatInputProps>(
           readingAttachment.current)
       ) {
         // Keep both messages until the user chooses Edit or Remove.
-        // Hold it for good: without the reason, dropping waitingFor or
-        // switching models could send it.
-        setQueue((current) => {
-          if (current[conversationId] !== queued) return current
-          const { waitingFor: _waitingFor, ...rest } = queued
-          return {
-            ...current,
-            [conversationId]: {
-              ...rest,
-              holdReason: queued.holdReason ?? "stopped",
-            },
-          }
-        })
+        setQueue((current) =>
+          current[conversationId] === queued
+            ? { ...current, [conversationId]: holdQueued(queued, "stopped") }
+            : current,
+        )
       } else {
         editQueued()
       }

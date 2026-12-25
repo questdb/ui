@@ -64,7 +64,9 @@ import type { QuestionDrafts } from "./QuestionCard"
 import {
   ChatInput,
   getQueueHold,
+  holdQueued,
   wasQueueCancelled,
+  wasReplyStopped,
   type QueuedEntry,
   type ChatInputHandle,
   type ChatQueue,
@@ -595,25 +597,30 @@ const AIChatWindow: React.FC = () => {
     conversationId: string | null
   } | null>(null)
   const failedSignalsRef = useRef(new WeakSet<AbortSignal>())
-  const settledFailedTurn =
-    !isBlockingAIStatus(aiStatus) && operationFailed
-      ? lastBlockingTurnRef.current
+  // The reply that just ended, and why the messages behind it must not follow
+  // it by themselves. Every Stop button ends the reply, so all of them hold.
+  const settledTurn = isBlockingAIStatus(aiStatus)
+    ? null
+    : lastBlockingTurnRef.current
+  const settledHold = operationFailed
+    ? "failed"
+    : wasReplyStopped(settledTurn?.signal)
+      ? "stopped"
       : null
-  const shouldHoldForFailedTurn = (
-    id: string,
-    entry: QueuedEntry,
-    failedTurn: { signal: AbortSignal; conversationId: string | null },
-  ) =>
+  // A message queued during a stopped reply is held by its signal already, and
+  // returns to the composer. An earlier one in the chat waited for it as well.
+  const isHeldBySettledTurn = (id: string, entry: QueuedEntry) =>
+    settledTurn !== null &&
+    settledHold !== null &&
     !entry.saving &&
     entry.holdReason === undefined &&
     !wasQueueCancelled(entry) &&
-    (entry.waitingFor === failedTurn.signal ||
-      (failedTurn.conversationId === id && !entry.waitingFor))
-  const isWaitingOnFailedTurn = (id: string, entry: QueuedEntry) =>
+    (entry.waitingFor === settledTurn.signal ||
+      settledTurn.conversationId === id)
+  const isWaitingOnEndedTurn = (id: string, entry: QueuedEntry) =>
     (entry.waitingFor !== undefined &&
       failedSignalsRef.current.has(entry.waitingFor)) ||
-    (settledFailedTurn !== null &&
-      shouldHoldForFailedTurn(id, entry, settledFailedTurn))
+    isHeldBySettledTurn(id, entry)
 
   useLayoutEffect(() => {
     if (isBlockingAIStatus(aiStatus)) {
@@ -628,19 +635,17 @@ const AIChatWindow: React.FC = () => {
       }
       return
     }
-    const failedTurn = operationFailed ? lastBlockingTurnRef.current : null
     lastBlockingTurnRef.current = null
-    if (!failedTurn) return
-    failedSignalsRef.current.add(failedTurn.signal)
+    if (!settledTurn || !settledHold) return
+    if (settledHold === "failed")
+      failedSignalsRef.current.add(settledTurn.signal)
     setChatQueue((current) => {
       let changed = false
       const next: ChatQueue = {}
       for (const [id, entry] of Object.entries(current)) {
-        next[id] = entry
-        if (!shouldHoldForFailedTurn(id, entry, failedTurn)) continue
-        const { waitingFor: _waitingFor, ...rest } = entry
-        next[id] = { ...rest, holdReason: "failed" }
-        changed = true
+        const held = isHeldBySettledTurn(id, entry)
+        next[id] = held ? holdQueued(entry, settledHold) : entry
+        changed ||= held
       }
       return changed ? next : current
     })
@@ -667,7 +672,7 @@ const AIChatWindow: React.FC = () => {
       !getOperationSignal().aborted &&
       !entry.saving &&
       !blocksDispatch &&
-      !isWaitingOnFailedTurn(id, entry) &&
+      !isWaitingOnEndedTurn(id, entry) &&
       (currentModel !== LOCAL_AGENT_MODEL ||
         hasReadyLocalAgent(localAgentChannel))
     )
@@ -763,11 +768,7 @@ const AIChatWindow: React.FC = () => {
             if (transientLocalAgent) {
               return { ...current, [id]: entry }
             }
-            const { waitingFor: _waitingFor, ...rest } = entry
-            return {
-              ...current,
-              [id]: { ...rest, holdReason: "stopped" },
-            }
+            return { ...current, [id]: holdQueued(entry, "stopped") }
           })
           // If the entry changed while waiting, reconsider the queue.
           setQueuePreparation((count) => count + 1)
