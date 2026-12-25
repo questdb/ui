@@ -828,6 +828,97 @@ it.each(
   },
 )
 
+const RESTORED = "Your earlier conversation in this chat, oldest first:"
+const COMMAND = "User: (sent the previous agent's command /review)"
+
+it.each(
+  [
+    {
+      state: "a chat's first message",
+      before: async () => {},
+      continuesSession: undefined,
+      missing: null,
+      restored: [RESTORED, COMMAND],
+    },
+    {
+      state: "after messages the session has",
+      before: (agent: Agent, chat: Chat) =>
+        answered(agent, chat, chatTurn(chat, "Hello", {}), COMPLETED),
+      continuesSession: true,
+      missing: null,
+      restored: [RESTORED, "User: Hello", COMMAND],
+    },
+    {
+      state: "after another model's messages",
+      history: apiTurns,
+      before: async () => {},
+      continuesSession: undefined,
+      missing: apiHandOver,
+      restored: [RESTORED, ...apiHandOver.slice(1), COMMAND],
+    },
+    {
+      state: "after another model's messages that Read withheld",
+      history: grantedApiTurns,
+      before: (agent: Agent, chat: Chat) => {
+        agent.bridge.read = false
+        return answered(agent, chat, chatTurn(chat, "Hello", {}), COMPLETED)
+      },
+      continuesSession: true,
+      missing: apiHandOver,
+      restored: [RESTORED, ...apiHandOver.slice(1), "User: Hello", COMMAND],
+    },
+    {
+      state: "after messages that only its lost session has",
+      before: async (agent: Agent, chat: Chat) => {
+        await answered(agent, chat, chatTurn(chat, "Lost", {}), COMPLETED)
+        agent.bridge.read = false
+        const config = chatTurn(chat, "Hello", {})
+        await answeredByNewSession(agent, chat, config)
+      },
+      continuesSession: true,
+      missing: [UNDELIVERED, "User: Lost"],
+      restored: [RESTORED, "User: Lost", "User: Hello", COMMAND],
+    },
+  ].flatMap((state) =>
+    [false, true].map((sessionLost) => ({ ...state, sessionLost })),
+  ),
+)(
+  "says whether a command continues the session, and hands over what is missing with the next message (session lost: $sessionLost): $state",
+  async ({
+    history = [],
+    before,
+    continuesSession,
+    missing,
+    restored,
+    sessionLost,
+  }) => {
+    // Given a chat
+    const agent = connectAgent()
+    const chat = chatOf(history)
+    await before(agent, chat)
+
+    // When the user sends a command, then messages with Read on
+    const command = chatTurn(chat, "/review", { agentCommand: true })
+    await answered(agent, chat, command, COMPLETED)
+
+    // Then only the field says that the command leaves history out
+    expect(promptText(agent)).toBe("/review")
+    expect(agent.lastPrompt().continuesSession).toBe(continuesSession)
+
+    // And the next message has what the session lacks, or all if it is new
+    agent.bridge.read = true
+    const next = chatTurn(chat, "Next", {})
+    if (sessionLost) await answeredByNewSession(agent, chat, next)
+    else await answered(agent, chat, next, COMPLETED)
+    const carried = sessionLost ? restored : missing
+    expect(promptText(agent)).toBe(
+      carried ? `${earlier(...carried)}\n\nNext` : "Next",
+    )
+    await answered(agent, chat, chatTurn(chat, "Later", {}), COMPLETED)
+    expect(promptText(agent)).toBe("Later")
+  },
+)
+
 it("does not hand a long chat over in pieces", async () => {
   // Given 30 messages of another model's chat
   const agent = connectAgent()

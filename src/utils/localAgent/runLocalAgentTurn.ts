@@ -41,6 +41,8 @@ type LocalAgentTurnParams = {
   channel: LocalAgentChannel | null
   conversationId: string
   userMessage: string
+  // The prompt leaves out messages that this session already received.
+  continuesSession?: boolean
   restorePrompt?: () => { userMessage: string; images?: AgentPromptImage[] }
   onModelConfirmed?: (label: string) => void
   canRead?: boolean
@@ -406,6 +408,7 @@ export const runLocalAgentTurn = async ({
   channel,
   conversationId,
   userMessage,
+  continuesSession,
   restorePrompt,
   onModelConfirmed,
   canRead,
@@ -446,7 +449,7 @@ export const runLocalAgentTurn = async ({
   }
   let result = await channel.prompt({
     ...prompt,
-    continuesSession: !!restorePrompt,
+    continuesSession,
   })
   // Only the bridge knows whether reopening succeeded. A fresh session
   // refuses the abbreviated prompt before dispatch, so retry it once using

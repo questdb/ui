@@ -1520,6 +1520,9 @@ export async function executeAIFlow(
         images: [...prior.images, ...images],
       }
     }
+    const continuesSession =
+      splitHistoryFor(earlierTurns, localAgentSessionId ?? "", recorded)
+        .received.length > 0
     const result: GeneratedSQL | LocalAgentTurnError = abortSignal?.aborted
       ? { type: "aborted", message: "" }
       : providerSettings
@@ -1539,10 +1542,11 @@ export async function executeAIFlow(
             ...access,
             conversationId,
             ...agentPrompt(),
+            continuesSession,
+            // The bridge takes a command also in a new session, and asks for
+            // the history with the next message.
             restorePrompt:
-              !isAgentCommand &&
-              splitHistoryFor(earlierTurns, localAgentSessionId ?? "", recorded)
-                .received.length > 0
+              continuesSession && !isAgentCommand
                 ? () => agentPrompt(true)
                 : undefined,
             onModelConfirmed: (model) =>
