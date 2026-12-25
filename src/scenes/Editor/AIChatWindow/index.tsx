@@ -81,9 +81,11 @@ import {
 import {
   createExplainFlowConfig,
   createFixFlowConfig,
+  createHealthIssueFlowConfig,
   createSchemaExplainFlowConfig,
   hasLiveReadForModel,
 } from "../../../utils/ai/executeAIFlow"
+import { readHealthIssueDetails } from "../../../utils/ai/prompts"
 import { getTableKind, getTableKindLabel } from "../../../utils/questdb/types"
 import * as QuestDB from "../../../utils/questdb"
 import { QuestContext } from "../../../providers/QuestProvider"
@@ -1209,6 +1211,34 @@ const AIChatWindow: React.FC = () => {
             schema: ddl,
             kindLabel: getTableKindLabel(schemaData.kind),
             schemaDisplayData: schemaData,
+          })
+          break
+        }
+        case "health_issue_request": {
+          const issue = userMessage.displayHealthIssueData
+          if (!issue) return
+          const { tableName, issueMessage: message, severity } = issue
+          const saved = readHealthIssueDetails(userMessage.content ?? "")
+          // A question asked without Read has no details to send again.
+          const details = saved ? null : await quest.getTableDetails(tableName)
+          if (!stillOwnsRetry()) return
+          const row =
+            details?.type === QuestDB.Type.DQL ? details.data[0] : undefined
+          if (!saved && !row) {
+            toast.error(`Cannot fetch details for table '${tableName}'`)
+            return
+          }
+          const { currentValue, ...rest } = saved ?? {
+            tableDetails: QuestDB.stringifyWithBigInts(row, 2),
+            monitoringDocs: "Documentation unavailable",
+          }
+          // The turn decides what Read lets it send. No prompt uses the id or
+          // the field, which the chat does not keep.
+          config = createHealthIssueFlowConfig({
+            ...commonConfig,
+            tableName,
+            issue: { id: "", field: "", message, severity, currentValue },
+            ...rest,
           })
           break
         }

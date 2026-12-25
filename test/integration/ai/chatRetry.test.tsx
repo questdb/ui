@@ -20,6 +20,14 @@ import userEvent from "@testing-library/user-event"
 import { Button } from "../../../src/components/Button"
 import { aiConversationStore } from "../../../src/store/aiConversations"
 import { useAIQuickActions } from "../../../src/hooks/useAIQuickActions"
+import {
+  liveView,
+  raw,
+  table,
+} from "../../../src/scenes/Schema/TableDetailsDrawer/test/catalogFixtures"
+import { emitUserAction } from "../../../src/utils/notebooks/notebookAIBridge"
+import { READ_DETAILS_WITHHELD } from "../../../src/utils/tools/agentReadPolicy"
+import type { LiveView } from "../../../src/utils/questdb/types"
 import type { AiAssistantSettings } from "../../../src/providers/LocalStorageProvider/types"
 
 const customSettings: AiAssistantSettings = {
@@ -79,6 +87,35 @@ const ExplainSchema = () => {
   return (
     <Button onClick={() => void handleExplainSchema(1, "trades", "table")}>
       Explain schema
+    </Button>
+  )
+}
+
+const AskAboutHealthIssue = () => {
+  const { handleAskAIForHealthIssue } = useAIQuickActions()
+  return (
+    <Button
+      onClick={() =>
+        void handleAskAIForHealthIssue(
+          1,
+          "trades_lv",
+          {
+            id: "Y2",
+            field: "pendingRows",
+            message: "Pending rows increasing",
+            currentValue: "9,000 rows",
+            severity: "warning",
+          },
+          [{ value: BigInt(9000), timestamp: Date.UTC(2026, 0, 1) }],
+          {
+            source: "live_views()",
+            data: liveView() as unknown as LiveView,
+            guidance: "Do not resume WAL.",
+          },
+        )
+      }
+    >
+      Ask about health issue
     </Button>
   )
 }
@@ -319,6 +356,94 @@ describe("chat recovery", () => {
         expect(queryByHook("chat-stop-button")).not.toBeInTheDocument(),
       )
       await finishScroll()
+    },
+  )
+
+  it.each([
+    { askedWithRead: true, retriedWithRead: true },
+    { askedWithRead: true, retriedWithRead: false },
+    { askedWithRead: false, retriedWithRead: true },
+  ])(
+    "asks about the same health issue on Retry (Read: $askedWithRead, then $retriedWithRead)",
+    async ({ askedWithRead, retriedWithRead }) => {
+      // Given a table's chat, a tab closed since its last answer, a failed
+      // question about a health issue, and Read that then changes or stays
+      await seedChat("trades_lv", {
+        tableId: 1,
+        messages: [
+          { id: "q", role: "user", content: "Count rows", timestamp: 1 },
+          { id: "a", role: "assistant", content: "Twelve.", timestamp: 2 },
+        ],
+      })
+      const server = chatServer("anthropic", [
+        unauthorized,
+        fixtures.createFinalResponse("anthropic", "The retry succeeded."),
+      ])
+      server.other = (request) =>
+        request.url.endsWith(".md")
+          ? new Response("## Detect transaction lag\nCheck pending rows.")
+          : Response.json(raw([table("trades_lv", "liveview")]))
+      const settings = (read: boolean) => {
+        const configured = settingsWithRead("anthropic")
+        configured.providers.anthropic!.read = read
+        return configured
+      }
+      const asked = renderChat(
+        "anthropic",
+        <AskAboutHealthIssue />,
+        settings(askedWithRead),
+      )
+      await openChat()
+      await screen.findByText("Twelve.")
+      act(() =>
+        emitUserAction({
+          kind: "user_archived_tab",
+          bufferId: 7,
+          tabKind: "sql",
+          label: "Closed query",
+        }),
+      )
+      await userEvent.click(
+        screen.getByRole("button", { name: "Ask about health issue" }),
+      )
+      await waitFor(() => expect(getByHook("retry-button")).toBeEnabled())
+      const shownQuestion = () =>
+        getAllByHook("chat-message-user").map(({ textContent }) => textContent)
+      const card = shownQuestion()
+      expect(card).toHaveLength(2)
+      expect(card[1]).toContain("Pending rows increasing")
+      asked.unmount()
+      renderChat("anthropic", undefined, settings(retriedWithRead))
+      await openChat()
+      await waitFor(() => expect(getByHook("retry-button")).toBeEnabled())
+
+      // When the user retries after the provider recovers
+      vi.setSystemTime(Date.now() + 3000)
+      await userEvent.click(getByHook("retry-button"))
+      await screen.findByText("The retry succeeded.")
+
+      // Then the card stays, and the model gets the question its Read allows
+      expect(shownQuestion()).toEqual(card)
+      const [first, retried] = server.requests.map(({ body }) =>
+        lastUserText(body),
+      )
+      expect(first).toContain("<user_events")
+      if (!retriedWithRead) {
+        expect(retried).toMatch(
+          new RegExp(
+            `Explain how to investigate table health for trades_lv\\. ${READ_DETAILS_WITHHELD}$`,
+          ),
+        )
+      } else if (askedWithRead) {
+        const question = first.slice(first.indexOf("You are a QuestDB expert"))
+        expect(question).toContain("Do not resume WAL.")
+        expect(question).toContain("| 9000 |")
+        expect(retried.endsWith(question)).toBe(true)
+        expect(retried.split("<user_events").length).toBeLessThanOrEqual(2)
+      } else {
+        expect(retried).toContain("- **Message**: Pending rows increasing")
+        expect(retried).toContain('"table_name": "trades_lv"')
+      }
     },
   )
 
