@@ -25,6 +25,7 @@ import {
   failQuery,
   editorAdapter,
 } from "./support/chatHarness"
+import { dispatchedFirst } from "./support/dispatchedFirst"
 import Dexie from "dexie"
 import { darkTheme } from "../../../src/theme"
 import { AIStatusIndicator } from "../../../src/components/AIStatusIndicator"
@@ -92,11 +93,11 @@ class MemorySocket extends EventTarget {
     this.readyState = 3
     this.dispatchEvent(new CloseEvent("close", { code, reason }))
   }
-  receive(frame: object) {
+  receive = dispatchedFirst((frame: object) => {
     this.dispatchEvent(
       new MessageEvent("message", { data: JSON.stringify(frame) }),
     )
-  }
+  })
   prompts() {
     return this.frames.filter(
       (frame) => frame.type === "agent_prompt",

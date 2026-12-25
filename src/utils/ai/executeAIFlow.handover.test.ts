@@ -111,11 +111,22 @@ const connectAgent = (read = true, cwd = "/tmp/workspace") => {
     if (prompt?.type !== "agent_prompt") throw new Error("Expected a prompt")
     return prompt
   }
+  // The agent has the message now.
+  const dispatch = ({ conversationId, turnId }: AgentPromptMessage) =>
+    deliver({
+      v: "0.6.0",
+      type: "agent_update",
+      conversationId,
+      turnId,
+      update: { kind: "dispatched" },
+    })
   const end = (
     prompt: AgentPromptMessage,
     result: AgentTurnResult,
     reply?: string,
   ) => {
+    if (result.outcome === "completed" && result.dispatched !== false)
+      dispatch(prompt)
     if (reply)
       deliver({
         v: "0.6.0",
@@ -141,7 +152,15 @@ const connectAgent = (read = true, cwd = "/tmp/workspace") => {
       error: null,
       acceptsImages,
     })
-  return { channel: agentChannel, bridge, sent, lastPrompt, end, reportImages }
+  return {
+    channel: agentChannel,
+    bridge,
+    sent,
+    lastPrompt,
+    dispatch,
+    end,
+    reportImages,
+  }
 }
 
 type Agent = ReturnType<typeof connectAgent>
@@ -299,6 +318,22 @@ it.each<{
     },
     readHistory: false,
     undelivered: ["User: Count trades", "User: Chart trades"],
+  },
+  {
+    name: "a turn that failed once the agent had it",
+    run: async (agent, chat) => {
+      const flow = executeAIFlow(
+        chatTurn(chat, "Count trades", {}),
+        chat.callbacks,
+      )
+      agent.dispatch(agent.lastPrompt())
+      agent.end(agent.lastPrompt(), {
+        outcome: "failed",
+        error: "Prompt is too long",
+      })
+      await flow
+    },
+    readHistory: true,
   },
   {
     name: "a turn whose prompt could not be written",

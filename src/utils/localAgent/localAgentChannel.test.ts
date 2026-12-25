@@ -149,7 +149,16 @@ const turnEnd = (turnId: string): AgentOutboundMessage => ({
   result: { outcome: "completed", stopReason: "end_turn", usage: null },
 })
 
-it("records a notebook baseline only when the prompt is written", async () => {
+// The agent has the turn's message now.
+const dispatched = (turnId: string): AgentOutboundMessage => ({
+  v: EXPECTED_MCP_VERSION,
+  type: "agent_update",
+  conversationId: "c1",
+  turnId,
+  update: { kind: "dispatched" },
+})
+
+it("records a notebook baseline only when the agent gets the prompt", async () => {
   const { channel, onNotebookRead, sent, deliver, setConnected } = connect()
   const send = (readSeq: number) =>
     channel.prompt({
@@ -162,6 +171,7 @@ it("records a notebook baseline only when the prompt is written", async () => {
   const turn = send(2)
   const [prompt] = sent
   if (prompt?.type !== "agent_prompt") throw new Error("Expected a prompt")
+  deliver(dispatched(prompt.turnId))
   deliver(turnEnd(prompt.turnId))
   await expect(turn).resolves.toMatchObject({ outcome: "completed" })
 
@@ -193,22 +203,23 @@ const failedEnd = (turnId: string): AgentOutboundMessage => ({
 })
 
 it.each([
-  ["its first update", [update], 1],
-  ["a completed end", [turnEnd], 1],
-  ["a refusal", [failedEnd], 0],
-  ["an update and its end", [update, update, turnEnd], 1],
+  ["it has the message", [dispatched], 1, 0],
+  ["a failure after that", [dispatched, failedEnd], 1, 0],
+  ["a failure without that", [failedEnd], 0, 0],
+  ["output and its end after that", [dispatched, update, turnEnd], 1, 1],
 ])(
-  "counts a prompt as delivered once the bridge accepts its turn: %s",
-  async (_, replies, accepted) => {
+  "counts a prompt as delivered only when the agent has it, and shows no step for that: %s",
+  async (_, replies, accepted, updates) => {
     // Given a prompt written to the bridge
     const { channel, sent, deliver } = connect()
     const onAccepted = vi.fn()
+    const onUpdate = vi.fn()
     const turn = channel.prompt({
       conversationId: "c1",
       text: "Show trades",
       notebookRead: null,
       onAccepted,
-      onUpdate: vi.fn(),
+      onUpdate,
       onToolStatus: vi.fn(),
     })
     const [prompt] = sent
@@ -217,15 +228,16 @@ it.each([
 
     // When the bridge replies
     for (const reply of replies) deliver(reply(prompt.turnId))
-    if (replies.at(-1) !== update) await turn
+    if (replies.at(-1) !== dispatched) await turn
 
     // Then
     expect(acceptedOnWrite).toBe(0)
     expect(onAccepted).toHaveBeenCalledTimes(accepted)
+    expect(onUpdate).toHaveBeenCalledTimes(updates)
   },
 )
 
-it("counts a stopped prompt as delivered when the agent ends its turn after the grace", async () => {
+it("counts a stopped prompt as delivered when the agent gets it after the grace", async () => {
   vi.useFakeTimers()
   const { channel, sent, deliver } = connect()
   try {
@@ -248,10 +260,10 @@ it("counts a stopped prompt as delivered when the agent ends its turn after the 
     await expect(turn).resolves.toMatchObject({ stopReason: "cancelled" })
     const acceptedByGrace = onAccepted.mock.calls.length
 
-    // When the agent ends the stopped turn
-    deliver(turnEnd(prompt.turnId))
+    // When the bridge says that the agent has the stopped prompt
+    deliver(dispatched(prompt.turnId))
 
-    // Then the agent ran it: the local grace alone did not count
+    // Then it counts: the local grace alone did not
     expect(acceptedByGrace).toBe(0)
     expect(onAccepted).toHaveBeenCalledOnce()
   } finally {
@@ -768,7 +780,7 @@ it("hands a stopped turn the agent has not ended to the channel that replaces it
   }
 })
 
-it("sends turnId on agent_cancel and clears a stale stopped turn when a later turn completes without updates", async () => {
+it("sends turnId on agent_cancel and clears a stale stopped turn when a later turn completes without output", async () => {
   vi.useFakeTimers()
   const bridge = connect()
   try {
@@ -782,7 +794,8 @@ it("sends turnId on agent_cancel and clears a stale stopped turn when a later tu
       turnId: stoppedTurnId,
     })
 
-    // When the follow-up turn completes directly with no intermediate agent_update
+    // When the agent gets the follow-up and completes it without output
+    bridge.deliver(dispatched(nextTurnId))
     bridge.deliver(turnEnd(nextTurnId))
     await expect(next.turn).resolves.toMatchObject({
       outcome: "completed",
@@ -843,7 +856,7 @@ it("preserves an earlier stopped turn when a steered follow-up is stopped before
     if (p3?.type !== "agent_prompt") throw new Error("Expected prompt 3")
     bridge.deliver(failedEnd(p3.turnId))
 
-    // Then T3 is still classified as refused-while-stopping, and T1's late end still invokes its accept callback
+    // Then T3 is still classified as refused-while-stopping, and T1's late dispatch still invokes its accept callback
     await expect(t3.turn).resolves.toEqual({
       outcome: "failed",
       error:
@@ -852,6 +865,7 @@ it("preserves an earlier stopped turn when a steered follow-up is stopped before
     expect(onT1Accepted).not.toHaveBeenCalled()
     expect(bridge.onNotebookRead).not.toHaveBeenCalled()
 
+    bridge.deliver(dispatched(p1.turnId))
     bridge.deliver(turnEnd(p1.turnId))
     expect(onT1Accepted).toHaveBeenCalledOnce()
     expect(bridge.onNotebookRead).toHaveBeenCalledWith("c1", {

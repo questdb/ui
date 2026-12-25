@@ -753,6 +753,13 @@ const completeAgentTurn = async (reply: string, stopReason = "end_turn") => {
       conversationId,
       turnId,
       type: "agent_update",
+      update: { kind: "dispatched" },
+    })
+    win.__mcpFakeWS.receive({
+      v,
+      conversationId,
+      turnId,
+      type: "agent_update",
       update: { kind: "message_chunk", messageId: "reply", text: reply },
     })
     win.__mcpFakeWS.receive({

@@ -48,11 +48,15 @@ const connectAgent = () => {
       (msg) =>
         msg.type === "agent_prompt" && msg.conversationId === conversationId,
     )
-    deliver({
+    const turn = {
       v: EXPECTED_MCP_VERSION,
-      type: "agent_turn_end",
       conversationId,
       turnId: prompt?.type === "agent_prompt" ? prompt.turnId : "none",
+    }
+    deliver({ ...turn, type: "agent_update", update: { kind: "dispatched" } })
+    deliver({
+      ...turn,
+      type: "agent_turn_end",
       result: { outcome: "completed", stopReason, usage: null },
     })
   }

@@ -60,14 +60,16 @@ const connectAgent = (canRead = false) => {
     onNotebookRead,
   })
   registerLocalAgentChannel(channel)
-  const endTurn = (conversationId: string) =>
+  const endTurn = (conversationId: string) => {
+    const turnId = turns.get(conversationId) ?? "none"
+    const turn = { v: "0.6.0", conversationId, turnId }
+    deliver({ ...turn, type: "agent_update", update: { kind: "dispatched" } })
     deliver({
-      v: "0.6.0",
+      ...turn,
       type: "agent_turn_end",
-      conversationId,
-      turnId: turns.get(conversationId) ?? "none",
       result: { outcome: "completed", stopReason: "end_turn", usage: null },
     })
+  }
   return { prompts, promptTexts, onNotebookRead, endTurn }
 }
 

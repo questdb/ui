@@ -63,11 +63,19 @@ const runFlow = async (
       if (msg.type === "agent_prompt") {
         queueMicrotask(() => {
           onAgentReply?.()
-          deliver({
+          const turn = {
             v: "0.6.0",
-            type: "agent_turn_end",
             conversationId: CONVERSATION_ID,
             turnId: msg.turnId,
+          }
+          deliver({
+            ...turn,
+            type: "agent_update",
+            update: { kind: "dispatched" },
+          })
+          deliver({
+            ...turn,
+            type: "agent_turn_end",
             result: {
               outcome: "completed",
               stopReason: "end_turn",

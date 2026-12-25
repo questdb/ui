@@ -142,6 +142,7 @@ describe("runLocalAgentTurn", () => {
 
     // When
     const { turn, streaming } = startTurn()
+    bridge.update({ kind: "dispatched" })
     bridge.update({ kind: "message_chunk", messageId: "m1", text: "Built " })
     bridge.update({ kind: "message_chunk", messageId: "m1", text: "it." })
     bridge.update({ kind: "message_chunk", messageId: "m2", text: "Done." })

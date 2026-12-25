@@ -85,7 +85,7 @@ export type NotebookRead = {
 }
 
 export type LocalAgentUpdate =
-  | AgentUpdate
+  | Exclude<AgentUpdate, { kind: "dispatched" }>
   | { kind: "question_record"; record: QuestionRecord }
   | { kind: "question_retracted"; record: QuestionRecord }
 
@@ -101,9 +101,9 @@ export type LocalAgentPrompt = {
   signal?: AbortSignal
   // Called once the prompt has been written to the bridge.
   onSent?: () => void
-  // The bridge accepted the turn: it reported the turn running, or ended it
-  // completed. Writing the prompt is not enough: the bridge refuses a prompt
-  // while the agent still runs a stopped turn.
+  // The bridge reported that the agent has the prompt. Writing it is not
+  // enough: the agent can fail to start, and the bridge refuses a prompt while
+  // the agent still runs a stopped turn.
   onAccepted?: () => void
   onUpdate: (update: LocalAgentUpdate) => void
   onToolStatus: StatusCallback
@@ -390,8 +390,6 @@ export class LocalAgentChannel {
     const accept = () => {
       if (accepted) return
       accepted = true
-      // Only a reply for this turn confirms delivery of its snapshot. A
-      // tool call names the conversation alone and can arrive before that.
       if (notebookRead)
         this.options.onNotebookRead(conversationId, notebookRead)
       onAccepted?.()
@@ -721,13 +719,13 @@ export class LocalAgentChannel {
         const matchingStopped = stopped?.get(msg.turnId)
         if (matchingStopped) {
           this.pruneStoppedTurnsBefore(msg.conversationId, msg.turnId)
-          matchingStopped.accept()
         } else if (turn) {
           // The bridge runs a later turn only once any stopped turn has ended.
           this.stoppedTurns.delete(msg.conversationId)
         }
-        turn?.accept()
-        turn?.onUpdate(msg.update)
+        if (msg.update.kind === "dispatched")
+          (turn ?? matchingStopped)?.accept()
+        else turn?.onUpdate(msg.update)
         return
       }
       case "agent_turn_end": {
@@ -740,27 +738,19 @@ export class LocalAgentChannel {
           hasOtherStopped &&
           msg.result.outcome === "failed" &&
           !msg.result.needsHistory
-        const delivered =
-          msg.result.outcome === "completed" && msg.result.dispatched !== false
         const sessionReplaced =
           msg.result.outcome === "failed" && msg.result.needsHistory === true
-        if (matchingStopped) {
-          if (delivered) {
-            this.pruneStoppedTurnsBefore(msg.conversationId, msg.turnId)
-          }
+        if (matchingStopped)
           this.removeStoppedTurn(msg.conversationId, msg.turnId)
-          if (delivered) matchingStopped.accept()
-        }
         const current = this.turnOf(msg.conversationId, msg.turnId)
-        if (current && (delivered || sessionReplaced)) {
-          // A newer turn completing (or a replacement session) proves no older
-          // stopped turn can still be running on the bridge.
+        if (current && sessionReplaced) {
+          // A replacement session proves no older stopped turn can still be
+          // running on the bridge.
           this.stoppedTurns.delete(msg.conversationId)
         }
         if (sessionReplaced && (current || matchingStopped)) {
           this.options.onSessionReset?.(msg.conversationId)
         }
-        if (delivered) current?.accept()
         this.settleTurn(
           msg.conversationId,
           msg.turnId,

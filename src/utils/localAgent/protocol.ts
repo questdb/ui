@@ -121,6 +121,9 @@ export type AgentToolContent =
     }
 
 export type AgentUpdate =
+  // The agent has the turn's message now. Sent once, before any other update of
+  // the turn. A turn that ends without it did not reach the agent.
+  | { kind: "dispatched" }
   | { kind: "message_chunk"; messageId: string | null; text: string }
   | { kind: "thought_chunk"; text: string }
   | {

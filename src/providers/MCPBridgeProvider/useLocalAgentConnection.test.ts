@@ -392,13 +392,17 @@ it("resets only that conversation's freshness on needsHistory, blocks stale defe
     if (retryPrompt?.type !== "agent_prompt") {
       throw new Error("Expected retried Turn 2 prompt")
     }
-    bridge.receive({
-      v: EXPECTED_MCP_VERSION,
-      type: "agent_update",
-      conversationId: "c1",
-      turnId: retryPrompt.turnId,
-      update: { kind: "thought_chunk", text: "Working" },
-    })
+    for (const update of [
+      { kind: "dispatched" },
+      { kind: "thought_chunk", text: "Working" },
+    ] as const)
+      bridge.receive({
+        v: EXPECTED_MCP_VERSION,
+        type: "agent_update",
+        conversationId: "c1",
+        turnId: retryPrompt.turnId,
+        update,
+      })
 
     // Then c1 gets a fresh baseline that rejects blind writes to buffer 2 with STATE_NOT_FETCHED, keeps Turn 2's bound buffer 1 fresh, and leaves c2 intact
     const nextC1Freshness = bridge.result.current.freshnessFor("c1")

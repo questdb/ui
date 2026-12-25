@@ -17,6 +17,7 @@ import {
   sendMessage,
   waitForAgentPrompt,
 } from "./support/chatHarness"
+import { dispatchedFirst } from "./support/dispatchedFirst"
 import { useAIConversationActions } from "../../../src/providers/AIConversationProvider"
 import {
   useEditor,
@@ -107,7 +108,7 @@ const mockAgent = (
   })
   return {
     sent,
-    deliver,
+    deliver: dispatchedFirst(deliver),
     sessionId: channel.sessionId,
     tool: (id: string) => channel.captureToolRequest(client, id),
     dispose: () => {
@@ -906,7 +907,7 @@ it.each([
 
 it.each([
   { state: "before the agent got it", received: false },
-  { state: "while the agent answers it", received: true },
+  { state: "while the agent has it, without any output yet", received: true },
 ])(
   "gives the agent a chat's first message once when the page reloads $state",
   async ({ received }) => {
@@ -923,7 +924,7 @@ it.each([
           conversationId,
           turnId,
           type: "agent_update",
-          update: { kind: "thought_chunk", text: "Looking." },
+          update: { kind: "dispatched" },
         }),
       )
     const row = await waitFor(async () => {

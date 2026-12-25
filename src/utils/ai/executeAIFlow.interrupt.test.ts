@@ -300,7 +300,15 @@ describe("an agent prompt the user stops before the agent answers", () => {
       prompt: AgentPromptMessage,
       stopReason: string,
       dispatched = true,
-    ) =>
+    ) => {
+      if (dispatched)
+        deliver({
+          v: EXPECTED_MCP_VERSION,
+          type: "agent_update",
+          conversationId: prompt.conversationId,
+          turnId: prompt.turnId,
+          update: { kind: "dispatched" },
+        })
       deliver({
         v: EXPECTED_MCP_VERSION,
         type: "agent_turn_end",
@@ -313,6 +321,7 @@ describe("an agent prompt the user stops before the agent answers", () => {
           ...(!dispatched && { dispatched: false }),
         },
       } as AgentOutboundMessage)
+    }
     // The bridge refuses a prompt while the agent still runs a stopped turn.
     const refuse = (prompt: AgentPromptMessage) =>
       deliver({

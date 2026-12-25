@@ -175,6 +175,15 @@ const mountLive = (runCell?: NotebookController["runCell"]) => {
   }
 }
 
+// The agent has the turn's message now.
+const dispatched = (turnId: unknown) => ({
+  v,
+  type: "agent_update",
+  conversationId: "conv-1",
+  turnId,
+  update: { kind: "dispatched" },
+})
+
 const toolCall = (requestId: string, value: string) => ({
   v,
   type: "tool_call",
@@ -365,6 +374,7 @@ it("keeps notebook tool calls of a stopped local-agent turn from changing the no
     // And once the agent ends the stopped turn, the next turn's edits commit again
     const prompt = socket.frames.find((f) => f.type === "agent_prompt")
     act(() => {
+      socket.receive(dispatched(prompt?.turnId))
       socket.receive({
         v,
         type: "agent_turn_end",
@@ -521,6 +531,7 @@ it.each([
 
       // And once the agent ends the stopped turn, edits commit again in a live turn
       act(() => {
+        socket.receive(dispatched(stoppedPrompt.turnId))
         socket.receive({
           v,
           type: "agent_turn_end",
