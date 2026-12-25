@@ -170,13 +170,34 @@ const visibleText = (
   return { text: null, withheld: false }
 }
 
+// Which sessions received the turn of the message at `index`: this turn, and
+// its question in the turns that a retry replaced (`before`).
+export const receiptsOf = (history: ConversationMessage[], index: number) => {
+  const message = history[index]
+  const isQuestion = message.role === "user"
+  // Either half of a turn can hold its mark. A reload can lose the answer.
+  const neighbor = history[isQuestion ? index + 1 : index - 1]
+  const turn =
+    neighbor && (neighbor.role === "user") !== isQuestion
+      ? [message, neighbor]
+      : [message]
+  const address = message.addressedToLocalAgentSessionId
+  const sessions = turn.flatMap((half) => half.localAgentSessionId ?? [])
+  if (address && turn.some((half) => half.localAgentDelivered))
+    sessions.push(address)
+  const before = turn.flatMap((half) => half.localAgentReceivedBefore ?? [])
+  return { sessions, before }
+}
+
 // The messages the agent session has received, those it is missing, and which
 // of these no agent ever got. A turn the bridge accepted is received, with the
 // history it carried. The channel's record of that (`recorded`) ends with the
 // page: after it, a chat turn's saved mark stands for everything before the
-// turn, except the session's own turns, which have their own marks. A session
-// is the agent's in one workspace (LocalAgentChannel.sessionId). Legacy markers
-// never match and cannot suppress history.
+// turn, except the session's own turns, which have their own marks. A retry
+// that no agent received adds nothing to the question a session already has;
+// any other goes whole, for its answer. A session is the agent's in one
+// workspace (LocalAgentChannel.sessionId). Legacy markers never match and
+// cannot suppress history.
 export const splitHistoryFor = (
   history: ConversationMessage[],
   sessionId: string,
@@ -193,25 +214,19 @@ export const splitHistoryFor = (
           message.localAgentSessionId === sessionId,
       )
   history.forEach((message, index) => {
-    const isQuestion = message.role === "user"
-    // Either half of a turn can hold its mark. A reload can lose the answer.
-    const neighbor = history[isQuestion ? index + 1 : index - 1]
-    const turn =
-      neighbor && (neighbor.role === "user") !== isQuestion
-        ? [message, neighbor]
-        : [message]
     const address = message.addressedToLocalAgentSessionId
-    const delivered = turn.some((half) => half.localAgentDelivered)
-    const arrived = delivered || turn.some((half) => half.localAgentSessionId)
+    const { sessions, before } = receiptsOf(history, index)
+    const neverArrived = address !== undefined && sessions.length === 0
     if (
       recorded?.has(message.id) ||
-      turn.some((half) => half.localAgentSessionId === sessionId) ||
-      (address === sessionId ? delivered : index <= lastSeenTurn)
+      sessions.includes(sessionId) ||
+      (neverArrived && before.includes(sessionId)) ||
+      (address !== sessionId && index <= lastSeenTurn)
     ) {
       received.push(message)
     } else if (!message.isCompacted) {
       missing.push(message)
-      if (isQuestion && address && !arrived) undelivered.push(message)
+      if (message.role === "user" && neverArrived) undelivered.push(message)
     }
   })
   return { received, missing, undelivered }

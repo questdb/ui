@@ -82,6 +82,8 @@ export type ConversationMessage = Message & {
   // Set on a message once that session received it, in its own turn or in a
   // later one that carried it. It does not mark earlier history as seen.
   localAgentDelivered?: boolean
+  // Set on a retry's question: the sessions that received it before the retry.
+  localAgentReceivedBefore?: string[]
   displayType?: UserMessageDisplayType
   displayUserMessage?: string
   displaySchemaData?: SchemaDisplayData

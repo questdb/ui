@@ -76,6 +76,7 @@ const localAgentSettings = {
 
 const mockAgent = (
   access?: Partial<{ canRead: boolean; canAccessSchema: boolean }>,
+  id = "claude",
 ) => {
   const sent: AgentInboundMessage[] = []
   let deliver!: (message: AgentOutboundMessage) => void
@@ -91,7 +92,7 @@ const mockAgent = (
     },
   } as unknown as MCPBridgeClient
   const channel = new LocalAgentChannel(client, {
-    info: { id: "claude", label: "Mock local agent", cwd: "/tmp" },
+    info: { id, label: "Mock local agent", cwd: "/tmp" },
     ...(access?.canRead !== undefined && { canRead: () => access.canRead! }),
     ...(access?.canAccessSchema !== undefined && {
       canAccessSchema: () => access.canAccessSchema!,
@@ -1024,6 +1025,93 @@ it.each(
       )
     } finally {
       agent.dispose()
+    }
+  },
+)
+
+it.each([
+  { retries: "a retry", steps: [{ to: "claude", arrives: false }] },
+  {
+    retries: "a retry and a reload",
+    steps: [{ to: "claude", arrives: false }],
+    reload: true,
+  },
+  {
+    retries: "a retry with another agent",
+    steps: [{ to: "codex", arrives: false }],
+  },
+  {
+    retries: "retries with another agent and with it",
+    steps: [
+      { to: "codex", arrives: true },
+      { to: "claude", arrives: false },
+    ],
+  },
+])(
+  "does not repeat a question the agent has after $retries that did not arrive",
+  async ({ steps, reload }) => {
+    // Given a question that the agent received before its turn failed
+    let page = { to: "", close: () => {} }
+    let agent!: ReturnType<typeof mockAgent>
+    const openWith = async (to: string) => {
+      page.close()
+      agent = mockAgent(undefined, to)
+      const { dispose } = agent
+      const view = renderChat("openai", undefined, localAgentSettings)
+      page = {
+        to,
+        close: () => {
+          view.unmount()
+          dispose()
+        },
+      }
+      await openChat()
+    }
+    const prompts = () =>
+      agent.sent.filter((frame) => frame.type === "agent_prompt")
+    const nextPrompt = async (send: () => Promise<unknown>) => {
+      const before = prompts().length
+      await send()
+      await waitFor(() => expect(prompts()).toHaveLength(before + 1))
+      return prompts().at(-1)!
+    }
+    const failTurn = async (send: () => Promise<unknown>, arrives: boolean) => {
+      const { v, conversationId, turnId } = await nextPrompt(send)
+      const turn = { v, conversationId, turnId }
+      act(() => {
+        if (arrives)
+          agent.deliver({
+            ...turn,
+            type: "agent_update",
+            update: { kind: "dispatched" },
+          })
+        agent.deliver({
+          ...turn,
+          type: "agent_turn_end",
+          result: { outcome: "failed", error: "The agent stopped." },
+        })
+      })
+      await waitFor(() => expect(getByHook("retry-button")).toBeEnabled())
+    }
+    try {
+      await openWith("claude")
+      await failTurn(() => sendMessage("Delete the old cells"), true)
+
+      // When the user retries it, and the last retry does not arrive
+      for (const { to, arrives } of steps) {
+        if (to !== page.to) await openWith(to)
+        await failTurn(
+          () => userEvent.click(getByHook("retry-button")),
+          arrives,
+        )
+      }
+
+      // Then the next message to that agent goes without the question
+      if (reload || page.to !== "claude") await openWith("claude")
+      const { prompt } = await nextPrompt(() => sendMessage("List the tables"))
+      expect(JSON.stringify(prompt)).not.toContain("Delete the old cells")
+    } finally {
+      page.close()
     }
   },
 )

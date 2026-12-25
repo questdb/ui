@@ -7,6 +7,7 @@ import {
   type AIFlowConfig,
   type AIFlowResult,
 } from "../../utils/ai/executeAIFlow"
+import { receiptsOf } from "../../utils/localAgent/priorConversation"
 import { trimSemicolonForDisplay } from "./utils"
 import { projectConversationTurns } from "../../utils/ai/turnView"
 import type { ConversationMessage } from "./types"
@@ -104,6 +105,13 @@ export const useConversationTurn = () => {
       const retried = turn.messages.find(
         ({ id, role }) => role === "user" && replaceOnRetry?.has(id),
       )
+      // The new copy stands for the same question, also if it never arrives.
+      const receipts =
+        retried && receiptsOf(turn.messages, turn.messages.indexOf(retried))
+      const receivedBefore = new Set([
+        ...(receipts?.before ?? []),
+        ...(receipts?.sessions ?? []),
+      ])
       const prepared: AIFlowConfig =
         config.type === "chat"
           ? {
@@ -164,15 +172,21 @@ export const useConversationTurn = () => {
           // Until the message is saved, a Stop or a lost connection drops the
           // turn.
           saveBeforeSend: (conversationId, message) =>
-            saveBeforeSend(conversationId, message, {
-              replaced: replaceOnRetry,
-              canSend: () =>
-                canDispatch() &&
-                !localAgentDispatchError(
-                  config.settings.model,
-                  config.localAgentChannel ?? null,
-                ),
-            }),
+            saveBeforeSend(
+              conversationId,
+              receivedBefore.size
+                ? { ...message, localAgentReceivedBefore: [...receivedBefore] }
+                : message,
+              {
+                replaced: replaceOnRetry,
+                canSend: () =>
+                  canDispatch() &&
+                  !localAgentDispatchError(
+                    config.settings.model,
+                    config.localAgentChannel ?? null,
+                  ),
+              },
+            ),
           updateConversationName,
           getLastRoundMessages: () => Promise.resolve(lastRound(turn.messages)),
           bindConversationToNotebook,

@@ -421,6 +421,16 @@ const turnTo = (sessionId: string, request: string, accepted: boolean) => [
   }),
 ]
 
+// A retried turn, whose question some sessions received before the retry.
+const retryTo = (
+  sessionId: string,
+  localAgentReceivedBefore: string[],
+  accepted: boolean,
+) => {
+  const [question, answer] = turnTo(sessionId, "Count trades", accepted)
+  return [{ ...question, localAgentReceivedBefore }, answer]
+}
+
 it.each([
   {
     name: "an accepted turn",
@@ -457,6 +467,38 @@ it.each([
       "Assistant: The trades table.",
       "User: Chart trades",
     ),
+  },
+  {
+    name: "a retry that did not arrive of a question it has",
+    history: retryTo("session-a", ["session-a"], false),
+    prior: null,
+  },
+  {
+    name: "another session's retry that did not arrive of a question it has",
+    history: retryTo("session-b", ["session-a"], false),
+    prior: null,
+  },
+  {
+    name: "a retry that did not arrive of a question another session has",
+    history: retryTo("session-a", ["session-b"], false),
+    prior: undelivered("User: Count trades"),
+  },
+  {
+    name: "another session's answer to a retry of a question it has",
+    history: retryTo("session-b", ["session-a"], true),
+    prior: handOver("User: Count trades", "Assistant: Answered Count trades"),
+  },
+  {
+    name: "another model's answer to a retry of a question it has",
+    history: [
+      message({
+        role: "user",
+        content: "Count trades",
+        localAgentReceivedBefore: ["session-a"],
+      }),
+      message({ role: "assistant", content: "Answered Count trades" }),
+    ],
+    prior: handOver("User: Count trades", "Assistant: Answered Count trades"),
   },
   {
     name: "another session's accepted turn",
