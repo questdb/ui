@@ -24,7 +24,7 @@ type LocalAgentConnectionOptions = {
   ) => boolean
 }
 
-export type LocalAgentAttachment = {
+type LocalAgentAttachment = {
   acceptHelloAck: (ack: HelloAckMessage) => void
   clear: () => void
   detach: () => void

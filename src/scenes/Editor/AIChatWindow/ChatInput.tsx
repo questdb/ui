@@ -223,7 +223,7 @@ export const holdQueued = (
   return { ...rest, holdReason: entry.holdReason ?? reason }
 }
 
-export type QueueDestination = {
+type QueueDestination = {
   currentModel: string | null
   // The connected agent, also while another model is selected.
   agent: ReturnType<typeof useLocalAgent>
@@ -282,7 +282,7 @@ export type QueueRowFacts = QueueDestination & {
   }
 }
 
-export type QueueRow = {
+type QueueRow = {
   note?: string
   canEdit: boolean
   // "steer" stops the answer for the message; "confirm" releases a held one.

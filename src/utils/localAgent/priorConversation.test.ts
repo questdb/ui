@@ -892,7 +892,6 @@ describe("withheldAgentChatNotice", () => {
     model: string,
     access: typeof fullAccess,
     title?: string,
-    permission = "Read",
   ) => [
     message({ role: "user", content: "Next", ...stamps(access) }),
     message({
@@ -910,7 +909,7 @@ describe("withheldAgentChatNotice", () => {
                 notice: {
                   severity: "info",
                   title,
-                  description: turnOn(permission),
+                  description: turnOn("Read"),
                 },
               },
             },

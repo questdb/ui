@@ -86,7 +86,6 @@ import {
   RECONSENT_REQUIRED_CALL_RESULT,
   type ConfirmedChatContract,
   type ConsentContract,
-  type HelloAckDecision,
   type PendingConsentState,
   type PendingReconsentState,
   applyHelloAck,
@@ -98,12 +97,7 @@ import {
   resolveConfirmedConsent,
 } from "./consentContract"
 
-export {
-  type ConsentContract,
-  type HelloAckDecision,
-  contractFromAgent,
-  evaluateHelloAck,
-}
+export { contractFromAgent, evaluateHelloAck }
 
 // Glossary. Code names follow the protocols; the user only ever sees "your
 // coding agent" or the agent's name, never MCP, bridge, WebSocket or pairing.

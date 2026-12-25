@@ -29,7 +29,7 @@ export type ConsentContract =
 
 export type ConfirmedChatContract = { mode: "chat"; id: string; cwd: string }
 
-export type HelloAckDecision =
+type HelloAckDecision =
   | { kind: "accept_mcp" }
   | {
       kind: "accept_chat"
@@ -53,7 +53,7 @@ export type PendingReconsentState = {
   connection: number
 }
 
-export type HeldReconsent = {
+type HeldReconsent = {
   connection: number
   ack: HelloAckMessage
   agent: AgentInfo
@@ -61,13 +61,13 @@ export type HeldReconsent = {
 
 // What the console consented to. Whether the current connection may carry the
 // session is MCPBridgeClient.sessionAccepted.
-export type HandshakeConsentState = {
+type HandshakeConsentState = {
   contract: ConsentContract
   connection: number
   heldReconsent: HeldReconsent | null
 }
 
-export type HelloAckTransition =
+type HelloAckTransition =
   | {
       kind: "reject_downgrade"
       state: HandshakeConsentState
@@ -91,7 +91,7 @@ export type HelloAckTransition =
       clientName: string | undefined
     }
 
-export type ConfirmReconsentResult = {
+type ConfirmReconsentResult = {
   state: HandshakeConsentState
   ack: HelloAckMessage
   agent: AgentInfo
