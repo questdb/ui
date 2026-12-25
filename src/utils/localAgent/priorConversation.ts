@@ -292,9 +292,10 @@ const handOverUndelivered = (
 }
 
 // The history a prompt takes along, and the IDs of the messages it covers.
-// What the permissions withhold or the limits leave out is not covered, so that
-// a later prompt can carry it; a message without any text to show is. Applies
-// the same permission filter as for a model, including summaries.
+// Not covered, so that a later prompt can carry it, is what the permissions
+// withhold and an undelivered message that has to wait for room. Older messages
+// that are only counted are covered: the agent knows that they are missing.
+// Applies the same permission filter as for a model, including summaries.
 export const priorConversationFor = (
   history: ConversationMessage[],
   sessionId: string,
@@ -328,7 +329,9 @@ export const priorConversationFor = (
       : missing,
     access,
   )
-  const messageIds: string[] = []
+  const messageIds = unseen.flatMap(({ id }) =>
+    texts.get(id) === null ? [] : id,
+  )
   const lines: string[] = []
   // Compaction already keeps the old turns out of the live context. Carry
   // their summary separately so a busy recent tail cannot crowd it out.
@@ -371,19 +374,12 @@ export const priorConversationFor = (
   for (let i = unseen.length - 1; i >= 0; i--) {
     const message = unseen[i]
     const ownText = texts.get(message.id)
-    if (ownText === null) continue
-    if (ownText !== undefined) {
-      messageIds.push(message.id)
-      lines.unshift(`User: ${ownText}`)
-      continue
-    }
+    if (ownText) lines.unshift(`User: ${ownText}`)
+    if (ownText !== undefined) continue
     const visible = visibleText(message, access)
     if (visible.withheld) previousSQLWithheld = true
     const text = withoutInlineImages(visible.text ?? "").trim()
-    if (!text) {
-      messageIds.push(message.id)
-      continue
-    }
+    if (!text) continue
     // A long cut-off reply keeps its note when it is shortened.
     const note = isIncompleteReply(message) ? `\n${INCOMPLETE_REPLY_NOTE}` : ""
     const line = `${message.role === "user" ? "User" : "Assistant"}: ${truncate(text, MAX_MESSAGE_CHARS - note.length)}${note}`
@@ -395,7 +391,6 @@ export const priorConversationFor = (
       omitted++
       continue
     }
-    messageIds.push(message.id)
     lines.unshift(line)
     answered++
     total += line.length

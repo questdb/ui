@@ -75,8 +75,9 @@ export type ConversationMessage = Message & {
   // The agent session a turn was addressed to, set on its request and answer
   // when the turn starts. It does not show that the session received the turn.
   addressedToLocalAgentSessionId?: string
-  // The agent sessions that have this message: it was in a prompt they got, or
-  // it is their answer. Written only by withReceipt, and copied by a retry.
+  // The agent sessions that have this message: a prompt they got carried it or
+  // counted it among those that did not fit, or it is their answer. Written
+  // only by withReceipt, and copied by a retry.
   receivedBy?: string[]
   displayType?: UserMessageDisplayType
   displayUserMessage?: string

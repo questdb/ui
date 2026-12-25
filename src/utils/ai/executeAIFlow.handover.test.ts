@@ -828,7 +828,7 @@ it.each(
   },
 )
 
-it("sends the agent the messages a long hand-over left out with the next prompts", async () => {
+it("does not hand a long chat over in pieces", async () => {
   // Given 30 messages of another model's chat
   const agent = connectAgent()
   const chat = chatOf(
@@ -846,12 +846,12 @@ it("sends the agent the messages a long hand-over left out with the next prompts
     carried.push(promptText(agent).match(/Message \d+|\d+ earlier.*/g) ?? [])
   }
 
-  // Then each of the 30 goes along once
+  // Then the first has the newest and says how many are missing, and that is all
   const numbered = (from: number, to: number) =>
     Array.from({ length: to - from }, (_, i) => `Message ${from + i}`)
   expect(carried).toEqual([
     ["10 earlier messages are not included.", ...numbered(10, 30)],
-    numbered(0, 10),
+    [],
     [],
   ])
 })
