@@ -249,8 +249,9 @@ const API_EFFORT_CHOICES: EffortChoice[] = [
   { value: "high", label: "High" },
 ]
 
-// The effort levels the selected model offers, or null when it has none:
-// OpenAI models take Default or High, an agent offers its own levels.
+// The effort levels the user can ask for, or null when the selected model is
+// known to have none: OpenAI models take Default or High, an agent offers its
+// own levels.
 export const effortControlFor = (
   currentModel: string | null,
   settings: AiAssistantSettings,
@@ -261,30 +262,32 @@ export const effortControlFor = (
   if (currentModel === LOCAL_AGENT_MODEL) {
     if (!agent) return null
     // The levels belong to the model, whichever chat reported them. The level
-    // in use belongs to the chat's own session.
+    // in use belongs to the chat's own session. A chat whose model is not known
+    // takes any level: the agent skips one its model does not have.
     const model = effectiveAgentModel(agent, agentPreferences.model, config)
     const isOwn = config !== null && model === (config.model?.current ?? null)
+    const configs = [
+      agent.config,
+      ...Object.values(agent.conversationConfigs ?? {}),
+    ]
     const reported = isOwn
       ? config
-      : [agent.config, ...Object.values(agent.conversationConfigs ?? {})].find(
-          (other) => model !== null && other?.model?.current === model,
+      : configs.find(
+          (other) => other && (other.model?.current ?? null) === model,
         )
-    if (!reported) {
-      const neverHasEffort =
-        model === null && agent.config !== null && !agent.config.effort
-      return neverHasEffort ? null : { current: null, choices: [] }
-    }
-    const { effort } = reported
-    if (!effort || effort.choices.length === 0) return null
-    const preferred = agentPreferences.effort
+    if (reported && !reported.effort?.choices.length) return null
+    const offered =
+      reported ??
+      (model === null
+        ? configs.find((other) => other?.effort?.choices.length)
+        : undefined)
+    const choices = offered?.effort?.choices ?? []
+    const preferred =
+      reported &&
+      choices.find((choice) => choice.value === agentPreferences.effort)?.value
     return {
-      current:
-        preferred && effort.choices.some((choice) => choice.value === preferred)
-          ? preferred
-          : isOwn
-            ? effort.current
-            : null,
-      choices: effort.choices.map((choice) => ({
+      current: preferred ?? (isOwn ? (config.effort?.current ?? null) : null),
+      choices: choices.map((choice) => ({
         value: choice.value,
         label: capitalize(choice.name),
       })),
