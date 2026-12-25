@@ -33,6 +33,7 @@ import {
 import type { AgentInfo } from "../../utils/localAgent/protocol"
 import {
   type PendingPairAgent,
+  type StoredPendingPair,
   clearLegacyLocalStorage,
   clearPendingPair,
   markPendingPairConsented,
@@ -132,13 +133,10 @@ export type MCPBridgeContextValue = {
   versionMismatch: BridgeVersionMismatch | null
   url: string | null
   token: string | null
-  // `approvedAgent` is only for a retry: the agent and workspace the user
-  // already approved for this address. Without it, a chat agent needs consent.
-  connect: (
-    url: string,
-    token: string,
-    approvedAgent?: PendingPairAgent,
-  ) => void
+  // Pairs with an address and key the user entered: a chat agent needs consent.
+  connect: (url: string, token: string) => void
+  // Opens this tab's connection again, under the approval stored with it.
+  retry: () => void
   disconnect: () => void
   permissions: Permissions
   setPermissions: (next: Permissions) => void
@@ -161,6 +159,7 @@ const defaultContext: MCPBridgeContextValue = {
   url: null,
   token: null,
   connect: () => undefined,
+  retry: () => undefined,
   disconnect: () => undefined,
   permissions: DEFAULT_GRANTED,
   setPermissions: () => undefined,
@@ -444,6 +443,7 @@ export const MCPBridgeProvider: React.FC<{ children: React.ReactNode }> = ({
     const offVersionMismatch = client.on("versionMismatch", (m) =>
       setVersionMismatch(m),
     )
+    const offKeyRejected = client.on("keyRejected", clearPendingPair)
 
     const offHelloAck = client.on("helloAck", (ack) => {
       const transition = applyHelloAck(handshake, ack)
@@ -692,6 +692,7 @@ export const MCPBridgeProvider: React.FC<{ children: React.ReactNode }> = ({
       offError()
       offRetry()
       offVersionMismatch()
+      offKeyRejected()
       offHelloAck()
       offToolCall()
       offCancel()
@@ -714,32 +715,35 @@ export const MCPBridgeProvider: React.FC<{ children: React.ReactNode }> = ({
     captureUserActionDigest,
   ])
 
-  const connect = useCallback<MCPBridgeContextValue["connect"]>(
-    (nextUrl, nextToken, approvedAgent) => {
-      nextContractRef.current = contractFromAgent(approvedAgent)
-      opensAgentChatOnPairRef.current = false
-      attemptSawActiveRef.current = false
-      setPendingReconsent(null)
-      setPendingConsent(null)
-      setConsentInFlight(false)
-      setConsentSucceeded(false)
-      setRetryAttempt(0)
-      setLastError(null)
-      setVersionMismatch(null)
-      setConnectAttempt((n) => n + 1)
-      setUrl(nextUrl)
-      setToken(nextToken)
-      setPairedAgent(approvedAgent ?? null)
-      setMcpClientName(null)
-      writePendingPair({
-        url: nextUrl,
-        token: nextToken,
-        receivedAt: Date.now(),
-        agent: approvedAgent,
-      })
-    },
-    [],
-  )
+  const openPair = useCallback((pair: StoredPendingPair) => {
+    nextContractRef.current = contractFromAgent(pair.agent)
+    opensAgentChatOnPairRef.current = false
+    attemptSawActiveRef.current = false
+    setPendingReconsent(null)
+    setPendingConsent(null)
+    setConsentInFlight(false)
+    setConsentSucceeded(false)
+    setRetryAttempt(0)
+    setLastError(null)
+    setVersionMismatch(null)
+    setConnectAttempt((n) => n + 1)
+    setUrl(pair.url)
+    setToken(pair.token)
+    setPairedAgent(pair.agent ?? null)
+    setMcpClientName(pair.mcpClient ?? null)
+  }, [])
+
+  const connect = useCallback((nextUrl: string, nextToken: string) => {
+    const pair = { url: nextUrl, token: nextToken, receivedAt: Date.now() }
+    openPair(pair)
+    writePendingPair(pair)
+  }, [])
+
+  const retry = useCallback(() => {
+    const pair = readPendingPair()
+    if (pair?.consented) openPair(pair)
+    else if (url && token) connect(url, token)
+  }, [url, token])
 
   const setPermissions = useCallback((nextRaw: Permissions) => {
     const next = normalizePermissions(nextRaw)
@@ -798,13 +802,7 @@ export const MCPBridgeProvider: React.FC<{ children: React.ReactNode }> = ({
     const pair = readPendingPair()
     if (!pair) return
     if (pair.consented) {
-      nextContractRef.current = contractFromAgent(pair.agent)
-      opensAgentChatOnPairRef.current = false
-      setConnectAttempt((n) => n + 1)
-      setUrl(pair.url)
-      setToken(pair.token)
-      setPairedAgent(pair.agent ?? null)
-      setMcpClientName(pair.mcpClient ?? null)
+      openPair(pair)
     } else {
       void trackEvent(ConsoleEvent.MCP_PAIRING_PROMPTED)
       setPendingConsent({
@@ -816,17 +814,6 @@ export const MCPBridgeProvider: React.FC<{ children: React.ReactNode }> = ({
       })
     }
   }, [])
-
-  // After give-up against a dead bridge, drop a consented pair so a refresh
-  // doesn't restart an infinite-retry loop. Pre-consent pairs stay — the
-  // modal's "Try again" needs them.
-  useEffect(() => {
-    if (status !== "disconnected") return
-    if (!url || !token) return
-    if (!lastError) return
-    const stored = readPendingPair()
-    if (stored?.consented) clearPendingPair()
-  }, [status, url, token, lastError])
 
   // Remember the first successful bridge connection to suppress the
   // notebooks onboarding surfaces from then on.
@@ -979,6 +966,7 @@ export const MCPBridgeProvider: React.FC<{ children: React.ReactNode }> = ({
       url,
       token,
       connect,
+      retry,
       disconnect,
       permissions,
       setPermissions,
@@ -995,6 +983,7 @@ export const MCPBridgeProvider: React.FC<{ children: React.ReactNode }> = ({
       url,
       token,
       connect,
+      retry,
       disconnect,
       permissions,
       setPermissions,

@@ -75,7 +75,7 @@ export const AgentRestartInstructions = ({
   onCopy?: () => void
   labelAs?: React.ElementType
 }) => {
-  const { lastError, url, token, connect } = useMCPBridge()
+  const { lastError, retry } = useMCPBridge()
   // Pairing identifies the agent and workspace, not how it was launched.
   const [channel, setChannel] = useState<CommandChannel>("npx")
   const names = chatAgentNames(agentInfo.label)
@@ -87,14 +87,11 @@ export const AgentRestartInstructions = ({
     channel,
   )
   // The agent still runs, so starting it again would add a second one.
-  if (lastError === CONNECTED_ELSEWHERE_ERROR && url && token) {
+  if (lastError === CONNECTED_ELSEWHERE_ERROR) {
     return (
       <>
         <span>{lastError}</span>
-        <RetryButton
-          variant="secondary"
-          onClick={() => connect(url, token, agentInfo)}
-        >
+        <RetryButton variant="secondary" onClick={retry}>
           Try again
         </RetryButton>
       </>

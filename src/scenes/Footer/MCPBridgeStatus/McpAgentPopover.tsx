@@ -78,6 +78,7 @@ export const McpAgentPopover = forwardRef<HTMLDivElement, Props>(
       url,
       token,
       connect,
+      retry,
       disconnect,
       permissions,
       setPermissions,
@@ -234,7 +235,8 @@ export const McpAgentPopover = forwardRef<HTMLDivElement, Props>(
         setPermissions(draftPermissions)
       }
       void trackEvent(ConsoleEvent.MCP_MANUAL_PAIR_SUBMIT)
-      connect(nextUrl, nextToken)
+      if (credsDirty) connect(nextUrl, nextToken)
+      else retry()
     }
 
     const onDisconnect = () => {
@@ -267,7 +269,7 @@ export const McpAgentPopover = forwardRef<HTMLDivElement, Props>(
         ? PlugsConnectedIcon
         : PlugsIcon
 
-    const canDisconnect = isPaired && status === "connected"
+    const canDisconnect = isPaired && !isConnecting
 
     const names = mcpAgentNames(mcpClient)
     const agentStatus = mcpAgentStatusOf({

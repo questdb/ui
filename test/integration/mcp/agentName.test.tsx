@@ -100,6 +100,19 @@ const acceptWith = async (
   act(() => win.__mcpFakeWS.helloAck(ack))
 }
 
+// The bridge ends the socket that said hello, as it does to a second tab.
+const closeByBridge = async (code: number, socketIndex = 0) => {
+  await waitFor(() =>
+    expect(
+      win.__mcpFakeSockets[socketIndex]?.framesOfType("hello"),
+    ).toHaveLength(1),
+  )
+  const socket = win.__mcpFakeWS as unknown as {
+    _dispatch: (type: string, event: object) => void
+  }
+  act(() => socket._dispatch("close", { code, reason: "" }))
+}
+
 const pairManually = async (ack: Record<string, unknown>) => {
   await userEvent.click(await findHook("mcp-status-pill"))
   await userEvent.click(
@@ -568,18 +581,7 @@ describe("post-handshake agent consent contract", () => {
       await acceptWith({ agent })
       cleanup()
       openConsole("/")
-      await waitFor(() =>
-        expect(win.__mcpFakeWS.framesOfType("hello")).toHaveLength(1),
-      )
-      const refused = win.__mcpFakeWS as unknown as {
-        _dispatch: (type: string, event: object) => void
-      }
-      act(() =>
-        refused._dispatch("close", {
-          code: WS_CLOSE_CODES.superseded,
-          reason: "another_browser_connected",
-        }),
-      )
+      await closeByBridge(WS_CLOSE_CODES.superseded)
       await userEvent.click(getHook("mcp-status-pill"))
 
       // Then no surface offers the command that starts a second agent
@@ -598,10 +600,73 @@ describe("post-handshake agent consent contract", () => {
 
       // Then only the approved agent and workspace connect without asking
       expect(getLocalAgentChannel()?.info).toEqual(asks ? undefined : agent)
-      expect(Boolean(readPendingPair()?.consented)).toBe(!asks)
+      expect(readPendingPair()).toMatchObject({ consented: true, agent })
       expect(queryHook("mcp-pair-consent-workspace")?.textContent).toBe(
         asks ? cwd : undefined,
       )
+    },
+  )
+
+  it.each([
+    {
+      end: "its key is rejected",
+      popover: "agent-popover",
+      params: "&mcp-agent=Claude%20Code&mcp-agent-cwd=/tmp/first",
+      ack: { agent: { id: "claude", label: "Claude Code", cwd: "/tmp/first" } },
+    },
+    {
+      end: "the user disconnects",
+      popover: "mcp-pair-popover",
+      params: "&mcp-client=claude-code",
+      ack: { mcpClient: { name: "claude-code" } },
+    },
+  ])(
+    "keeps a refused tab's approved agent across refreshes until $end ($popover)",
+    async ({ end, popover, params, ack }) => {
+      const refresh = () => {
+        cleanup()
+        openConsole("/")
+      }
+      const clickInPopover = async (name: string) => {
+        if (!queryHook(popover)) {
+          await userEvent.click(getHook("mcp-status-pill"))
+        }
+        await userEvent.click(
+          within(await findHook(popover)).getByRole("button", { name }),
+        )
+      }
+      // Given a copy of an approved tab, refused on load and after a refresh
+      await openLink(params)
+      await acceptWith(ack)
+      refresh()
+      await closeByBridge(WS_CLOSE_CODES.superseded)
+      refresh()
+      await closeByBridge(WS_CLOSE_CODES.superseded)
+
+      // When a retry is refused too and the tab is refreshed again
+      await clickInPopover("Try again")
+      await closeByBridge(WS_CLOSE_CODES.superseded, 1)
+      refresh()
+      await closeByBridge(WS_CLOSE_CODES.superseded)
+
+      // Then it tried once, without asking, and can still try again
+      expect(win.__mcpFakeSockets).toHaveLength(1)
+      expect(screen.queryByRole("alertdialog")).not.toBeInTheDocument()
+      expect(getHook("mcp-status-pill")).toHaveTextContent(
+        "Claude Code disconnected",
+      )
+      await clickInPopover("Try again")
+
+      // When the connection ends, then a refresh starts without it
+      if (end === "its key is rejected") {
+        await closeByBridge(WS_CLOSE_CODES.token_invalid, 1)
+      } else {
+        await closeByBridge(WS_CLOSE_CODES.superseded, 1)
+        await clickInPopover("Disconnect")
+      }
+      refresh()
+      expect(win.__mcpFakeSockets).toHaveLength(0)
+      expect(getHook("mcp-status-pill")).toHaveTextContent("Connect agent")
     },
   )
 

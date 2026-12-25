@@ -79,6 +79,9 @@ type EventMap = {
   error: Error
   retryAttempt: number
   versionMismatch: BridgeVersionMismatch | null
+  // No retry can succeed: the bridge does not take this key. Every other
+  // close can still end in a connection to the same bridge.
+  keyRejected: undefined
   agentMessage: AgentOutboundMessage
   // The console is about to close the socket on purpose; it is still open.
   closing: CloseReason
@@ -474,6 +477,9 @@ export class MCPBridgeClient {
       this.explicitlyClosed = true
       if (code === WS_CLOSE_CODES.major_version_mismatch) {
         this.emit("versionMismatch", "major")
+      }
+      if (code === WS_CLOSE_CODES.token_invalid) {
+        this.emit("keyRejected", undefined)
       }
       this.emit("error", new Error(terminalCloseMessage(code, reason)))
       this.setStatus("disconnected")
