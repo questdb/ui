@@ -10,7 +10,7 @@ import React, {
   useState,
 } from "react"
 import { useSettings } from "../../providers/SettingsProvider/context"
-import { hasPendingPair } from "../../utils/mcp/consumePendingPair"
+import { readPendingPair } from "../../utils/mcp/mcpBridgeStorage"
 import { trackEvent } from "../../modules/ConsoleEventTracker"
 import { ConsoleEvent } from "../../modules/ConsoleEventTracker/events"
 import {
@@ -66,7 +66,9 @@ export const ReleaseIntroProvider = ({
     ) {
       return null
     }
-    return hasPendingPair() ? "skip" : "show"
+    // An approved connection reconnects without a dialog of its own.
+    const pair = readPendingPair()
+    return pair && !pair.consented ? "skip" : "show"
   })
   const [isOpen, setIsOpen] = useState(autoIntro === "show")
   const [origin, setOrigin] = useState<LogoOrigin | undefined>(undefined)

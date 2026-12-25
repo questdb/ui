@@ -14,6 +14,8 @@ import { createStore } from "redux"
 import { LocalStorageProvider } from "../../../src/providers/LocalStorageProvider"
 import { AIConversationProvider } from "../../../src/providers/AIConversationProvider"
 import { MCPBridgeProvider } from "../../../src/providers/MCPBridgeProvider"
+import { SettingContext } from "../../../src/providers/SettingsProvider/context"
+import { ReleaseIntroProvider } from "../../../src/components/ReleaseIntro"
 import { ConnectAgentSettingsPanel } from "../../../src/components/SetupAIAssistant/ConnectAgentSettingsPanel"
 import { MCPBridgeStatus } from "../../../src/scenes/Footer/MCPBridgeStatus"
 import rootReducer from "../../../src/store/reducers"
@@ -38,9 +40,13 @@ import {
 vi.mock("../../../src/modules/ConsoleEventTracker", () => ({
   trackEvent: vi.fn(),
 }))
+// The dashboard preview needs a browser chart renderer.
+vi.mock("../../../src/components/ReleaseIntro/MarketsDeskPreview", () => ({
+  MarketsDeskPreview: () => null,
+}))
 const win = window as unknown as BridgeTestWindow
 
-const openConsole = (url: string) => {
+const openConsole = (url: string, serverVersion = "10.2.0") => {
   const original = window.WebSocket
   installFakeWebSocket(window)
   const transport = window.WebSocket
@@ -48,16 +54,29 @@ const openConsole = (url: string) => {
   vi.stubGlobal("WebSocket", transport)
   history.replaceState(null, "", url)
   renderComponent(
-    <Provider store={createStore(rootReducer)}>
-      <LocalStorageProvider>
-        <AIConversationProvider>
-          <MCPBridgeProvider>
-            <MCPBridgeStatus />
-            <ConnectAgentSettingsPanel />
-          </MCPBridgeProvider>
-        </AIConversationProvider>
-      </LocalStorageProvider>
-    </Provider>,
+    <SettingContext.Provider
+      value={{
+        settings: { "release.type": "OSS", "release.version": serverVersion },
+        preferences: {},
+        consoleConfig: {},
+        warnings: [],
+        refreshSettingsAndPreferences: () =>
+          Promise.resolve({ settings: {}, preferences: {} }),
+      }}
+    >
+      <Provider store={createStore(rootReducer)}>
+        <LocalStorageProvider>
+          <AIConversationProvider>
+            <MCPBridgeProvider>
+              <ReleaseIntroProvider>
+                <MCPBridgeStatus />
+                <ConnectAgentSettingsPanel />
+              </ReleaseIntroProvider>
+            </MCPBridgeProvider>
+          </AIConversationProvider>
+        </LocalStorageProvider>
+      </Provider>
+    </SettingContext.Provider>,
   )
 }
 
@@ -360,6 +379,24 @@ describe("naming the coding agent that works from the terminal", () => {
       expect(getHook("mcp-status-pill")).toHaveTextContent("Agent connected"),
     )
   })
+})
+
+it("shows the release intro when an approved agent reconnects after a server upgrade", async () => {
+  // Given a tab with an agent approved before the upgrade
+  vi.spyOn(HTMLCanvasElement.prototype, "getContext").mockReturnValue(null)
+  await openLink("&mcp-client=claude-code")
+  await acceptWith({ mcpClient: { name: "claude-code" } })
+  cleanup()
+
+  // When the tab reloads on the new version
+  openConsole("/", "10.3.0")
+  await act(() => vi.dynamicImportSettled())
+
+  // Then the intro opens, as no approval is asked for
+  expect(
+    screen.getByRole("dialog", { name: "What's new in QuestDB 10.3" }),
+  ).toBeVisible()
+  expect(screen.queryByRole("alertdialog")).not.toBeInTheDocument()
 })
 
 describe("post-handshake agent consent contract", () => {
