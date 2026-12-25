@@ -177,6 +177,33 @@ describe("dispatchMCPTool — envelope shape", () => {
     },
   )
 
+  it("says in the workspace state when a Read grant starts", async () => {
+    // Given a turn without Read, with a notebook in the active tab
+    const held = { grantSchemaAccess: true, read: false, write: false }
+    const stateWith = async (nextTurn: Permissions["nextTurn"]) => {
+      const context = ctx()
+      context.permissions.get = () => ({ ...held, nextTurn })
+      const out = await dispatchMCPTool(
+        makeCall("get_workspace_state"),
+        context,
+      )
+      return textOf(out.content[0])
+    }
+    const withheld =
+      "Read permission is required to see query results and result-dependent details."
+    const granted =
+      "The 'read' permission is granted, but it starts with the user's next message."
+
+    // When it is read before and after the user grants Read
+    const before = await stateWith(held)
+    const after = await stateWith({ ...held, read: true })
+
+    // Then only the later one says that the grant starts with the next message
+    expect(before).toContain(withheld)
+    expect(before).not.toContain(granted)
+    expect(after).toContain(`${withheld} ${granted}`)
+  })
+
   it("wraps dispatchTool output in the wire ToolResultPayload shape", async () => {
     vi.mocked(mockedDispatchTool).mockResolvedValueOnce({
       content: '{"x":1}',

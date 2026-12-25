@@ -27,7 +27,7 @@ import {
   resolveGetWorkspaceState,
   type MetaToolContext,
 } from "./metaResolvers"
-import type { Permissions } from "../tools/permissions"
+import { withReadGrantTiming, type Permissions } from "../tools/permissions"
 import type { ToolCallMessage, ToolContent, ToolResultPayload } from "./types"
 import type { ValidateQueryResult } from "../questdb/types"
 import {
@@ -255,7 +255,15 @@ const dispatchInner = async (
         canRead && !ctx.permissions.get().read
           ? { failed: READ_DETAILS_WITHHELD }
           : { ended: true }
-      return { content, isError: false }
+      const live = ctx.permissions.get()
+      return {
+        content: content.map((part) =>
+          part.type === "text"
+            ? { ...part, text: withReadGrantTiming(part.text, live) }
+            : part,
+        ),
+        isError: false,
+      }
     } finally {
       if (ctx.signal?.aborted)
         outcome = { cancelled: "Notebook inspection cancelled." }

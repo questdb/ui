@@ -1,7 +1,6 @@
 import {
   autoRunSkipNoteForAgent,
   diagnosticForAgent,
-  READ_DETAILS_WITHHELD,
   readDenied,
   readNotice,
   readResult,
@@ -72,6 +71,7 @@ import {
   runPermissionGate,
   GRANT_PERMISSION_HINT,
   grantStartsNextTurn,
+  withReadGrantTiming,
   type PermissionName,
   type Permissions,
   type RunCellGate,
@@ -1966,15 +1966,10 @@ export const dispatchTool = async (
     initial.read && !effective().read ? readDenied() : result
   // The model and the user's step both say when a grant starts. Asking the
   // user for a grant is only the model's part.
-  const { nextTurn } = resolve()
-  const startsNextTurn = missing && nextTurn?.[missing]
+  const live = resolve()
+  const startsNextTurn = missing && live.nextTurn?.[missing]
   if (startsNextTurn) out.content += ` ${grantStartsNextTurn(missing)}`
-  // Withheld details say it beside their notice, which can be inside JSON.
-  if (nextTurn?.read)
-    out.content = out.content.replaceAll(
-      READ_DETAILS_WITHHELD,
-      `${READ_DETAILS_WITHHELD} ${grantStartsNextTurn("read")}`,
-    )
+  out.content = withReadGrantTiming(out.content, live)
   const stepReason = out.content
   if (missing && !startsNextTurn) out.content += ` ${GRANT_PERMISSION_HINT}`
   if (signal?.aborted) return out

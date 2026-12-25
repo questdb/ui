@@ -1,3 +1,4 @@
+import { READ_DETAILS_WITHHELD } from "./agentReadPolicy"
 import type {
   ValidateQueryResult,
   ValidateQuerySuccessResult,
@@ -47,6 +48,19 @@ export const GRANT_PERMISSION_HINT =
 
 export const grantStartsNextTurn = (permission: PermissionName): string =>
   `The '${permission}' permission is granted, but it starts with the user's next message.`
+
+// Withheld details say when a Read grant starts beside their notice, which can
+// be inside JSON.
+export const withReadGrantTiming = (
+  content: string,
+  { nextTurn }: Permissions,
+): string =>
+  nextTurn?.read
+    ? content.replaceAll(
+        READ_DETAILS_WITHHELD,
+        `${READ_DETAILS_WITHHELD} ${grantStartsNextTurn("read")}`,
+      )
+    : content
 
 export const denyReasonForSchemaTool = (tool: string): string =>
   `PERMISSION_DENIED: tool '${tool}' requires the 'grantSchemaAccess' permission.`
