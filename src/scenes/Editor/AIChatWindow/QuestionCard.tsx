@@ -210,6 +210,7 @@ const OptionLabel = styled.span`
 `
 
 const OptionDescription = styled.span`
+  overflow-wrap: anywhere;
   font-size: 1.2rem;
   line-height: 1.4;
   color: ${({ theme }) => theme.color.contentSecondary};
@@ -382,6 +383,16 @@ const QuestionForm = ({
         answerValues(answers, field.otherFieldId)[0] ??
         "")
       : ""
+  // Text of an own answer that was left without entering it, so that it is
+  // not part of the answers.
+  const unenteredText = (target: AgentQuestionField): string | null => {
+    if (target.kind !== "choice") return null
+    const text = customDrafts.get(target.id)
+    return text?.trim() &&
+      text !== answerValues(answers, target.otherFieldId)[0]
+      ? text
+      : null
+  }
   const textDraft =
     field?.kind === "text"
       ? (textDrafts.get(field.id) ?? answerValues(answers, field.id)[0] ?? "")
@@ -435,7 +446,7 @@ const QuestionForm = ({
     const hasAnswer = fields.some(
       (candidate) =>
         answerSummary(candidate, answers) !== null ||
-        customDrafts.get(candidate.id)?.trim(),
+        unenteredText(candidate) !== null,
     )
     if (!hasAnswer) skip()
   }
@@ -597,6 +608,7 @@ const QuestionForm = ({
   ) => {
     const picked = answerValues(answers, target.id)
     const own = answerValues(answers, target.otherFieldId)[0] ?? ""
+    const unentered = unenteredText(target)
     return (
       <Options
         role={target.multiple ? "group" : "radiogroup"}
@@ -666,7 +678,13 @@ const QuestionForm = ({
               </OptionNumber>
               <OptionCopy>
                 <OptionLabel>{own || "Type your own answer"}</OptionLabel>
-                {own && <OptionDescription>Your own answer</OptionDescription>}
+                {(own || unentered) && (
+                  <OptionDescription>
+                    {unentered
+                      ? `Not entered yet: ${unentered}`
+                      : "Your own answer"}
+                  </OptionDescription>
+                )}
               </OptionCopy>
               <Mark>
                 {own ? (
@@ -783,6 +801,7 @@ const QuestionForm = ({
               {fields.map((candidate, index) => {
                 const summary = answerSummary(candidate, answers)
                 const error = questionAnswerError(candidate, answers)
+                const unentered = unenteredText(candidate)
                 return (
                   <li key={candidate.id}>
                     <ReviewItem
@@ -794,6 +813,11 @@ const QuestionForm = ({
                       <ReviewAnswer $missing={!summary || !!error}>
                         {error ?? summary ?? "Not answered"}
                       </ReviewAnswer>
+                      {unentered && (
+                        <ReviewAnswer $missing>
+                          Not entered yet: {unentered}
+                        </ReviewAnswer>
+                      )}
                     </ReviewItem>
                   </li>
                 )

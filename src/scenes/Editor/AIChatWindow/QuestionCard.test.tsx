@@ -281,7 +281,12 @@ describe("QuestionCard", () => {
     await userEvent.click(screen.getByRole("button", { name: "Review" }))
     expect(onAnswer).not.toHaveBeenCalled()
     expect(reviewTab).toHaveAttribute("aria-selected", "true")
-    expect(screen.getByText("Not answered")).toBeVisible()
+    expect(
+      screen.getByRole("button", { name: /Which database should we use/ }),
+    ).toHaveTextContent("Not answeredNot entered yet: SQLite")
+    expect(
+      screen.getByRole("button", { name: /Which features do you need/ }),
+    ).not.toHaveTextContent("Not entered yet")
     await userEvent.click(screen.getByRole("button", { name: "Send" }))
     expect(onAnswer.mock.calls).toEqual([[{ custom_feature: "Charts" }]])
   })
@@ -656,20 +661,53 @@ describe("QuestionCard", () => {
       )
     })
 
-    // Then the form stays, and the box opens with the text
+    // Then the form stays and shows the text, and the box opens with it
     expect(onAnswer).not.toHaveBeenCalled()
+    expect(
+      screen.getByRole("radio", { name: /Type your own answer/ }),
+    ).toHaveTextContent("Not entered yet: SQLite")
     await open()
     expect(screen.getByRole("textbox")).toHaveValue("SQLite")
 
     // And once the text is gone, Escape closes the box and then skips
     await userEvent.clear(screen.getByRole("textbox"))
     await userEvent.keyboard("{Escape}")
+    expect(screen.queryByText(/Not entered yet/)).toBeNull()
     act(() => {
       getHook("chat-question-card").dispatchEvent(
         new CustomEvent(DRAWER_ESCAPE_EVENT),
       )
     })
     expect(onAnswer).toHaveBeenCalledWith(null)
+  })
+
+  it("shows an unfinished change beside the own answer it would replace", async () => {
+    // Given an entered own answer, on a question that does not move on
+    const { onAnswer } = renderCard(
+      question([{ ...features, otherFieldId: "custom_feature" }]),
+    )
+    const row = () => getHook("chat-question-own-answer-option")
+    await userEvent.click(
+      screen.getByRole("checkbox", { name: /Type your own answer/ }),
+    )
+    await userEvent.keyboard("Charts{Enter}")
+
+    // When the box opens and closes without a change
+    await userEvent.click(row())
+    await userEvent.keyboard("{Escape}")
+
+    // Then the row shows only the answer
+    expect(row()).toHaveTextContent("ChartsYour own answer")
+
+    // When the user changes it and presses Escape
+    await userEvent.click(row())
+    await userEvent.clear(screen.getByRole("textbox"))
+    await userEvent.keyboard("Maps{Escape}")
+
+    // Then the row shows both, and Send sends the entered one
+    expect(row()).toHaveTextContent("ChartsNot entered yet: Maps")
+    await userEvent.click(screen.getByRole("button", { name: "Send" }))
+    expect(onAnswer).toHaveBeenCalledWith({ custom_feature: "Charts" })
   })
 
   it("skips on Escape again once the user cleared every answer", async () => {
