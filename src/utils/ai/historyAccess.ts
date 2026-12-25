@@ -1,4 +1,5 @@
 import type { ConversationMessage } from "../../providers/AIConversationProvider/types"
+import { isCompactionSummary } from "../../providers/AIConversationProvider/utils"
 import type { NoticeRecord } from "../localAgent/noticeTranscript"
 import { READ_CONTEXT_WITHHELD } from "../tools/agentReadPolicy"
 
@@ -44,9 +45,17 @@ export const withheldAgentChatNotice = (
   access: HistoryAccess,
   model: string,
 ): NoticeRecord | null => {
-  const agentMessages = history.filter(
-    (message) => message.addressedToLocalAgentSessionId !== undefined,
-  )
+  // A model reads a compacted message only in the summary after it, which can
+  // need more access than the message did.
+  const agentMessages = history.flatMap((message, index) => {
+    if (message.addressedToLocalAgentSessionId === undefined) return []
+    const summary =
+      message.isCompacted &&
+      history
+        .slice(index)
+        .find((later) => isCompactionSummary(later) && !later.isCompacted)
+    return summary || message
+  })
   const withheld = agentMessages.filter(
     (message) => !canReplayMessage(message, access),
   )

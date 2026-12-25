@@ -21,15 +21,15 @@ const SUMMARY_SUFFIX =
 export const buildContinuationPrompt = (summary: string) =>
   SUMMARY_PREFIX + summary + SUMMARY_SUFFIX
 
+export const isCompactionSummary = (message: ConversationMessage) =>
+  message.role === "user" &&
+  message.hideFromUI === true &&
+  message.content?.startsWith(SUMMARY_PREFIX) === true &&
+  message.content.endsWith(SUMMARY_SUFFIX)
+
 export const withoutCompaction = (messages: ConversationMessage[]) =>
   messages.flatMap((message) => {
-    if (
-      message.role === "user" &&
-      message.hideFromUI &&
-      message.content?.startsWith(SUMMARY_PREFIX) &&
-      message.content.endsWith(SUMMARY_SUFFIX)
-    )
-      return []
+    if (isCompactionSummary(message)) return []
     if (!message.isCompacted) return message
     const { isCompacted: _, ...original } = message
     return original

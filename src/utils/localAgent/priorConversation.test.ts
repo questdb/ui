@@ -1,5 +1,6 @@
 import { describe, expect, it } from "vitest"
 import type { ConversationMessage } from "../../providers/AIConversationProvider/types"
+import { buildContinuationPrompt } from "../../providers/AIConversationProvider/utils"
 import { toApiMessages } from "../ai/contextCompaction"
 import {
   SCHEMA_CONTEXT_WITHHELD,
@@ -905,6 +906,20 @@ describe("withheldAgentChatNotice", () => {
       state: "when the agent got Read midway",
       history: [...agentTurn(schemaOnly), ...readTurn],
       title: PART,
+    },
+    {
+      state: "in a summary another model made with Read",
+      history: [
+        ...agentTurn(schemaOnly).map((m) => ({ ...m, isCompacted: true })),
+        message({
+          role: "user",
+          content: buildContinuationPrompt("The top price is 42."),
+          hideFromUI: true,
+          ...stamps(fullAccess),
+        }),
+        ...apiTurn("Claude", fullAccess),
+      ],
+      title: NONE,
     },
     { state: "for a model with Read", history: readTurn, access: fullAccess },
     {
