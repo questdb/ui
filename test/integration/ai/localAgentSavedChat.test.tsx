@@ -12,6 +12,7 @@ import {
   getByHook,
   installFakeSqlEditor,
   openChat,
+  queryByHook,
   renderChat,
   seedChat,
   sendMessage,
@@ -962,10 +963,17 @@ it.each(
       )
     const row = await waitFor(async () => {
       const saved = await aiConversationStore.getMessages(conversationId)
+      expect(saved.map((m) => m.displayUserMessage ?? m.error ?? null)).toEqual(
+        [
+          ...earlier,
+          "Use the sample table",
+          ...(kind === "retried" ? ["Agent could not start."] : []),
+        ],
+      )
+      const question = saved.findLast(({ role }) => role === "user")
       expect(
-        saved.map(({ displayUserMessage }) => displayUserMessage ?? null),
-      ).toEqual([...earlier, "Use the sample table"])
-      expect(saved.at(-1)?.localAgentDelivered ?? false).toBe(received)
+        Boolean(question?.localAgentDelivered ?? question?.localAgentSessionId),
+      ).toBe(received)
       return (await db.ai_conversation_messages.get(conversationId))!
     })
     view.unmount()
@@ -987,6 +995,7 @@ it.each(
           "Use the sample table",
         ),
       )
+      expect(queryByHook("retry-button") !== null).toBe(kind === "retried")
       await sendMessage("Which table did I name?")
       const prompt = await waitForAgentPrompt(agent.sent)
 

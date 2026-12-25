@@ -101,6 +101,9 @@ export const useConversationTurn = () => {
       const history = replaceOnRetry
         ? turn.messages.filter((message) => !replaceOnRetry.has(message.id))
         : turn.messages
+      const retried = turn.messages.find(
+        ({ id, role }) => role === "user" && replaceOnRetry?.has(id),
+      )
       const prepared: AIFlowConfig =
         config.type === "chat"
           ? {
@@ -136,7 +139,18 @@ export const useConversationTurn = () => {
           // Acceptance can arrive after Stop. It is addressed by chat and
           // anchor id, unlike the live updates above.
           markHistorySeen,
-          markDelivered,
+          markDelivered: (chatId, messageId) => {
+            void markDelivered(chatId, messageId)
+            // The saved chat has the retried question until this turn ends. The
+            // agent now has it, also if it was first sent to another one.
+            const isRetry = !turn.messages.some(({ id }) => id === messageId)
+            if (retried && isRetry && config.localAgentChannel)
+              void markHistorySeen(
+                chatId,
+                retried.id,
+                config.localAgentChannel.sessionId,
+              )
+          },
           setStatus,
           setIsStreaming: (streaming) => {
             if (abortSignal === getOperationSignal()) setIsStreaming(streaming)

@@ -167,7 +167,8 @@ type AIConversationContextType = {
     messageId: string,
   ) => Promise<void>
   persistMessages: (conversationId: ConversationId) => Promise<void>
-  // Saves the message and adds it to the open chat.
+  // Saves the message and adds it to the open chat. One that replaces others
+  // is saved with its answer.
   saveBeforeSend: (
     conversationId: ConversationId,
     message: ConversationMessage,

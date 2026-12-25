@@ -76,7 +76,8 @@ export type ConversationMessage = Message & {
   // when the turn starts. It does not show that the session received the turn.
   addressedToLocalAgentSessionId?: string
   // Set on a regular chat turn's answer once the bridge accepted the turn:
-  // the session has seen the history before it.
+  // the session has seen the history before it. On a question, that session
+  // received it by a retry whose own turn is not saved yet.
   localAgentSessionId?: string
   // Set on a message once that session received it, in its own turn or in a
   // later one that carried it. It does not mark earlier history as seen.

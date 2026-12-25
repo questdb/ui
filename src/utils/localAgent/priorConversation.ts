@@ -201,15 +201,12 @@ export const splitHistoryFor = (
         ? [message, neighbor]
         : [message]
     const address = message.addressedToLocalAgentSessionId
-    const arrived = turn.some(
-      (half) => half.localAgentDelivered || half.localAgentSessionId,
-    )
+    const delivered = turn.some((half) => half.localAgentDelivered)
+    const arrived = delivered || turn.some((half) => half.localAgentSessionId)
     if (
       recorded?.has(message.id) ||
-      (address === sessionId
-        ? arrived
-        : index <= lastSeenTurn ||
-          turn.some((half) => half.localAgentSessionId === sessionId))
+      turn.some((half) => half.localAgentSessionId === sessionId) ||
+      (address === sessionId ? delivered : index <= lastSeenTurn)
     ) {
       received.push(message)
     } else if (!message.isCompacted) {

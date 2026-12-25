@@ -268,9 +268,10 @@ export class ConversationSession {
     }
   }
 
-  // Every prompt waits for this save, which adds its message to the chat in
-  // place of the ones it replaces. A reload during the answer keeps what is
-  // saved, and only a saved message can hold the mark that an agent has it. An
+  // Every prompt waits for this save, which adds its message to the chat. A
+  // reload during the answer keeps what is saved, and only a saved message can
+  // hold the mark that an agent has it. A retry's message is only shown: until
+  // its answer is saved with it, the saved chat keeps the turn it replaces. An
   // agent also keeps what it reads, so the access is stored before that.
   // Once the message is saved, its turn must run and show it, even if
   // `canSend` holds no longer: the caller would keep a second copy.
@@ -310,6 +311,10 @@ export class ConversationSession {
           mergeLocalAgentAccess(this.localAgentAccess, [first]),
         )
         if (this.deleted || !canSend()) return false
+        if (replaced) {
+          this.edit(withMessage)
+          return true
+        }
         const shown = this.messages
         const next = withMessage(shown)
         const pendingSQL = this._pendingCurrentSQL
