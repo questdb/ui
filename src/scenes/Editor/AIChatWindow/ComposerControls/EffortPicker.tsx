@@ -46,10 +46,12 @@ export const EffortPicker = ({
     handsOff.current = true
     // Only a new request opens it.
   }, [openSignal])
-  const { current: selected, choices } =
-    control === "pending" ? { current: null, choices: [] } : control
+  const { choices } = control
   const current =
-    choices.find((choice) => choice.value === selected) ?? choices.at(0)
+    control.current === null
+      ? undefined
+      : (choices.find((choice) => choice.value === control.current) ??
+        choices.at(0))
   const label = current?.label ?? "Pending"
   return (
     <SelectMenu.Root open={open && !disabled} onOpenChange={changeOpen}>
@@ -83,14 +85,14 @@ export const EffortPicker = ({
           }}
         >
           <SelectMenu.RadioGroup
-            value={current?.value}
+            value={current?.value ?? ""}
             onValueChange={(value) => {
               if (disabled) return
               handsOff.current = true
               onChange(value)
             }}
           >
-            {!current && (
+            {choices.length === 0 && (
               <SelectMenu.Item value="pending" disabled>
                 {EFFORT_PENDING_TEXT}
               </SelectMenu.Item>

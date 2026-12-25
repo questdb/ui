@@ -133,13 +133,18 @@ const openChatWithAgent = async (
 
 // The bridge reports the agent's configuration, as it does once it has applied
 // the preferences the console sent.
-const reportConfig = (config: AgentConfig, commands?: AgentCommand[]) =>
+const reportConfig = (
+  config: AgentConfig,
+  commands?: AgentCommand[],
+  conversationConfigs?: Record<string, AgentConfig>,
+) =>
   act(() =>
     win.__mcpFakeWS.receive({
       v,
       type: "agent_status",
       state: "ready",
       config,
+      conversationConfigs,
       error: null,
       commands,
     }),
@@ -806,6 +811,71 @@ it("keeps the submitted agent model and effort through the first notebook save",
   expect(sentPreferences().at(-1)).toEqual({ model: "sonnet", effort: "low" })
   await pickFromModelPicker("Opus")
   expect(sentPreferences().at(-1)).toEqual({ model: "opus", effort: "low" })
+})
+
+it("shows each chat the model and effort of its own agent session", async () => {
+  // Given an agent on Opus, whose session for the first chat is on Sonnet
+  await openChatWithAgent(AGENT_CONFIG, {
+    ...gpt5Selected(),
+    selectedModel: LOCAL_AGENT_MODEL,
+  })
+  const shown = () =>
+    ["chat-model-picker", "chat-effort-picker"].map((hook) =>
+      getByHook(hook).getAttribute("aria-label"),
+    )
+  const onOpus = ["Model: Opus · Claude Code", "Effort: Medium"]
+  const onSonnet = ["Model: Sonnet · Claude Code", "Effort: Low"]
+  const sonnet = {
+    ...withModel(AGENT_CONFIG, "sonnet"),
+    effort: { ...AGENT_CONFIG.effort!, current: "low" },
+  }
+  expect(shown()).toEqual(onOpus)
+  await sendMessage("First question")
+  await waitFor(() =>
+    expect(win.__mcpFakeWS.framesOfType("agent_prompt")).toHaveLength(1),
+  )
+  const [{ conversationId }] = win.__mcpFakeWS.framesOfType("agent_prompt")
+  const first = String(conversationId)
+  reportConfig(AGENT_CONFIG, [], { [first]: sonnet })
+  await completeAgentTurn("First answer.")
+  expect(shown()).toEqual(onSonnet)
+
+  // When the user opens a new chat, then goes back
+  await userEvent.click(getByHook("chat-window-new"))
+  await waitFor(() => expect(getByHook("chat-blank-state")).toBeVisible())
+  expect(shown()).toEqual(onOpus)
+  await userEvent.click(getByHook("chat-window-history"))
+  await userEvent.click(await screen.findByText("First question"))
+  await screen.findByText("First answer.")
+  expect(shown()).toEqual(onSonnet)
+
+  // Then once that session is closed, no other chat's model or effort shows
+  reportConfig(AGENT_CONFIG)
+  expect(shown()).toEqual(["Model: Claude Code", "Effort: Pending"])
+
+  // And an answer stopped after the agent reopens it names its own model
+  await sendMessage("Second question")
+  await waitFor(() =>
+    expect(win.__mcpFakeWS.framesOfType("agent_prompt")).toHaveLength(2),
+  )
+  const { turnId } = win.__mcpFakeWS.framesOfType("agent_prompt")[1]
+  reportConfig(AGENT_CONFIG, [], { [first]: sonnet })
+  act(() =>
+    win.__mcpFakeWS.receive({
+      v,
+      conversationId: first,
+      turnId,
+      type: "agent_update",
+      update: { kind: "message_chunk", messageId: "2", text: "Second" },
+    }),
+  )
+  await screen.findByText("Second")
+  await userEvent.click(getByHook("chat-stop-button"))
+  await waitFor(() =>
+    expect(getAllByHook("chat-response-metadata").at(-1)).toHaveTextContent(
+      "Sonnet · Claude Code",
+    ),
+  )
 })
 
 const ExplainSchema = () => {

@@ -225,9 +225,9 @@ export const resolveEffort = (
   query: string,
 ): Resolved<EffortChoice> => {
   if (!control) return { ok: false, error: "This model has no effort setting." }
-  if (control === "pending") return { ok: false, error: EFFORT_PENDING_TEXT }
+  const { choices } = control
+  if (!choices.length) return { ok: false, error: EFFORT_PENDING_TEXT }
   const typed = query.trim().toLowerCase()
-  const choices = control.choices
   const found =
     choices.filter(
       (choice) =>

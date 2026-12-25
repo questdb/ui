@@ -323,7 +323,13 @@ export type AgentStatusMessage = {
   v: string
   type: "agent_status"
   state: AgentState
+  // What a new conversation starts with: the configuration of the session that
+  // no conversation uses yet, or what a new session last started with.
   config: AgentConfig | null
+  // The configuration of each conversation whose session is open, for those
+  // used most recently. Each status replaces the last one's: the configuration
+  // of a conversation left out is not known.
+  conversationConfigs?: Record<string, AgentConfig>
   error: string | null
   // The commands the agent takes; absent from bridges that do not report them.
   commands?: AgentCommand[]

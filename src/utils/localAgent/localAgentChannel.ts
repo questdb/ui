@@ -130,7 +130,10 @@ export type LocalAgentSnapshot = {
   info: AgentInfo
   state: AgentState
   error: string | null
+  // What a new chat starts with. For a given chat, see agentConfigFor.
   config: AgentConfig | null
+  // The configuration of each chat whose agent session is open.
+  conversationConfigs?: Record<string, AgentConfig>
   // Questions the agent waits on the user to answer.
   questions: AgentQuestionMessage[]
   // The commands the agent takes, like /review.
@@ -706,6 +709,7 @@ export class LocalAgentChannel {
           state: msg.state,
           error: msg.error && agentErrorForDisplay(this.info.label, msg.error),
           config: msg.config,
+          conversationConfigs: msg.conversationConfigs,
           commands: msg.commands ?? [],
           acceptsImages: msg.acceptsImages === true,
         })

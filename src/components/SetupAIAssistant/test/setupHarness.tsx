@@ -25,9 +25,15 @@ vi.mock("../../../providers/AIConversationProvider", () => ({
   useAIConversation: () => ({
     isStreaming: false,
     conversationMetas: new Map(),
+    chatWindowState: {
+      activeConversationId: null,
+      isHistoryOpen: false,
+      previousConversationId: null,
+    },
     openOrCreateBlankChatWindow: vi.fn(),
     closeChatWindow: vi.fn(),
   }),
+  useActiveConversationMessages: () => [],
   useAIConversationActions: () => ({
     openOrCreateBlankChatWindow: vi.fn(),
     closeChatWindow: vi.fn(),

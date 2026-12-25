@@ -29,6 +29,7 @@ import { ModelIcon } from "./ModelIcon"
 import { chatAgentOf } from "../../../../utils/localAgent/chatAgents"
 import {
   filterModelGroups,
+  findOption,
   modelOptionLabel,
   type ModelGroup,
   type ModelOption,
@@ -274,10 +275,7 @@ const initiallyExpanded = (
   groups: ModelGroup[],
   selectedKey: string | null,
 ): Set<string> => {
-  const selected =
-    groups.find((group) =>
-      group.options.some((option) => option.key === selectedKey),
-    ) ?? groups[0]
+  const selected = findOption(groups, selectedKey)?.group ?? groups[0]
   return new Set(selected ? [selected.key] : [])
 }
 

@@ -11,7 +11,10 @@ import {
   LOCAL_AGENT_MODEL,
 } from "../../../../utils/localAgent/localAgentModel"
 import type { ResolvedLocalAgentPreferences } from "../../../../utils/localAgent/localAgentSettings"
-import type { AgentConfigChoice } from "../../../../utils/localAgent/protocol"
+import type {
+  AgentConfig,
+  AgentConfigChoice,
+} from "../../../../utils/localAgent/protocol"
 
 export type ModelSelection =
   | { kind: "api"; model: string }
@@ -43,16 +46,19 @@ export type EffortChoice = {
   label: string
 }
 
-// Pending until the agent reports the effort levels of the selected model.
-export type EffortControl =
-  | { current: string; choices: EffortChoice[] }
-  | "pending"
+// Without a current level, or without any, until the agent reports them.
+export type EffortControl = {
+  current: string | null
+  choices: EffortChoice[]
+}
 
 export const EFFORT_PENDING_TEXT =
   "The agent has not reported this model's effort levels yet. Send a message to get them."
 
+const agentGroupKey = (agentId: string) => `agent:${agentId}`
+
 const agentOptionKey = (agentId: string, model: string | null) =>
-  `agent:${agentId}:${model ?? ""}`
+  `${agentGroupKey(agentId)}:${model ?? ""}`
 
 // Agents often repeat the model name at the start of its description
 // ("Opus 5.5 · Best for everyday tasks"); the row already shows the name.
@@ -134,13 +140,16 @@ const agentModelQualifiers = (choices: AgentConfigChoice[]) => {
   return qualifiers
 }
 
-const agentModelGroup = (agent: LocalAgentSnapshot): ModelGroup => {
-  const choices = agent.config?.model?.choices ?? []
+const agentModelGroup = (
+  agent: LocalAgentSnapshot,
+  config: AgentConfig | null,
+): ModelGroup => {
+  const choices = config?.model?.choices ?? []
   const qualifiers = agentModelQualifiers(choices)
   const showFixedEffort =
-    agent.info.id === "cursor" && !agent.config?.effort?.choices.length
+    agent.info.id === "cursor" && !config?.effort?.choices.length
   return {
-    key: `agent:${agent.info.id}`,
+    key: agentGroupKey(agent.info.id),
     label: agent.info.label,
     caption: "Agent",
     provider: null,
@@ -167,25 +176,30 @@ const agentModelGroup = (agent: LocalAgentSnapshot): ModelGroup => {
   }
 }
 
+// The functions below take the open chat's configuration (agentConfigFor).
+// While it is not known, the models a new chat can use are offered.
 export const buildModelGroups = (
   settings: AiAssistantSettings,
   enabledModels: string[],
   agent: LocalAgentSnapshot | null,
+  config: AgentConfig | null = agent?.config ?? null,
 ): ModelGroup[] => [
   ...apiModelGroups(settings, enabledModels),
-  ...(agent ? [agentModelGroup(agent)] : []),
+  ...(agent ? [agentModelGroup(agent, config ?? agent.config)] : []),
 ]
 
 export const selectedOptionKey = (
   currentModel: string | null,
   agent: LocalAgentSnapshot | null,
   agentPreferences: ResolvedLocalAgentPreferences,
+  config: AgentConfig | null = agent?.config ?? null,
 ): string | null => {
   if (currentModel === LOCAL_AGENT_MODEL && agent) {
-    return agentOptionKey(
-      agent.info.id,
-      effectiveAgentModel(agent, agentPreferences.model),
-    )
+    const model = effectiveAgentModel(agent, agentPreferences.model, config)
+    // Of the listed models, none is known to be the chat's.
+    return model === null && agent.config?.model?.choices.length
+      ? agentGroupKey(agent.info.id)
+      : agentOptionKey(agent.info.id, model)
   }
   return currentModel ? `api:${currentModel}` : null
 }
@@ -242,21 +256,34 @@ export const effortControlFor = (
   settings: AiAssistantSettings,
   agent: LocalAgentSnapshot | null,
   agentPreferences: ResolvedLocalAgentPreferences,
+  config: AgentConfig | null = agent?.config ?? null,
 ): EffortControl | null => {
   if (currentModel === LOCAL_AGENT_MODEL) {
     if (!agent) return null
-    // The reported effort belongs to the reported model only.
-    const { config } = agent
-    const model = effectiveAgentModel(agent, agentPreferences.model)
-    if (!config || model !== (config.model?.current ?? null)) return "pending"
-    const { effort } = config
+    // The levels belong to the model, whichever chat reported them. The level
+    // in use belongs to the chat's own session.
+    const model = effectiveAgentModel(agent, agentPreferences.model, config)
+    const isOwn = config !== null && model === (config.model?.current ?? null)
+    const reported = isOwn
+      ? config
+      : [agent.config, ...Object.values(agent.conversationConfigs ?? {})].find(
+          (other) => model !== null && other?.model?.current === model,
+        )
+    if (!reported) {
+      const neverHasEffort =
+        model === null && agent.config !== null && !agent.config.effort
+      return neverHasEffort ? null : { current: null, choices: [] }
+    }
+    const { effort } = reported
     if (!effort || effort.choices.length === 0) return null
     const preferred = agentPreferences.effort
     return {
       current:
         preferred && effort.choices.some((choice) => choice.value === preferred)
           ? preferred
-          : effort.current,
+          : isOwn
+            ? effort.current
+            : null,
       choices: effort.choices.map((choice) => ({
         value: choice.value,
         label: capitalize(choice.name),

@@ -1,6 +1,10 @@
 import { useMemo } from "react"
 import { useLocalStorage } from "../../../../providers/LocalStorageProvider"
 import { useAIStatus } from "../../../../providers/AIStatusProvider"
+import {
+  useActiveConversationMessages,
+  useAIConversation,
+} from "../../../../providers/AIConversationProvider"
 import { getAllEnabledModels, providerForModel } from "../../../../utils/ai"
 import { trackEvent } from "../../../../modules/ConsoleEventTracker"
 import { ConsoleEvent } from "../../../../modules/ConsoleEventTracker/events"
@@ -8,7 +12,10 @@ import {
   useLocalAgent,
   useLocalAgentChannel,
 } from "../../../../utils/localAgent/LocalAgentContext"
-import { LOCAL_AGENT_MODEL } from "../../../../utils/localAgent/localAgentModel"
+import {
+  agentConfigFor,
+  LOCAL_AGENT_MODEL,
+} from "../../../../utils/localAgent/localAgentModel"
 import {
   localAgentPreferencesOf,
   withLocalAgentPreferences,
@@ -31,22 +38,36 @@ export const useComposerModel = () => {
   const { models: enabledModels, currentModel } = useAIStatus()
   const agent = useLocalAgent()
   const channel = useLocalAgentChannel()
+  const { activeConversationId } = useAIConversation().chatWindowState
+  const messages = useActiveConversationMessages()
   const agentPreferences = localAgentPreferencesOf(
     aiAssistantSettings,
     agent?.info.id,
   )
 
+  const agentConfig =
+    channel && activeConversationId
+      ? agentConfigFor(channel, activeConversationId, messages)
+      : undefined
+
   const groups = useMemo(
-    () => buildModelGroups(aiAssistantSettings, enabledModels, agent),
-    [aiAssistantSettings, enabledModels, agent],
+    () =>
+      buildModelGroups(aiAssistantSettings, enabledModels, agent, agentConfig),
+    [aiAssistantSettings, enabledModels, agent, agentConfig],
   )
-  const selectedKey = selectedOptionKey(currentModel, agent, agentPreferences)
+  const selectedKey = selectedOptionKey(
+    currentModel,
+    agent,
+    agentPreferences,
+    agentConfig,
+  )
   const selected = findOption(groups, selectedKey)
   const effort = effortControlFor(
     currentModel,
     aiAssistantSettings,
     agent,
     agentPreferences,
+    agentConfig,
   )
 
   const selectedLabel = selected?.option && modelOptionLabel(selected.option)
