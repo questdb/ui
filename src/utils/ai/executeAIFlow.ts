@@ -1,6 +1,6 @@
 import { READ_DETAILS_WITHHELD } from "../tools/agentReadPolicy"
 import { hasLiveAiRead } from "./settings"
-import { canReplayMessage } from "./historyAccess"
+import { canReplayMessage, withheldAgentChatNotice } from "./historyAccess"
 import type { UserActionDigestCapture } from "../../providers/AIConversationProvider/userActionDigest"
 import type { AgentPromptImage } from "../localAgent/protocol"
 import type { Client } from "../questdb/client"
@@ -1372,6 +1372,12 @@ export async function executeAIFlow(
     stoppedTranscript = finishTranscript()
   }
 
+  const withheldNotice =
+    config.type === "chat" && !usesLocalAgent
+      ? withheldAgentChatNotice(config.conversationHistory, access, modelLabel)
+      : null
+  if (withheldNotice)
+    appendTranscriptBlock({ kind: "notice", notice: withheldNotice })
   setStatusWithHistory(AIOperationStatus.Processing)
 
   // Until the turn succeeds: a throw leaves it failed too.

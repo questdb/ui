@@ -3,8 +3,10 @@ import type { ConversationMessage } from "../../providers/AIConversationProvider
 import { toApiMessages } from "../ai/contextCompaction"
 import {
   SCHEMA_CONTEXT_WITHHELD,
+  withheldAgentChatNotice,
   withheldContextNotice,
 } from "../ai/historyAccess"
+import { AIOperationStatus } from "../../providers/AIStatusProvider"
 import { READ_CONTEXT_WITHHELD } from "../tools/agentReadPolicy"
 import {
   INCOMPLETE_REPLY_NOTE,
@@ -824,6 +826,147 @@ describe("priorConversationFor for an agent without Read", () => {
       withheldContextNotice({ canRead: false, canAccessSchema: true }),
     ).toBe(READ_CONTEXT_WITHHELD)
   })
+})
+
+describe("withheldAgentChatNotice", () => {
+  const noAccess = { canRead: false, canAccessSchema: false }
+  const stamps = ({ canRead, canAccessSchema }: typeof fullAccess) =>
+    ({
+      readAccess: canRead ? "granted" : "restricted",
+      schemaAccess: canAccessSchema ? "granted" : "restricted",
+    }) as const
+  const agentTurn = (access: typeof fullAccess) =>
+    (["user", "assistant"] as const).map((role) =>
+      message({
+        role,
+        content: "The top price is 42.",
+        addressedToLocalAgentSessionId: "session-a",
+        ...stamps(access),
+      }),
+    )
+  // An API model's turn, with the notice it showed.
+  const apiTurn = (
+    model: string,
+    access: typeof fullAccess,
+    title?: string,
+    permission = "Read",
+  ) => [
+    message({ role: "user", content: "Next", ...stamps(access) }),
+    message({
+      role: "assistant",
+      content: "Done.",
+      model,
+      ...stamps(access),
+      operationHistory: title
+        ? [
+            {
+              type: AIOperationStatus.GeneratingResponse,
+              timestamp: 0,
+              transcriptBlock: {
+                kind: "notice",
+                notice: {
+                  severity: "info",
+                  title,
+                  description: turnOn(permission),
+                },
+              },
+            },
+          ]
+        : [],
+    }),
+  ]
+  const turnOn = (permission: string) =>
+    `Its ${permission} permission is off. You can turn it on in Assistant settings.`
+  const NONE = "GPT 5 can't see your earlier conversation with the agent"
+  const PART = "GPT 5 can't see all of your earlier conversation with the agent"
+  const readTurn = agentTurn(fullAccess)
+
+  it.each([
+    { state: "after an agent with Read", history: readTurn, title: NONE },
+    {
+      state: "after a message the agent never got",
+      history: readTurn.slice(0, 1),
+      title: NONE,
+    },
+    {
+      state: "after an agent with only schema access, for a model without it",
+      history: agentTurn(schemaOnly),
+      access: noAccess,
+      title: NONE,
+      permission: "Schema access",
+    },
+    {
+      state: "for a model without schema access, when the chat needs Read",
+      history: [...agentTurn(schemaOnly), ...readTurn],
+      access: noAccess,
+      title: NONE,
+    },
+    {
+      state: "when the agent got Read midway",
+      history: [...agentTurn(schemaOnly), ...readTurn],
+      title: PART,
+    },
+    { state: "for a model with Read", history: readTurn, access: fullAccess },
+    {
+      state: "after an agent with only schema access",
+      history: agentTurn(schemaOnly),
+    },
+    { state: "without an agent", history: apiTurn("GPT 5 Mini", fullAccess) },
+    {
+      state: "again in the same run of messages",
+      history: [
+        ...readTurn,
+        ...apiTurn("GPT 5", schemaOnly, NONE),
+        ...apiTurn("GPT 5", schemaOnly),
+      ],
+    },
+    {
+      state: "when schema access goes too, and Read is still what is missing",
+      history: [...readTurn, ...apiTurn("GPT 5", schemaOnly, NONE)],
+      access: noAccess,
+    },
+    {
+      state: "after another agent turn",
+      history: [
+        ...readTurn,
+        ...apiTurn("GPT 5", schemaOnly, NONE),
+        ...readTurn,
+      ],
+      title: NONE,
+    },
+    {
+      state: "after another model",
+      history: [
+        ...readTurn,
+        ...apiTurn("GPT 5", schemaOnly, NONE),
+        ...apiTurn("Claude", schemaOnly, "Claude can't see it"),
+      ],
+      title: NONE,
+    },
+    {
+      state: "after Read was on for a while",
+      history: [
+        ...readTurn,
+        ...apiTurn("GPT 5", schemaOnly, NONE),
+        ...apiTurn("GPT 5", fullAccess),
+      ],
+      title: NONE,
+    },
+  ])(
+    "says what an API model cannot see once per switch: $state",
+    ({ history, access = schemaOnly, title, permission = "Read" }) => {
+      // Given the chat before the model's next answer
+      // When the console decides what to tell the user
+      const notice = withheldAgentChatNotice(history, access, "GPT 5")
+
+      // Then it names the model and the permission to turn on
+      expect(notice).toEqual(
+        title
+          ? { severity: "info", title, description: turnOn(permission) }
+          : null,
+      )
+    },
+  )
 })
 
 describe("titleFromMessage", () => {

@@ -11,6 +11,7 @@ import {
   getAllByHook,
   getByHook,
   openChat,
+  queryByHook,
   renderChat,
   seedChat,
   sendMessage,
@@ -1093,11 +1094,12 @@ it("hands the agent the table an API model explained, not its DDL", async () => 
   expect(text[0]).not.toContain("secret_margin")
 })
 
-it("does not replay to an API model without Read what an agent answered with Read", async () => {
+it("does not replay to an API model without Read what an agent answered with Read, and tells the user once", async () => {
   // Given the chat on an agent the user lets read results, which answered a
   // question, and an API provider that has no Read
   const server = chatServer("openai", [
     fixtures.createFinalResponse("openai", "I cannot see earlier results."),
+    fixtures.createFinalResponse("openai", "Still nothing."),
   ])
   await openChatWithAgent(
     { model: null, effort: null },
@@ -1110,6 +1112,7 @@ it("does not replay to an API model without Read what an agent answered with Rea
 
   // When the user continues the chat on the API model
   await pickFromModelPicker("GPT 5")
+  expect(queryByHook("chat-notice")).not.toBeInTheDocument()
   await sendMessage("And yesterday?")
 
   // Then the model is told that earlier context was withheld, and gets
@@ -1120,4 +1123,34 @@ it("does not replay to an API model without Read what an agent answered with Rea
   expect(request).toContain("And yesterday?")
   expect(request).not.toContain("There are 127 trades.")
   expect(request).not.toContain("How many trades are there?")
+
+  // And the user reads why with that answer, not with the next one, also in
+  // the reopened chat; the model never reads it
+  const reply = "I cannot see earlier results."
+  const expectNotice = () => {
+    expect(getAllByHook("chat-notice").map((note) => note.textContent)).toEqual(
+      [
+        "GPT 5 can't see your earlier conversation with the agent" +
+          "Its Read permission is off. You can turn it on in Assistant settings.",
+      ],
+    )
+    const answer = getByHook("chat-notice").closest(
+      '[data-hook="chat-message-assistant"]',
+    )
+    expect(answer).toHaveTextContent(reply)
+  }
+  await screen.findByText(reply)
+  await waitFor(() => expect(getByHook("chat-model-picker")).toBeEnabled())
+  vi.setSystemTime(Date.now() + 3000)
+  await sendMessage("And today?")
+  await screen.findByText("Still nothing.")
+  expectNotice()
+  expect(JSON.stringify(server.requests[1].body)).not.toContain("can't see")
+  await waitFor(() => expect(getByHook("chat-window-new")).toBeEnabled())
+  await userEvent.click(getByHook("chat-window-new"))
+  await waitFor(() => expect(getByHook("chat-blank-state")).toBeVisible())
+  await userEvent.click(getByHook("chat-window-history"))
+  await userEvent.click(await screen.findByText("How many trades are there?"))
+  await screen.findByText(reply)
+  expectNotice()
 })
