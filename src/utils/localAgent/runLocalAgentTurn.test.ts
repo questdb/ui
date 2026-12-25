@@ -71,10 +71,10 @@ const createFakeBridge = () => {
   }
 }
 
-const connectChannel = (client: MCPBridgeClient) => {
+const connectChannel = (client: MCPBridgeClient, id = "claude") => {
   const onNotebookRead = vi.fn()
   const channel = new LocalAgentChannel(client, {
-    info: { id: "claude", label: "Claude Code", cwd: "/tmp/workspace" },
+    info: { id, label: "Claude Code", cwd: "/tmp/workspace" },
     onNotebookRead,
   })
   registerLocalAgentChannel(channel)
@@ -967,6 +967,59 @@ describe("runLocalAgentTurn", () => {
     ])
   })
 
+  it.each([
+    { sender: "an agent without message IDs", messageId: null, splits: true },
+    {
+      sender: "Gemini after the bridge numbered its retry",
+      messageId: "gemini-retry-1",
+      splits: true,
+    },
+    { sender: "an agent's own message ID", messageId: "m1", splits: false },
+  ])(
+    "separates the reply's text at new steps only, for $sender",
+    async ({ messageId, splits }) => {
+      // Given an agent that writes while a command runs
+      const bridge = createFakeBridge()
+      activeChannel = connectChannel(bridge.client, "gemini").channel
+      const { turn } = startTurn()
+      const write = (text: string) =>
+        bridge.update({ kind: "message_chunk", messageId, text })
+      const report = (status: "in_progress" | "completed") =>
+        bridge.update({
+          kind: "tool_call_update",
+          toolCallId: "build",
+          title: null,
+          status,
+          error: null,
+          content: null,
+        })
+      write("Let me check.")
+      bridge.update(toolCall("build", "make build"))
+
+      // When the command goes on and ends within one sentence, and the agent
+      // then thinks
+      write("It ")
+      report("in_progress")
+      write("still ")
+      report("completed")
+      write("runs.")
+      bridge.update({ kind: "thought_chunk", text: "Done now." })
+      write("## Result")
+      bridge.endTurn({
+        outcome: "completed",
+        stopReason: "end_turn",
+        usage: null,
+      })
+
+      // Then only the command's start and the thought separate the text
+      await expect(turn).resolves.toMatchObject({
+        explanation: ["Let me check.", "It still runs.", "## Result"].join(
+          splits ? "\n\n" : "",
+        ),
+      })
+    },
+  )
+
   it("says why a turn stopped short, after what the agent wrote", async () => {
     // Given
     const bridge = createFakeBridge()
@@ -1007,7 +1060,16 @@ describe("runLocalAgentTurn", () => {
     bridge.update({ kind: "message_chunk", messageId: "m1", text: "Ok." })
     bridge.update({ kind: "thought_chunk", text: "\n\nNext step." })
     bridge.update(toolCall("lookup", "tool_search 'questdb_console'"))
-    bridge.update({ kind: "thought_chunk", text: "\nNow I can answer." })
+    bridge.update({ kind: "thought_chunk", text: "\nNow I" })
+    bridge.update({
+      kind: "tool_call_update",
+      toolCallId: "lookup",
+      title: null,
+      status: "completed",
+      error: null,
+      content: null,
+    })
+    bridge.update({ kind: "thought_chunk", text: " can answer." })
     bridge.endTurn({
       outcome: "completed",
       stopReason: "end_turn",
@@ -1020,7 +1082,8 @@ describe("runLocalAgentTurn", () => {
       ["**Plan**"],
       ["\n\nRead the schema."],
       ["Next step."],
-      ["\n\nNow I can answer."],
+      ["\n\nNow I"],
+      [" can answer."],
     ])
   })
 

@@ -169,7 +169,6 @@ const toolCallStep = (
 }
 
 const SECTION_BREAK = "\n\n"
-const NO_MESSAGE = Symbol()
 
 const createUpdateHandler = (
   setStatus: StatusCallback,
@@ -187,7 +186,9 @@ const createUpdateHandler = (
       .map((part) => part.text)
       .filter(Boolean)
       .join(SECTION_BREAK)
-  let lastMessageId: string | null | typeof NO_MESSAGE = NO_MESSAGE
+  let lastMessageId: string | null = null
+  // Whether a step came after the last text.
+  let stepAfterText = false
   // What separates the next thought from the one before it, or null while a
   // thought streams.
   let thoughtBreak: string | null = ""
@@ -197,12 +198,20 @@ const createUpdateHandler = (
   // The agent's plan, as one step updated in place.
   let planStep: StatusArgs | null = null
 
+  // What follows a new step is a new section. A step's updates and its end can
+  // arrive in the middle of a sentence, so they start none.
+  const startStep = () => {
+    stepAfterText = true
+    thoughtBreak ??= SECTION_BREAK
+  }
+
   const handlePlan = (entries: { content: string; status: string }[]) => {
     if (abortSignal?.aborted) return
     const step: StatusArgs = { plan: entries, callId: "plan" }
     if (planStep) {
       setStatus(AIOperationStatus.Planning, { ...step, replaces: planStep })
     } else {
+      startStep()
       handleStatus(AIOperationStatus.Planning, step)
       setStatus(AIOperationStatus.Planning, { ...step, ended: true })
     }
@@ -211,23 +220,23 @@ const createUpdateHandler = (
 
   const handleStatus: StatusCallback = (status, args) => {
     if (abortSignal?.aborted) return
-    thoughtBreak ??= SECTION_BREAK
     setStatus(status, args)
   }
 
   const handleMessageChunk = (messageId: string | null, text: string) => {
+    // Gemini sends no IDs: the bridge assigns one per reset.
+    const isRetry =
+      info.id === "gemini" && /^gemini-retry-\d+$/.test(messageId ?? "")
     const newMessage = messageId !== lastMessageId
-    const afterQuestion =
-      Boolean(parts.at(-1)?.record) && (newMessage || messageId === null)
+    // Only the agent's own ID says that its message goes on after a step. A
+    // notice is no step: the same message may still finish an open fence.
+    const newSection =
+      newMessage || (stepAfterText && (messageId === null || isRetry))
+    const reset = newMessage && isRetry
+    stepAfterText = false
     thoughtBreak = ""
     lastMessageId = messageId
-    // The bridge assigns one ID per Gemini reset. A notice alone doesn't
-    // interrupt Markdown: the same message may still finish an open fence.
-    const reset =
-      newMessage &&
-      info.id === "gemini" &&
-      /^gemini-retry-\d+$/.test(messageId ?? "")
-    if (reset || afterQuestion) {
+    if (reset || (newSection && parts.at(-1)?.record)) {
       const interrupted = reset ? transcript() : undefined
       // A retry replaces the agent's prose, not the user's answers.
       if (reset) parts = parts.filter((part) => part.record)
@@ -241,7 +250,7 @@ const createUpdateHandler = (
       })
       return
     }
-    const chunk = newMessage && markdown.text ? SECTION_BREAK + text : text
+    const chunk = newSection && markdown.text ? SECTION_BREAK + text : text
     markdown.text += chunk
     streaming.onTextChunk(chunk)
   }
@@ -250,6 +259,7 @@ const createUpdateHandler = (
     const chunk = thoughtBreak === null ? text : text.trimStart()
     if (!chunk) return
     streaming.onThinkingChunk?.((thoughtBreak ?? "") + chunk)
+    stepAfterText = true
     thoughtBreak = null
   }
 
@@ -299,6 +309,7 @@ const createUpdateHandler = (
     if (openToolCalls.has(toolCallId)) return
     const step = toolCallStep(toolCall)
     openToolCalls.set(toolCallId, step)
+    startStep()
     if (step) handleStatus(step.status, step.args)
     // Some calls are reported once, when they are over, like Codex's views
     // of an image: no update follows to end their step.
@@ -321,7 +332,7 @@ const createUpdateHandler = (
         handleMessageChunk(update.messageId, update.text)
         return
       case "question_record":
-        thoughtBreak ??= SECTION_BREAK
+        startStep()
         parts.push({
           record: update.record,
           text: questionRecordText(update.record),
