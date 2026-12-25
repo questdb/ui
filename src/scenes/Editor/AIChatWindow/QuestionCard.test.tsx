@@ -636,6 +636,42 @@ describe("QuestionCard", () => {
     },
   )
 
+  it("keeps an own answer being typed on Escape, for when its box opens again", async () => {
+    // Given an own answer that is not entered yet
+    const { onAnswer } = renderCard(question([database]))
+    const open = () =>
+      userEvent.click(
+        screen.getByRole("radio", { name: /Type your own answer/ }),
+      )
+    await open()
+    await userEvent.keyboard("SQLite")
+
+    // When Escape closes the box, and is pressed again
+    await userEvent.keyboard("{Escape}")
+    expect(screen.queryByRole("textbox")).toBeNull()
+    expect(screen.getByText("Which database should we use?")).toHaveFocus()
+    act(() => {
+      getHook("chat-question-card").dispatchEvent(
+        new CustomEvent(DRAWER_ESCAPE_EVENT),
+      )
+    })
+
+    // Then the form stays, and the box opens with the text
+    expect(onAnswer).not.toHaveBeenCalled()
+    await open()
+    expect(screen.getByRole("textbox")).toHaveValue("SQLite")
+
+    // And once the text is gone, Escape closes the box and then skips
+    await userEvent.clear(screen.getByRole("textbox"))
+    await userEvent.keyboard("{Escape}")
+    act(() => {
+      getHook("chat-question-card").dispatchEvent(
+        new CustomEvent(DRAWER_ESCAPE_EVENT),
+      )
+    })
+    expect(onAnswer).toHaveBeenCalledWith(null)
+  })
+
   it("skips on Escape again once the user cleared every answer", async () => {
     // Given an answer the user took back
     const { onAnswer } = renderCard(question([features, database]))

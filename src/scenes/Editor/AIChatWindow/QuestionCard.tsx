@@ -538,7 +538,8 @@ const QuestionForm = ({
         skipOnEscape()
         return
       }
-      clearCustomDraft(field.id)
+      // The box opens again with the text. Without any, it changed nothing.
+      if (!draft.trim()) clearCustomDraft(field.id)
       setEditing(false)
       questionTextRef.current?.focus()
     } else if (
