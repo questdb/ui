@@ -569,6 +569,91 @@ describe("QuestionCard", () => {
     expect(card).not.toHaveAttribute(DRAWER_ESCAPE_CLAIM)
   })
 
+  it.each<[string, AgentQuestionField[], () => Promise<unknown>]>([
+    [
+      "a pick",
+      [database, label],
+      () => userEvent.click(screen.getByRole("radio", { name: /QuestDB/ })),
+    ],
+    [
+      "an own answer",
+      [database, label],
+      async () => {
+        await userEvent.click(
+          screen.getByRole("radio", { name: /Type your own answer/ }),
+        )
+        await userEvent.keyboard("SQLite{Enter}")
+      },
+    ],
+    [
+      "an own answer left unfinished",
+      [database, label],
+      async () => {
+        await userEvent.click(
+          screen.getByRole("radio", { name: /Type your own answer/ }),
+        )
+        await userEvent.keyboard("SQLite")
+        await userEvent.click(screen.getByRole("tab", { name: "Label?" }))
+      },
+    ],
+    [
+      "typed text",
+      [label, database],
+      () => userEvent.type(screen.getByRole("textbox"), "Trades{Enter}"),
+    ],
+    [
+      "picks for its only question",
+      [features],
+      () => userEvent.click(screen.getByRole("checkbox", { name: /SQL/ })),
+    ],
+  ])(
+    "keeps %s on Escape, and lets the keyboard reach the skip button",
+    async (_, fields, answer) => {
+      // Given an answer to one question of the form
+      const { onAnswer } = renderCard(question(fields))
+      const card = getHook("chat-question-card")
+      await answer()
+
+      // When Escape is pressed in the card's text field, if it shows one, and
+      // then reaches the card from the drawer
+      const field = screen.queryByRole("textbox")
+      if (field) await userEvent.type(field, "{Escape}")
+      act(() => {
+        card.dispatchEvent(new CustomEvent(DRAWER_ESCAPE_EVENT))
+      })
+
+      // Then the form stays, and still keeps Escape from closing the drawer
+      expect(onAnswer).not.toHaveBeenCalled()
+      expect(card).toHaveAttribute(DRAWER_ESCAPE_CLAIM)
+
+      // And Tab leads to the button that skips it
+      const skip = screen.getByRole("button", { name: /^Skip/ })
+      for (let i = 0; i < 12 && document.activeElement !== skip; i++)
+        await userEvent.tab()
+      expect(skip).toHaveFocus()
+      await userEvent.keyboard("{Enter}")
+      expect(onAnswer).toHaveBeenCalledWith(null)
+    },
+  )
+
+  it("skips on Escape again once the user cleared every answer", async () => {
+    // Given an answer the user took back
+    const { onAnswer } = renderCard(question([features, database]))
+    const option = screen.getByRole("checkbox", { name: /SQL/ })
+    await userEvent.click(option)
+    await userEvent.click(option)
+
+    // When
+    act(() => {
+      getHook("chat-question-card").dispatchEvent(
+        new CustomEvent(DRAWER_ESCAPE_EVENT),
+      )
+    })
+
+    // Then
+    expect(onAnswer).toHaveBeenCalledWith(null)
+  })
+
   it("skips all questions on Skip all, and Escape does not answer them", async () => {
     // Given
     const { onAnswer, onStop } = renderCard(question([database, features]))

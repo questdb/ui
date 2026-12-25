@@ -311,8 +311,8 @@ type QuestionCardProps = {
 // the question prompts of Codex, Claude Code and OpenCode: one
 // question at a time with tabs between them, a pick moves on by itself, the
 // user's own answer is the last option, and several questions end in a
-// review. Escape in the chat skips the question; inside the user's own
-// answer it closes that answer first.
+// review. Escape in the chat skips the form while it holds no answer; inside
+// the user's own answer it closes that answer first.
 export const QuestionCard = (props: QuestionCardProps) => {
   // The channel keeps the same object for replays. A replacement under the
   // same request ID must start a fresh form even while the drawer stays open.
@@ -425,12 +425,21 @@ const QuestionForm = ({
     return sent
   }
 
-  // Escape in the chat skips the question, as Skip does; the chat stays open.
   const cardRef = useRef<HTMLElement>(null)
   const skip = () => {
     finish(null)
   }
-  useDrawerEscape(cardRef, skip)
+  // The chat stays open on Escape. Only the button skips a form with answers,
+  // which would be lost, like the text of an own answer left unfinished.
+  const skipOnEscape = () => {
+    const hasAnswer = fields.some(
+      (candidate) =>
+        answerSummary(candidate, answers) !== null ||
+        customDrafts.get(candidate.id)?.trim(),
+    )
+    if (!hasAnswer) skip()
+  }
+  useDrawerEscape(cardRef, skipOnEscape)
 
   const goTo = (
     next: number,
@@ -526,8 +535,7 @@ const QuestionForm = ({
       if (isImeKeyEvent(event)) return
       event.preventDefault()
       if (field.kind === "text") {
-        // Skipping would lose what the user typed.
-        if (!answerValues(answers, field.id)[0]) skip()
+        skipOnEscape()
         return
       }
       clearCustomDraft(field.id)
