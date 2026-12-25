@@ -20,6 +20,7 @@ import {
 } from "./notebookSnapshot"
 import type {
   OperationHistory,
+  StatusEntry,
   StatusArgs,
 } from "../../providers/AIStatusProvider"
 import {
@@ -911,7 +912,6 @@ export async function executeAIFlow(
   // Where the streamed text ends in the message's content, which also holds
   // the agent's answered questions.
   let streamedTextEnd = 0
-  let markdownBlockIndex = 0
   let contentTimestamp = 0
   let getQuestionTranscript: (() => string) | undefined
 
@@ -960,27 +960,21 @@ export async function executeAIFlow(
     }
   }
 
-  let thinkingStatusEmitted = false
-  let generatingResponseEmitted = false
-
-  const setStatusWithHistoryAndResetFlags = (
-    nextStatus: AIOperationStatus | null,
-    args?: StatusArgs,
-  ) => {
-    if (nextStatus !== null) {
-      // A transient status with the same type still interrupts the durable
-      // text entry. Start or recover a durable entry before the next chunk.
-      if (args?.transient || nextStatus !== AIOperationStatus.Thinking) {
-        thinkingStatusEmitted = false
-      }
-      if (
-        args?.transient ||
-        nextStatus !== AIOperationStatus.GeneratingResponse
-      ) {
-        generatingResponseEmitted = false
-      }
-    }
-    setStatusWithHistory(nextStatus, args)
+  // The step that text or a thought streams into: the turn's last step, if it
+  // is of that type, or a new one. A transient step after it does not count.
+  const streamingStep = (
+    type: AIOperationStatus.GeneratingResponse | AIOperationStatus.Thinking,
+    startNew: boolean,
+  ): StatusEntry | undefined => {
+    const steps = dropTransientTail(latestOperationHistory)
+    const last = steps.at(-1)
+    const goesOn = last?.type === type && !startNew
+    if (!goesOn || steps !== latestOperationHistory)
+      setStatusWithHistory(
+        type,
+        goesOn ? last.args : { stepIndex: steps.length },
+      )
+    return latestOperationHistory.at(-1)
   }
 
   const shouldGenerateTitle =
@@ -1066,10 +1060,6 @@ export async function executeAIFlow(
       streamedTextEnd = 0
       contentTimestamp = 0
 
-      // Reset status flags
-      thinkingStatusEmitted = false
-      generatingResponseEmitted = false
-
       // Clear any partial content flushed to the anchor during the failed attempt
       callbacks.updateMessage(conversationId, anchorMessageId, {
         content: null,
@@ -1130,68 +1120,53 @@ export async function executeAIFlow(
         streamedTextEnd = 0
       }
       if (contentTimestamp === 0) contentTimestamp = Date.now()
-      if (startSection || !generatingResponseEmitted) {
-        generatingResponseEmitted = true
-        thinkingStatusEmitted = false
-        setStatusWithHistory(
-          AIOperationStatus.GeneratingResponse,
-          startSection
-            ? { markdownBlockIndex: ++markdownBlockIndex }
-            : undefined,
-        )
-      }
+      const step = streamingStep(
+        AIOperationStatus.GeneratingResponse,
+        startSection,
+      )
       accumulatedText += chunk
       const start = at ?? streamedTextEnd
       streamedTextEnd = start + chunk.length
       callbacks.setIsStreaming(true)
       hasPendingStreamingUpdate = true
       scheduleUpdate()
-      const lastEntry =
-        latestOperationHistory[latestOperationHistory.length - 1]
-      if (
-        lastEntry &&
-        !lastEntry.args?.transient &&
-        lastEntry.type === AIOperationStatus.GeneratingResponse
-      ) {
+      if (step) {
         // The step shows its part of the message's content, not a copy.
-        lastEntry.contentSlices = extendContentSlices(lastEntry.contentSlices, {
+        step.contentSlices = extendContentSlices(step.contentSlices, {
           messageId: streamingAssistantMessageId,
           start,
           end: streamedTextEnd,
         })
         hasPendingOperationHistoryUpdate = true
-        scheduleUpdate()
       }
     },
     onThinkingChunk: (chunk: string) => {
       if (!ownsLiveFlow()) return
       if (reasoningTimestamp === 0) reasoningTimestamp = Date.now()
-      if (!thinkingStatusEmitted) {
-        thinkingStatusEmitted = true
-        generatingResponseEmitted = false
-        setStatusWithHistory(AIOperationStatus.Thinking)
+      // Unlike text, a thought does not go on before a question or notice.
+      const step = streamingStep(
+        AIOperationStatus.Thinking,
+        transcriptBlocks.at(-1)?.after ===
+          dropTransientTail(latestOperationHistory).length,
+      )
+      if (step) {
+        // A new response's first thought can go on in the last one's step.
+        const isNewThought = step.content && !accumulatedReasoning
+        step.content = step.content
+          ? `${step.content}${isNewThought ? "\n\n" : ""}${chunk}`
+          : chunk.trimStart()
+        hasPendingOperationHistoryUpdate = true
       }
       accumulatedReasoning += chunk
       callbacks.setIsStreaming(true)
       hasPendingStreamingUpdate = true
       scheduleUpdate()
-      const lastEntry =
-        latestOperationHistory[latestOperationHistory.length - 1]
-      if (
-        lastEntry &&
-        !lastEntry.args?.transient &&
-        lastEntry.type === AIOperationStatus.Thinking
-      ) {
-        lastEntry.content = (lastEntry.content ?? "") + chunk
-        hasPendingOperationHistoryUpdate = true
-        scheduleUpdate()
-      }
     },
     onToolCallStart: (name) => {
       if (!ownsLiveFlow()) return
       const status = toolStatusOf(name)
       // Replaced by the tool's own status once it runs.
-      if (status) setStatusWithHistoryAndResetFlags(status, { transient: true })
+      if (status) setStatusWithHistory(status, { transient: true })
     },
     onToolCall: (call) => {
       if (!ownsLiveFlow()) return
@@ -1244,7 +1219,7 @@ export async function executeAIFlow(
         hideFromUI: true,
       })
       // The tool is done; until the model's next step, "Working" shows.
-      setStatusWithHistoryAndResetFlags(AIOperationStatus.GeneratingResponse, {
+      setStatusWithHistory(AIOperationStatus.GeneratingResponse, {
         transient: true,
       })
     },
@@ -1276,9 +1251,6 @@ export async function executeAIFlow(
       accumulatedText = ""
       streamedTextEnd = 0
       contentTimestamp = 0
-      // The new round's text and thinking are new steps.
-      thinkingStatusEmitted = false
-      generatingResponseEmitted = false
     },
   }
 
@@ -1430,7 +1402,7 @@ export async function executeAIFlow(
             ...access,
             settings: providerSettings,
             modelToolsClient,
-            setStatus: setStatusWithHistoryAndResetFlags,
+            setStatus: setStatusWithHistory,
             abortSignal,
             streaming: streamingCallback,
             notebookFreshness: buildNotebookFreshness(userMsg.notebookRead),
@@ -1454,7 +1426,7 @@ export async function executeAIFlow(
               }),
             images: config.type === "chat" ? config.images : undefined,
             notebookRead: userMsg.notebookRead,
-            setStatus: setStatusWithHistoryAndResetFlags,
+            setStatus: setStatusWithHistory,
             streaming: streamingCallback,
             onPromptAccepted: () => {
               capturedDigest?.finish(true)

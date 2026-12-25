@@ -188,7 +188,9 @@ const createUpdateHandler = (
       .filter(Boolean)
       .join(SECTION_BREAK)
   let lastMessageId: string | null | typeof NO_MESSAGE = NO_MESSAGE
-  let isThinking = false
+  // What separates the next thought from the one before it, or null while a
+  // thought streams.
+  let thoughtBreak: string | null = ""
   // The calls in flight, each with the step it shows, if any.
   const openToolCalls = new Map<string, ToolCallStep | null>()
   let contextUsage: ContextUsage | null = null
@@ -209,7 +211,7 @@ const createUpdateHandler = (
 
   const handleStatus: StatusCallback = (status, args) => {
     if (abortSignal?.aborted) return
-    isThinking = false
+    thoughtBreak ??= SECTION_BREAK
     setStatus(status, args)
   }
 
@@ -217,7 +219,7 @@ const createUpdateHandler = (
     const newMessage = messageId !== lastMessageId
     const afterQuestion =
       Boolean(parts.at(-1)?.record) && (newMessage || messageId === null)
-    isThinking = false
+    thoughtBreak = ""
     lastMessageId = messageId
     // The bridge assigns one ID per Gemini reset. A notice alone doesn't
     // interrupt Markdown: the same message may still finish an open fence.
@@ -245,10 +247,10 @@ const createUpdateHandler = (
   }
 
   const handleThoughtChunk = (text: string) => {
-    const chunk = isThinking ? text : text.trimStart()
+    const chunk = thoughtBreak === null ? text : text.trimStart()
     if (!chunk) return
-    isThinking = true
-    streaming.onThinkingChunk?.(chunk)
+    streaming.onThinkingChunk?.((thoughtBreak ?? "") + chunk)
+    thoughtBreak = null
   }
 
   // A finished tool ends its step, whatever else still runs. Once no other
@@ -319,6 +321,7 @@ const createUpdateHandler = (
         handleMessageChunk(update.messageId, update.text)
         return
       case "question_record":
+        thoughtBreak ??= SECTION_BREAK
         parts.push({
           record: update.record,
           text: questionRecordText(update.record),
@@ -366,6 +369,7 @@ const createUpdateHandler = (
             severity === "error") &&
           typeof title === "string"
         ) {
+          thoughtBreak ??= SECTION_BREAK
           streaming.onNotice?.({
             severity,
             title,

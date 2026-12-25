@@ -994,7 +994,7 @@ describe("runLocalAgentTurn", () => {
     )
   })
 
-  it("drops the leading blank lines of each thinking block", async () => {
+  it("drops the leading blank lines of each thinking block, and separates those that no message comes between", async () => {
     // Given
     const bridge = createFakeBridge()
     activeChannel = connectChannel(bridge.client).channel
@@ -1006,6 +1006,8 @@ describe("runLocalAgentTurn", () => {
     bridge.update({ kind: "thought_chunk", text: "\n\nRead the schema." })
     bridge.update({ kind: "message_chunk", messageId: "m1", text: "Ok." })
     bridge.update({ kind: "thought_chunk", text: "\n\nNext step." })
+    bridge.update(toolCall("lookup", "tool_search 'questdb_console'"))
+    bridge.update({ kind: "thought_chunk", text: "\nNow I can answer." })
     bridge.endTurn({
       outcome: "completed",
       stopReason: "end_turn",
@@ -1018,6 +1020,7 @@ describe("runLocalAgentTurn", () => {
       ["**Plan**"],
       ["\n\nRead the schema."],
       ["Next step."],
+      ["\n\nNow I can answer."],
     ])
   })
 

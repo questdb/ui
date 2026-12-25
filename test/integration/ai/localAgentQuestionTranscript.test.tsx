@@ -246,6 +246,96 @@ it.each([
   },
 )
 
+it("keeps thinking after an answered question, and keeps the reply whole while a tool ends", async () => {
+  // Given an agent that runs a command, thinks, and asks a question
+  const { sent, deliver, dispose } = mockAgent()
+  try {
+    renderChat("openai", undefined, localAgentSettings)
+    await openChat()
+    await sendMessage("Show a sample query")
+    const { v, conversationId, turnId } = await waitForAgentPrompt(sent)
+    const ids = { v, conversationId, turnId }
+    const stream = (...updates: AgentUpdate[]) =>
+      act(() => {
+        for (const update of updates)
+          deliver({ ...ids, type: "agent_update", update })
+      })
+    stream(
+      {
+        kind: "tool_call",
+        toolCallId: "build",
+        title: "make build",
+        name: null,
+        toolKind: "execute",
+        status: "in_progress",
+        content: null,
+      },
+      { kind: "thought_chunk", text: "A sample needs a style." },
+    )
+    act(() =>
+      deliver({
+        v,
+        conversationId,
+        type: "agent_question",
+        requestId: "request-1",
+        message: "Which display style?",
+        fields: [choice],
+      }),
+    )
+    await userEvent.click(getByHook("chat-question-option"))
+
+    // When it goes on thinking
+    stream({ kind: "thought_chunk", text: "\n\nCompact it is." })
+
+    // Then the thought after the answer is a step of its own, still running
+    await waitFor(() =>
+      expect(
+        Array.from(
+          document.querySelectorAll(
+            '[data-hook="assistant-mode-thinking"] [data-state]',
+          ),
+          (step) => step.getAttribute("data-state"),
+        ),
+      ).toEqual(["done", "running"]),
+    )
+    expect(screen.getByText("Compact it is.")).toBeVisible()
+
+    // When the command ends in the middle of the query the agent writes
+    const reply = (text: string): AgentUpdate => ({
+      kind: "message_chunk",
+      messageId: "reply",
+      text,
+    })
+    stream(reply("```sql\nSELECT 42"))
+    stream({
+      kind: "tool_call_update",
+      toolCallId: "build",
+      title: null,
+      status: "completed",
+      error: null,
+      content: null,
+    })
+    stream(reply("\n  + 1;\n```"))
+
+    // Then one code block holds the whole query
+    act(() =>
+      deliver({
+        ...ids,
+        type: "agent_turn_end",
+        result: { outcome: "completed", stopReason: "end_turn", usage: null },
+      }),
+    )
+    await waitFor(() =>
+      expect(getByHook("chat-response-copy")).toBeInTheDocument(),
+    )
+    expect(
+      getByHook("chat-message-code-block").querySelector("pre")?.textContent,
+    ).toBe("SELECT 42\n  + 1;")
+  } finally {
+    dispose()
+  }
+})
+
 it.each([
   [
     "How should negative amounts be displayed? Include currency symbols.",

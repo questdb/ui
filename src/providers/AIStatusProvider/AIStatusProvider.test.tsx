@@ -424,7 +424,7 @@ describe("AIStatusProvider", () => {
   ])(
     "stops showing a $label once it ends, while a command still runs",
     async ({ id, title, error = null }) => {
-      // Given an agent that runs a command
+      // Given an agent that thinks while it runs a command
       const status = renderStatus()
       let deliver: (message: AgentOutboundMessage) => void = () => undefined
       let turnId = ""
@@ -480,12 +480,16 @@ describe("AIStatusProvider", () => {
         ).map(({ type, state }) => [type, state])
       try {
         start("command", "make build", "execute")
-        const running = [[AIOperationStatus.UsingAgentTools, "active"]]
+        act(() => status().setStatus(AIOperationStatus.Thinking))
+        const running = [
+          [AIOperationStatus.UsingAgentTools, "active"],
+          [AIOperationStatus.Thinking, "active"],
+        ]
         expect(shown()).toEqual(running)
 
         // When the other call starts and ends
         start(id, title, "other")
-        expect(shown()).toHaveLength(2)
+        expect(shown()).toHaveLength(3)
         report({
           kind: "tool_call_update",
           toolCallId: id,
@@ -495,7 +499,7 @@ describe("AIStatusProvider", () => {
           content: null,
         })
 
-        // Then only the command shows, still running
+        // Then only the command and the thinking show, both still running
         expect(shown()).toEqual(running)
       } finally {
         unregisterLocalAgentChannel(channel)

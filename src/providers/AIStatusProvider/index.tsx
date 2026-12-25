@@ -95,8 +95,9 @@ export type StatusArgs = {
   label?: string
   cellId?: string
   content?: string
-  // Separate sections can start at the same offset after a retry.
-  markdownBlockIndex?: number
+  // The position of a step that text or thoughts stream into: it tells two
+  // of them in a row apart.
+  stepIndex?: number
   // The agent's tool kind (execute, read, edit, …) for its own tool calls.
   toolKind?: string
   // Identifies a tool invocation independently of its displayed details.
@@ -254,9 +255,16 @@ export const AIStatusProvider: React.FC<AIStatusProviderProps> = ({
   const { aiAssistantSettings } = useLocalStorage()
   const localAgent = useLocalAgent()
   const localAgentSchemaAccess = useLocalAgentSchemaAccess()
-  const [status, setStatusState] = useState<AIOperationStatus | null>(null)
+  const [latestStatus, setLatestStatus] = useState<AIOperationStatus | null>(
+    null,
+  )
   const [operationId, setOperationId] = useState(0)
   const [currentOperation, setCurrentOperation] = useState<OperationHistory>([])
+  // A running answer's status is its last step, also once a transient step
+  // after it is gone.
+  const status = isBlockingAIStatus(latestStatus)
+    ? (currentOperation.at(-1)?.type ?? latestStatus)
+    : latestStatus
   const [operationFailed, setOperationFailed] = useState(false)
   const abortControllerRef = useRef(new AbortController())
   const getOperationSignal = useCallback(
@@ -311,9 +319,7 @@ export const AIStatusProvider: React.FC<AIStatusProviderProps> = ({
       args?: StatusArgs,
       onUpdate?: (history: OperationHistory) => void,
     ) => {
-      let truncated = false
       if (args?.truncateTo !== undefined) {
-        truncated = true
         const { truncateTo, ...rest } = args
         currentOperationRef.current = currentOperationRef.current.slice(
           0,
@@ -383,9 +389,6 @@ export const AIStatusProvider: React.FC<AIStatusProviderProps> = ({
           (statusRef.current === AIOperationStatus.Aborted &&
             newStatus !== AIOperationStatus.Aborted)
         if (isDuplicateConsecutiveStatus && !startsNewOperation) {
-          if (settledHistory === currentOperationRef.current && !truncated) {
-            return
-          }
           currentOperationRef.current = settledHistory
         } else {
           const timestamp = Date.now()
@@ -418,7 +421,7 @@ export const AIStatusProvider: React.FC<AIStatusProviderProps> = ({
       setCurrentOperation([...currentOperationRef.current])
       setOperationFailed(newStatus === null && args?.failed !== undefined)
       statusRef.current = newStatus
-      setStatusState(newStatus)
+      setLatestStatus(newStatus)
     },
     [],
   )
