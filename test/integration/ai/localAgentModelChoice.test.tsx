@@ -910,12 +910,17 @@ it("shows no effort picker in a reopened chat of an agent that reports no effort
     "Model: Claude Code",
   )
 
-  // Then no picker shows, and a level is refused without saying that the
-  // model has none
+  // Then neither a picker nor the slash menu offers an effort, and a level is
+  // refused without saying that the model has none
   const unknown =
     "The agent has not reported this model's effort levels yet. Send a message to get them."
   const picker = () => screen.queryByRole("button", { name: /^Effort/ })
   expect(picker()).not.toBeInTheDocument()
+  await userEvent.type(getByHook("chat-input-textarea"), "/")
+  expect(
+    getAllByHook("chat-command-option").map((option) => option.textContent),
+  ).toEqual([expect.stringMatching(/^\/model/)])
+  await userEvent.clear(getByHook("chat-input-textarea"))
   await runCommand("/effort high")
   expect(getByHook("chat-command-error")).toHaveTextContent(unknown)
 

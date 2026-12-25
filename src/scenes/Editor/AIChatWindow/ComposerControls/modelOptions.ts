@@ -53,7 +53,7 @@ export type EffortControl = {
   // The chat's model is not known, and may lack a level of these choices.
   unconfirmed?: true
   // Nothing suggests that there are levels to wait for: the picker shows only
-  // while it answers /effort.
+  // while it answers /effort, which the menu leaves out.
   onRequest?: true
 }
 

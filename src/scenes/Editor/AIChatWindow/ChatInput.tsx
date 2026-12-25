@@ -643,8 +643,8 @@ const ConversationInput = forwardRef<ChatInputHandle, ChatInputProps>(
     const agentConfig = composerModel.usesAgent
       ? (localAgent?.config ?? null)
       : null
-    // /effort runs in the console even for a model without effort, which the
-    // menu leaves it out for: it says so rather than reaching the model.
+    // /effort runs in the console even where the menu leaves it out, without
+    // levels to offer: it says so rather than reaching the model.
     const runnableCommands = useMemo(
       () => availableCommands(agentCommands ?? [], true, agentConfig),
       [agentCommands, agentConfig],
@@ -710,14 +710,11 @@ const ConversationInput = forwardRef<ChatInputHandle, ChatInputProps>(
     useEffect(() => {
       if (pickerRequest) setPickerRequest(null)
     }, [pickerRequest])
+    const offersEffort =
+      composerModel.effort !== null && !composerModel.effort.onRequest
     const commands = useMemo(
-      () =>
-        availableCommands(
-          agentCommands ?? [],
-          composerModel.effort !== null,
-          agentConfig,
-        ),
-      [agentCommands, composerModel.effort, agentConfig],
+      () => availableCommands(agentCommands ?? [], offersEffort, agentConfig),
+      [agentCommands, offersEffort, agentConfig],
     )
     const commandQuery = typedCommandQuery(input)
     // The argument a command just added takes, until the user types it.
