@@ -225,6 +225,13 @@ const fakeTimeouts = () => {
   vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] })
 }
 
+const PERMISSION_CHANGES = [
+  ["Grant write", { grantSchemaAccess: true, read: true, write: true }],
+  ["Grant read", { grantSchemaAccess: true, read: true, write: false }],
+  ["Revoke read", { grantSchemaAccess: true, read: false, write: false }],
+  ["Revoke schema", { grantSchemaAccess: false, read: false, write: false }],
+] as const
+
 const connectLocalAgent = async (
   withWorkspace = false,
   { terminal = false } = {},
@@ -250,35 +257,11 @@ const connectLocalAgent = async (
           Connect fake bridge
         </Button>
         <Button onClick={disconnect}>Disconnect fake bridge</Button>
-        <Button
-          onClick={() =>
-            setPermissions({ grantSchemaAccess: true, read: true, write: true })
-          }
-        >
-          Grant write
-        </Button>
-        <Button
-          onClick={() =>
-            setPermissions({
-              grantSchemaAccess: true,
-              read: true,
-              write: false,
-            })
-          }
-        >
-          Grant read
-        </Button>
-        <Button
-          onClick={() =>
-            setPermissions({
-              grantSchemaAccess: true,
-              read: false,
-              write: false,
-            })
-          }
-        >
-          Revoke read
-        </Button>
+        {PERMISSION_CHANGES.map(([name, permissions]) => (
+          <Button key={name} onClick={() => setPermissions(permissions)}>
+            {name}
+          </Button>
+        ))}
       </>
     )
   }
@@ -1617,6 +1600,26 @@ it.each([
     }
   },
 )
+
+it("refuses a running turn's next schema call once the user takes Schema access back", async () => {
+  // Given a running turn that started with Schema access only and used it
+  writePermissions({ grantSchemaAccess: true, read: false, write: false })
+  const socket = await connectLocalAgent()
+  const turn = startStoppableTurn(socket)
+  await turn.run(SCHEMA_CALL.name, "before", SCHEMA_CALL.args)
+  expect(resultOf(socket, "before")?.isError).toBe(false)
+
+  // When the user takes Schema access back and the turn calls the tool again
+  await userEvent.click(screen.getByRole("button", { name: "Revoke schema" }))
+  await turn.run(SCHEMA_CALL.name, "after", SCHEMA_CALL.args)
+
+  // Then the call is refused without waiting for the next message
+  const after = resultOf(socket, "after")
+  expect(after?.isError).toBe(true)
+  expect(after?.content[0].text.split("\n\n")[0]).toBe(
+    `${SCHEMA_CALL.refusal} ${ASK_FOR_GRANT}`,
+  )
+})
 
 describe.each(bridgeTools.map(({ name }) => name))(
   "a %s call in flight when the user stops its turn",
