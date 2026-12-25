@@ -410,6 +410,47 @@ describe("updateMessage previousSQL provenance", () => {
     expect(persisted?.previousSQLSchemaAccess).toBe(queryKeySchemaAccess)
   })
 
+  it("makes the accepted query current again when it is suggested after another one", async () => {
+    // Given an accepted query, and a later suggestion left undecided
+    store.metas = [
+      {
+        id: "A",
+        conversationName: "Trades",
+        updatedAt: 1,
+        hasMessages: true,
+        queryKey: createQueryKey("SELECT 11", 0),
+        queryKeyReadAccess: "restricted",
+        queryKeySchemaAccess: "restricted",
+        currentSQL: "SELECT 22;",
+        currentSQLReadAccess: "granted",
+        currentSQLSchemaAccess: "granted",
+      },
+    ]
+    store.messages.set("A", [message("u1"), message("a1")])
+    renderComponent(
+      <Provider store={createStore(rootReducer, undefined)}>
+        <AIConversationProvider>
+          <Probe />
+        </AIConversationProvider>
+      </Provider>,
+    )
+    await act(() => actions.openChatWindow("A"))
+
+    // When the accepted query is suggested again
+    act(() => actions.updateMessage("A", "a1", { sql: "SELECT 11;" }))
+    await act(() => actions.persistMessages("A"))
+
+    // Then it is saved as the current query, with its own access
+    expect(store.saveMessages.mock.lastCall?.[2]).toMatchObject({
+      pendingSQL: {
+        messageId: "a1",
+        currentSQL: "SELECT 11",
+        currentSQLReadAccess: "restricted",
+        currentSQLSchemaAccess: "restricted",
+      },
+    })
+  })
+
   it("defers currentSQL persistence to saveMessages and rolls back live metadata on QuotaExceededError", async () => {
     // Given an open chat bound to a restricted accepted query and a privileged Turn 2 reply
     const acceptedSQL = "SELECT 1"

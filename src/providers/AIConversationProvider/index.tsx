@@ -697,61 +697,48 @@ export const AIConversationProvider: React.FC<{
         conversationMetas.get(conversationId)
 
       let pendingSQL: PendingCurrentSQL | undefined
-      session.edit((prev) => {
-        let hasSQLChange = false
-        let updatedMessage: ConversationMessage | undefined
-        const updatedMessages = prev.map((msg) => {
+      session.edit((prev) =>
+        prev.map((msg) => {
           if (msg.id !== messageId) return msg
-
-          let finalUpdates = updates
-          const newSql = updates.sql
-
+          const next = { ...msg, ...updates }
           if (
-            newSql !== undefined &&
-            msg.previousSQL === undefined &&
-            updates.previousSQL === undefined &&
-            meta
-          ) {
-            const { queryText: acceptedSQL } = getQueryInfoFromKey(
-              meta.queryKey,
-            )
-            const normalizedNewSQL = normalizeQueryText(newSql || "")
-            const normalizedAcceptedSQL = normalizeQueryText(acceptedSQL)
-            const sqlActuallyChanged =
-              normalizedNewSQL !== normalizedAcceptedSQL
+            updates.sql === undefined ||
+            next.previousSQL !== undefined ||
+            !meta
+          )
+            return next
 
-            if (sqlActuallyChanged) {
-              hasSQLChange = true
-            }
-
-            finalUpdates = {
-              ...finalUpdates,
-              previousSQL: acceptedSQL,
-              ...(meta.queryKeyReadAccess !== undefined && {
-                previousSQLReadAccess: meta.queryKeyReadAccess,
-              }),
-              ...(meta.queryKeySchemaAccess !== undefined && {
-                previousSQLSchemaAccess: meta.queryKeySchemaAccess,
-              }),
+          const { queryText: acceptedSQL } = getQueryInfoFromKey(meta.queryKey)
+          const { queryKeyReadAccess, queryKeySchemaAccess } = meta
+          if (updates.sql.trim()) {
+            // The latest suggestion is the current query, also when it goes
+            // back to the accepted one, which keeps its own access.
+            const isAccepted =
+              normalizeQueryText(updates.sql) ===
+              normalizeQueryText(acceptedSQL)
+            pendingSQL = {
+              messageId,
+              currentSQL: isAccepted ? acceptedSQL : updates.sql,
+              currentSQLReadAccess: isAccepted
+                ? queryKeyReadAccess
+                : next.readAccess,
+              currentSQLSchemaAccess: isAccepted
+                ? queryKeySchemaAccess
+                : next.schemaAccess,
             }
           }
-
-          const next = { ...msg, ...finalUpdates }
-          updatedMessage = next
-          return next
-        })
-
-        if (hasSQLChange && updates.sql?.trim() && updatedMessage) {
-          pendingSQL = {
-            messageId,
-            currentSQL: updates.sql,
-            currentSQLReadAccess: updatedMessage.readAccess,
-            currentSQLSchemaAccess: updatedMessage.schemaAccess,
+          return {
+            ...next,
+            previousSQL: acceptedSQL,
+            ...(queryKeyReadAccess !== undefined && {
+              previousSQLReadAccess: queryKeyReadAccess,
+            }),
+            ...(queryKeySchemaAccess !== undefined && {
+              previousSQLSchemaAccess: queryKeySchemaAccess,
+            }),
           }
-        }
-
-        return updatedMessages
-      })
+        }),
+      )
 
       if (pendingSQL) {
         session.setPendingCurrentSQL(pendingSQL)
