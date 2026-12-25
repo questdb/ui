@@ -16,6 +16,7 @@ import { LOCAL_AGENT_MODEL } from "../localAgent/localAgentModel"
 import { priorConversationFor } from "../localAgent/priorConversation"
 import { toApiMessages } from "./contextCompaction"
 import type { ConversationMessage } from "../../providers/AIConversationProvider/types"
+import { createEmptyDigest } from "../../providers/AIConversationProvider/userActionDigest"
 import { STEERED_ABORT_REASON } from "../../providers/AIStatusProvider"
 import { READ_DETAILS_WITHHELD } from "../tools/agentReadPolicy"
 import {
@@ -583,7 +584,16 @@ it.each<{
       await answered(
         agent,
         chat,
-        { ...schemaExplanation(chat), ...diagnosticActions[0].config() },
+        {
+          ...schemaExplanation(chat),
+          ...diagnosticActions[0].config(),
+          // The next prompt tells these again.
+          notebookContext: {
+            snapshot: null,
+            workspace: { tabs: [] },
+            digest: { ...createEmptyDigest(), deleted: new Set(["cell-A"]) },
+          },
+        },
         NOT_STARTED,
       )
     },

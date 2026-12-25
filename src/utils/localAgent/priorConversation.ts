@@ -220,6 +220,11 @@ export const splitHistoryFor = (
   return { received, missing, undelivered }
 }
 
+// What the console told the agent in front of a prompt. The next prompt tells
+// it anew. No value inside can hold a tag (sanitizeForPromptContext).
+const CONTEXT_PREFIX =
+  /^(?:<(workspace|notebook_context|user_events)\b[^>]*>[\s\S]*?<\/\1>\s+)+/
+
 // The user's own words, unlike the history of another assistant: whole. A
 // quick action's words are its prompt.
 const undeliveredText = (
@@ -229,13 +234,14 @@ const undeliveredText = (
   const { agentCommand, content, displayType, displayUserMessage } = message
   const text =
     displayType && displayType !== "ask_request"
-      ? content
+      ? content?.replace(CONTEXT_PREFIX, "")
       : (displayUserMessage ?? content)
   if (agentCommand) return `(sent the command ${text}, which did not run)`
   return [
     attachedImagesNote(message, images),
     text,
-    text !== content &&
+    // A quick action's prompt already holds its query.
+    displayUserMessage !== undefined &&
       message.sql?.trim() &&
       `Attached SQL:\n${message.sql.trim()}`,
   ]
