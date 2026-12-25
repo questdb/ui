@@ -746,19 +746,31 @@ export async function executeAIFlow(
     const preparedFailure = dispatchFailure()
     if (preparedFailure) return preparedFailure
 
+    // Showing an answer again sends nothing. The agent session that gave it
+    // has read it; any other model must be allowed to.
+    const maySeeLastRound =
+      (localAgentChannel !== null &&
+        lastAssistantMessage?.addressedToLocalAgentSessionId ===
+          localAgentChannel.sessionId) ||
+      [lastUserMessage, lastAssistantMessage].every(
+        (message) =>
+          message && canReplayMessage(message, localAgentChannel ?? access),
+      )
+    const question = buildUserMessageWith(undefined)
+    const warning = question.displayHealthIssueData?.issueMessage
     // The saved question can start with the user's actions before it. They
-    // are not part of what it asks.
+    // are not part of what it asks. Without Read, its text does not name the
+    // warning it is about.
     if (
+      maySeeLastRound &&
       typeof lastUserMessage?.content === "string" &&
-      lastUserMessage.content.endsWith(
-        buildUserMessageWith(undefined).content,
-      ) &&
+      lastUserMessage.content.endsWith(question.content) &&
+      (lastUserMessage.displayHealthIssueData?.issueMessage ?? warning) ===
+        warning &&
       lastAssistantMessage &&
       !lastAssistantMessage.error &&
       !lastAssistantMessage.interrupted &&
-      !lastAssistantMessage.incomplete &&
-      canReplayMessage(lastUserMessage, localAgentChannel ?? access) &&
-      canReplayMessage(lastAssistantMessage, localAgentChannel ?? access)
+      !lastAssistantMessage.incomplete
     ) {
       return {
         success: true,

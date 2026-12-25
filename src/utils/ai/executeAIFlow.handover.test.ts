@@ -76,7 +76,7 @@ const promptText = (agent: ReturnType<typeof connectAgent>) =>
 
 // The bridge: it records what the console writes, and fails to write a prompt
 // once `dropPrompts` is set.
-const connectAgent = (read = true) => {
+const connectAgent = (read = true, cwd = "/tmp/workspace") => {
   const sent: AgentInboundMessage[] = []
   let deliver: (msg: AgentOutboundMessage) => void = () => undefined
   const bridge = { dropPrompts: false, read, schema: true }
@@ -93,7 +93,7 @@ const connectAgent = (read = true) => {
     },
   } as unknown as MCPBridgeClient
   const agentChannel = new LocalAgentChannel(client, {
-    info: { id: "claude", label: "Claude Code", cwd: "/tmp/workspace" },
+    info: { id: "claude", label: "Claude Code", cwd },
     canRead: () => bridge.read,
     canAccessSchema: () => bridge.schema,
     onNotebookRead: vi.fn(),
@@ -588,6 +588,69 @@ it.each([
     expect(
       priorConversationFor(chat.messages, "another session", agent.channel),
     ).not.toContain("Explain that answer")
+  },
+)
+
+it.each([
+  { asking: "the agent that gave it", reused: true },
+  { asking: "an agent in another workspace", cwd: "/tmp/other", reused: false },
+  { asking: "about another warning", warning: "WAL is slow", reused: false },
+])(
+  "shows an answer given with Read again, once Read is off, to $asking: $reused",
+  async ({ cwd, warning, reused }) => {
+    // Given an answer in a chat where the agent had Read, which is now off
+    let agent = connectAgent()
+    const chat = chatOf([])
+    const ask = (issueMessage?: string): AIFlowConfig => ({
+      ...(issueMessage
+        ? createHealthIssueFlowConfig({
+            conversationId: CONVERSATION_ID,
+            settings: { model: LOCAL_AGENT_MODEL, apiKey: "" },
+            localAgentChannel: channel,
+            questClient: {} as never,
+            hasSchemaAccess: true,
+            tableName: "trades",
+            issue: {
+              id: "R1",
+              field: "wal",
+              message: issueMessage,
+              severity: "warning",
+            },
+            tableDetails: "",
+            monitoringDocs: "",
+          })
+        : schemaExplanation(chat)),
+      conversationHistory: [...chat.messages],
+      useLastMessage: true,
+    })
+    await answered(agent, chat, chatTurn(chat, "Hello", {}), COMPLETED)
+    if (cwd === undefined) agent.bridge.read = false
+    await answered(agent, chat, ask(warning && "WAL is suspended"), COMPLETED)
+    if (cwd !== undefined) {
+      unregisterLocalAgentChannel(agent.channel)
+      agent.channel.dispose()
+      agent = connectAgent(false, cwd)
+    }
+
+    // When the user runs the quick action again
+    const prompts = () =>
+      agent.sent.filter((frame) => frame.type === "agent_prompt").length
+    const before = prompts()
+    const flow = executeAIFlow(ask(warning), {
+      ...chat.callbacks,
+      getLastRoundMessages: () =>
+        Promise.resolve({
+          lastUserMessage: chat.messages.at(-2),
+          lastAssistantMessage: chat.messages.at(-1),
+        }),
+    })
+    await new Promise((resolve) => setTimeout(resolve))
+    const asked = prompts() - before
+    if (asked) agent.end(agent.lastPrompt(), COMPLETED)
+
+    // Then only the same question to the same agent is not asked again
+    expect((await flow).cached ?? false).toBe(reused)
+    expect(asked).toBe(reused ? 0 : 1)
   },
 )
 
