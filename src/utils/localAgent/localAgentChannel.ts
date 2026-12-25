@@ -140,6 +140,9 @@ export type LocalAgentSnapshot = {
   commands: AgentCommand[]
   // Whether the agent reads images the user attaches.
   acceptsImages: boolean
+  // The commands and image support are the agent's own report, also when it
+  // failed after it made one.
+  hasReported?: boolean
 }
 
 export type HistoryPermission = "readAccess" | "schemaAccess"
@@ -710,6 +713,9 @@ export class LocalAgentChannel {
           conversationConfigs: msg.conversationConfigs,
           commands: msg.commands ?? [],
           acceptsImages: msg.acceptsImages === true,
+          hasReported:
+            msg.state === "ready" ||
+            (msg.state === "error" && this.snapshot.hasReported === true),
         })
         return
       }

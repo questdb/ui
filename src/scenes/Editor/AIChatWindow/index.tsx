@@ -15,6 +15,7 @@ import {
   useLocalAgentTransportReady,
 } from "../../../utils/localAgent/LocalAgentContext"
 import { isAgentCommand } from "./slashCommands"
+import { commandSupport, imageSupport, notYetText } from "./agentSupport"
 import {
   canReplayMessage,
   withheldContextNotice,
@@ -1052,13 +1053,19 @@ const AIChatWindow: React.FC = () => {
     const usesLocalAgent = currentModel === LOCAL_AGENT_MODEL
     if (usesLocalAgent && !localAgentTransportReady)
       return "Waiting for your agent"
-    const command = unlistedAgentCommand(
-      request,
-      usesLocalAgent ? localAgent : null,
+    const agent = usesLocalAgent ? localAgent : null
+    const command = unlistedAgentCommand(request, agent)
+    if (
+      agent &&
+      ((command && commandSupport(agent, command) === "not yet") ||
+        (request.images?.length && imageSupport(agent) === "not yet"))
     )
+      return agent.state === "starting"
+        ? `Waiting for ${agent.info.label}`
+        : notYetText(agent, "retry")
     if (!command) return
     return usesLocalAgent
-      ? `${localAgent?.info.label ?? "Your agent"} has no ${command} command.`
+      ? `${agent?.info.label ?? "Your agent"} has no ${command} command.`
       : "Select your agent before retrying this command."
   }
 

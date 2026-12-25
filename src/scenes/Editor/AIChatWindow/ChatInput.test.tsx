@@ -69,6 +69,7 @@ const fakeChannel = (
   const info = { id, label: options?.label ?? id }
   const snapshot = {
     info,
+    state: "ready",
     acceptsImages: true,
     config: { model },
     questions: [],
@@ -1003,10 +1004,11 @@ const abortedSignal = () => {
   return controller.signal
 }
 
-const queuedAgent = {
-  ...fakeChannel("agent", undefined, { label: "Agent A" }).getSnapshot(),
-  state: "ready",
-} as LocalAgentSnapshot
+const queuedAgent = fakeChannel("agent", undefined, {
+  label: "Agent A",
+}).getSnapshot()
+// Until it is ready, an agent reports neither commands nor image support.
+const unreported = { commands: [], acceptsImages: false }
 
 // An idle chat with a usable model and an empty draft.
 const rowFacts: Omit<QueueRowFacts, "currentModel" | "agent"> = {
@@ -1107,6 +1109,45 @@ it.each<QueueRowCase>([
     command,
     { ...onAgent, agent: { ...queuedAgent, state: "starting", commands: [] } },
     "Waiting for Agent A.",
+    null,
+  ],
+  [
+    "image while the agent starts",
+    image,
+    {
+      ...onAgent,
+      agent: { ...queuedAgent, state: "starting", ...unreported },
+    },
+    "Waiting for Agent A.",
+    null,
+  ],
+  [
+    "image after the agent failed to start",
+    image,
+    { ...onAgent, agent: { ...queuedAgent, state: "error", ...unreported } },
+    "Agent A is unavailable. Start it again, or edit or remove this message.",
+    null,
+  ],
+  [
+    "command after the agent failed to start",
+    command,
+    { ...onAgent, agent: { ...queuedAgent, state: "error", ...unreported } },
+    "Agent A is unavailable. Start it again, or edit or remove this message.",
+    null,
+  ],
+  [
+    "image for an agent that reported it reads none, and then failed",
+    image,
+    {
+      ...onAgent,
+      agent: {
+        ...queuedAgent,
+        state: "error",
+        ...unreported,
+        hasReported: true,
+      },
+    },
+    "The selected model does not read images. Edit or remove this message.",
     null,
   ],
   // Its agent is not the one selected

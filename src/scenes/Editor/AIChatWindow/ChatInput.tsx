@@ -61,7 +61,6 @@ import {
 } from "./SlashCommandMenu"
 import {
   availableCommands,
-  isAgentCommand,
   matchingCommands,
   parseCommand,
   resolveEffort,
@@ -69,6 +68,7 @@ import {
   typedCommandQuery,
   type SlashCommand,
 } from "./slashCommands"
+import { commandSupport, imageSupport, notYetText } from "./agentSupport"
 import { modelOptionLabel } from "./ComposerControls/modelOptions"
 import { useComposerModel } from "./ComposerControls/useComposerModel"
 import type { PickerRequest } from "./ComposerControls"
@@ -248,17 +248,19 @@ export const getQueueHold = (
           agentSessionId !== entry.queuedForAgentSessionId
         ? "other-agent"
         : null
+  const images = entry.images.length > 0 ? imageSupport(selectedAgent) : "yes"
+  const command = entry.agentCommand
+    ? commandSupport(selectedAgent, entry.text)
+    : "yes"
   const unsupported =
-    entry.images.length > 0 && !selectedAgent?.acceptsImages
-      ? "image"
-      : entry.agentCommand && !isAgentCommand(entry.text, selectedAgent)
-        ? "command"
-        : null
+    images !== "yes" ? "image" : command !== "yes" ? "command" : null
   return {
     stopped,
     failed,
     readdressed,
     unsupported,
+    // The agent can still turn out to take it.
+    unreported: images === "not yet" || command === "not yet",
     blocksDispatch: Boolean(stopped || failed || readdressed || unsupported),
   }
 }
@@ -310,14 +312,11 @@ export const getQueueRow = (
     isAnswering,
     draft,
   } = facts
-  const { stopped, failed, readdressed, unsupported } = getQueueHold(
-    entry,
-    facts,
-  )
-  // An agent reports its commands and image support once it has started.
+  const { stopped, failed, readdressed, unsupported, unreported } =
+    getQueueHold(entry, facts)
   const waitsForAgent =
     currentModel === LOCAL_AGENT_MODEL &&
-    (!facts.agentReady || (unsupported !== null && agent?.state === "starting"))
+    (!facts.agentReady || (unreported && agent?.state === "starting"))
 
   const draftConflict = !composerEnabled
     ? undefined
@@ -383,6 +382,8 @@ export const getQueueRow = (
         ? `${offered.slice(0, -1).join(", ")}, or ${offered.at(-1)}`
         : offered.join(" or ")
     }
+    if (unreported && agent && !waitsForAgent)
+      return `${agent.info.label} is unavailable. Start it again, or ${steps("this message")}.`
     if (unsupported && currentModel && !waitsForAgent)
       return unsupported === "image"
         ? `The selected model does not read images. ${capitalize(steps("this message"))}.`
@@ -591,7 +592,8 @@ const ConversationInput = forwardRef<ChatInputHandle, ChatInputProps>(
     const localAgentChannel = useLocalAgentChannel()
     const composerModel = useComposerModel()
     const selectedAgent = currentModel === LOCAL_AGENT_MODEL ? localAgent : null
-    const acceptsImages = selectedAgent?.acceptsImages === true
+    const imagesSupported = imageSupport(selectedAgent)
+    const acceptsImages = imagesSupported === "yes"
     // Unlike API requests, agent prompts use the channel's live preferences.
     // A claimed first write still owns them if the user switches chats.
     const selectionLocked =
@@ -703,6 +705,27 @@ const ConversationInput = forwardRef<ChatInputHandle, ChatInputProps>(
     const [dismissedAt, setDismissedAt] = useState<string | null>(null)
     // Why an image could not be attached.
     const [attachError, setAttachError] = useState<string | null>(null)
+    // What the user tried with an image that the model does not take now.
+    const [refusedImage, setRefusedImage] = useState<"attach" | "send" | null>(
+      null,
+    )
+    useLayoutEffect(
+      () => setRefusedImage(null),
+      [imagesSupported, selectedAgent?.state, attachments.length > 0],
+    )
+    const refusal = !refusedImage
+      ? null
+      : selectedAgent && imagesSupported === "not yet"
+        ? notYetText(selectedAgent, `${refusedImage} the image`)
+        : refusedImage === "send"
+          ? "Change to an agent that reads images, or remove the attachments."
+          : selectedAgent
+            ? `${selectedAgent.info.label} does not read images.`
+            : "Images work with agents that read them."
+    const refuseImage = (action: "attach" | "send") => {
+      setAttachError(null)
+      setRefusedImage(action)
+    }
     const [pickerRequest, setPickerRequest] = useState<PickerRequest | null>(
       null,
     )
@@ -736,6 +759,7 @@ const ConversationInput = forwardRef<ChatInputHandle, ChatInputProps>(
       setInput(value)
       setDismissedAt(null)
       setAttachError(null)
+      setRefusedImage(null)
       setHighlighted(0)
     }
 
@@ -814,11 +838,10 @@ const ConversationInput = forwardRef<ChatInputHandle, ChatInputProps>(
     ) => {
       if (!conversationId || disabled || readingAttachment.current) return false
       if (images.length > 0 && !acceptsImages) {
-        setAttachError(
-          "Change to an agent that reads images, or remove the attachments.",
-        )
+        refuseImage("send")
         return false
       }
+      setRefusedImage(null)
       let error: string | null = null
       const submitted = setQueue((current) => {
         const previous = current[conversationId]
@@ -888,11 +911,7 @@ const ConversationInput = forwardRef<ChatInputHandle, ChatInputProps>(
     const attach = async (files: File[]) => {
       if (files.length === 0) return
       if (!acceptsImages) {
-        setAttachError(
-          composerModel.usesAgent
-            ? `${localAgent?.info.label ?? "This agent"} does not read images.`
-            : "Images work with agents that read them.",
-        )
+        refuseImage("attach")
         return
       }
       if (readingAttachment.current) {
@@ -1443,9 +1462,9 @@ const ConversationInput = forwardRef<ChatInputHandle, ChatInputProps>(
                 {combinedSendHint}
               </ComposerNote>
             )}
-            {attachError && (
+            {(attachError ?? refusal) && (
               <AttachError role="alert" data-hook="chat-attach-error">
-                {attachError}
+                {attachError ?? refusal}
               </AttachError>
             )}
           </>
