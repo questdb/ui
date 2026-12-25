@@ -504,12 +504,6 @@ describe("chat history", () => {
       }
       const drawer = renderChat(provider, <Capture />, compactionSettings())
       await openChat()
-      // When the other drawer rejects the suggestion either before the send
-      // or while the model is summarizing the old revision
-      if (long) {
-        await sendMessage("Which hour is busiest?")
-        await waitFor(() => expect(server.requests).toHaveLength(1))
-      }
       const saved = () => aiConversationStore.getMessages(meta.id)
       const deciding = renderChat(provider, undefined, compactionSettings())
       try {
@@ -517,9 +511,18 @@ describe("chat history", () => {
         await waitFor(() =>
           expect(getAllByHook("ai-chat-window")).toHaveLength(2),
         )
+        await waitFor(() =>
+          expect(getAllByHook("message-action-reject")).toHaveLength(2),
+        )
+        // When the other drawer rejects the suggestion either before the send
+        // or while the model is summarizing the old revision
+        if (long) {
+          await sendMessage("Which hour is busiest?")
+          await waitFor(() => expect(server.requests).toHaveLength(1))
+        }
         await userEvent.click(getAllByHook("message-action-reject").at(-1)!)
         await waitFor(async () =>
-          expect((await saved()).at(-1)?.content).toContain("User rejected"),
+          expect((await saved())[2]?.content).toContain("User rejected"),
         )
         await userEvent.click(getAllByHook("chat-window-close")[1])
       } finally {

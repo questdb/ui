@@ -244,7 +244,7 @@ export type AIFlowCallbacks = {
   ) => void
   setIsStreaming: (streaming: boolean) => void
   persistMessages: (conversationId: string) => Promise<void>
-  // Nothing is added or sent unless this save succeeds.
+  // Nothing is added or sent when this returns false.
   saveBeforeSend?: (
     conversationId: ConversationId,
     message: ConversationMessage,

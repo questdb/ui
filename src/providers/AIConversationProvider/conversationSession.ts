@@ -184,10 +184,9 @@ export class ConversationSession {
     this.base = saved
   }
 
-  // The other tab wins a conflict: show its version. A running turn still
-  // holds its transcript; its final save reloads.
+  // The other tab wins a conflict: show its version. Not while a turn runs,
+  // which still holds its transcript: its final save reloads.
   private async reloadSaved() {
-    if (this.busy) return
     let saved = this.base
     try {
       const latest = await aiConversationStore.openSnapshot(this.id, this.base)
@@ -269,29 +268,83 @@ export class ConversationSession {
     }
   }
 
-  // Every prompt waits for this save. An agent keeps what it reads, even when
-  // the turn itself is never saved, so the access its message grants must be
-  // stored first. A new chat stores it together with the message.
-  saveBeforeSend(message: ConversationMessage, draft?: ConversationMeta) {
+  // Every prompt waits for this save, which adds its message to the chat in
+  // place of the ones it replaces. A reload during the answer keeps what is
+  // saved, and only a saved message can hold the mark that an agent has it. An
+  // agent also keeps what it reads, so the access is stored before that.
+  // Once the message is saved, its turn must run and show it, even if
+  // `canSend` holds no longer: the caller would keep a second copy.
+  saveBeforeSend(
+    message: ConversationMessage,
+    {
+      draft,
+      replaced,
+      canSend,
+    }: {
+      draft?: ConversationMeta
+      replaced?: ReadonlySet<string>
+      canSend: () => boolean
+    },
+  ) {
     return this.enqueue(async () => {
       if (this.deleted) return false
       const first: [ConversationMessage] = [message]
+      const isNewChat = this.messages.length === 0
+      const withMessage = (messages: ConversationMessage[]) => [
+        ...messages.filter(({ id }) => !replaced?.has(id)),
+        message,
+      ]
       try {
-        if (this.messages.length) {
-          await this.saveLocalAgentAccess(
-            mergeLocalAgentAccess(undefined, [first]),
-          )
+        if (isNewChat) {
+          if (
+            !(await aiConversationStore.saveFirstMessage(this.id, first, draft))
+          ) {
+            toast.error("The conversation changed. Reopen it before sending.")
+            return false
+          }
+          this.base = first
+          this.edit(() => first)
           return !this.deleted
         }
-        if (
-          !(await aiConversationStore.saveFirstMessage(this.id, first, draft))
-        ) {
-          toast.error("The conversation changed. Reopen it before sending.")
+        await this.saveLocalAgentAccess(
+          mergeLocalAgentAccess(this.localAgentAccess, [first]),
+        )
+        if (this.deleted || !canSend()) return false
+        const shown = this.messages
+        const next = withMessage(shown)
+        const pendingSQL = this._pendingCurrentSQL
+        const saved = await aiConversationStore.saveMessages(this.id, next, {
+          basedOn: this.base,
+          updatedAt: message.timestamp,
+          pendingSQL,
+          onMetaCommitted: this.callbacks?.onMetaCommitted,
+        })
+        if (saved === "deleted") {
+          this.invalidate()
           return false
         }
-        this.base = first
+        if (pendingSQL && this._pendingCurrentSQL === pendingSQL)
+          this.setPendingCurrentSQL(undefined)
+        this.edit((current) =>
+          current === shown ? next : withMessage(current),
+        )
+        this.rebase(next, saved === "unchanged" ? next : saved)
         return !this.deleted
-      } catch {
+      } catch (error) {
+        if (error instanceof MessageConflictError) {
+          toast.error(CHANGED_IN_ANOTHER_TAB)
+          await this.reloadSaved()
+          return false
+        }
+        // An API model has nothing to mark. Its turn runs unsaved, and the
+        // save at its end reports what it could not store.
+        if (
+          !isNewChat &&
+          message.addressedToLocalAgentSessionId === undefined
+        ) {
+          this.edit(withMessage)
+          return !this.deleted
+        }
         toast.error("Failed to save conversation")
         return false
       }
@@ -425,7 +478,7 @@ export class ConversationSession {
           }
           return "storageError"
         }
-        await this.reloadSaved()
+        if (!this.busy) await this.reloadSaved()
         return "conflict"
       }
     })

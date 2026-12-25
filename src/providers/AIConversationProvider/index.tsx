@@ -132,10 +132,7 @@ type AIConversationContextType = {
   closeHistoryView: () => void
   deleteConversation: (conversationId: ConversationId) => Promise<void>
 
-  addMessage: (
-    message: ConversationMessage,
-    messageIdsToRemove?: ReadonlySet<string>,
-  ) => void
+  addMessage: (message: ConversationMessage) => void
   removeMessages: (messageIdsToRemove: string[]) => void
   updateMessage: (
     conversationId: ConversationId,
@@ -170,9 +167,11 @@ type AIConversationContextType = {
     messageId: string,
   ) => Promise<void>
   persistMessages: (conversationId: ConversationId) => Promise<void>
+  // Saves the message and adds it to the open chat.
   saveBeforeSend: (
     conversationId: ConversationId,
     message: ConversationMessage,
+    options: { replaced?: ReadonlySet<string>; canSend: () => boolean },
   ) => Promise<boolean>
 }
 
@@ -487,12 +486,15 @@ export const AIConversationProvider: React.FC<{
     },
     [saveTranscript],
   )
-  const saveBeforeSend = useCallback(
-    async (id: ConversationId, message: ConversationMessage) => {
+  const saveBeforeSend = useCallback<
+    AIConversationContextType["saveBeforeSend"]
+  >(
+    async (id, message, options) => {
       const session = sessionRef.current
       if (session?.id !== id) return false
       const draft = draftsRef.current.get(id)
-      if (!(await session.saveBeforeSend(message, draft))) return false
+      if (!(await session.saveBeforeSend(message, { ...options, draft })))
+        return false
       if (draft && draftsRef.current.has(id))
         setDraft(id, {
           ...draft,
@@ -655,25 +657,10 @@ export const AIConversationProvider: React.FC<{
     [conversationMetas, setDraft],
   )
 
-  const addMessage = useCallback(
-    (
-      message: ConversationMessage,
-      messageIdsToRemove?: ReadonlySet<string>,
-    ) => {
-      setActiveConversationMessages((prev) => {
-        let newMessages = [...prev]
-        if (messageIdsToRemove) {
-          newMessages = newMessages.filter(
-            (msg) => !messageIdsToRemove.has(msg.id),
-          )
-        }
-        // Keep the original message object so stored payloads can be reused.
-        newMessages.push(message)
-        return newMessages
-      })
-    },
-    [],
-  )
+  const addMessage = useCallback((message: ConversationMessage) => {
+    // Keep the original message object so stored payloads can be reused.
+    setActiveConversationMessages((prev) => [...prev, message])
+  }, [])
 
   const removeMessages = useCallback((messageIdsToRemove: string[]) => {
     if (messageIdsToRemove.length === 0) return

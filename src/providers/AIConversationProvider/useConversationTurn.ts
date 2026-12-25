@@ -123,11 +123,8 @@ export const useConversationTurn = () => {
         { ...prepared, canDispatch },
         {
           addMessage: (message) => {
-            if (turn.owns())
-              addMessage(
-                message,
-                message.role === "user" ? replaceOnRetry : undefined,
-              )
+            // saveBeforeSend has added the user's message.
+            if (turn.owns() && message.role !== "user") addMessage(message)
           },
           onUserMessageAccepted,
           removeMessages: (ids) => {
@@ -150,17 +147,18 @@ export const useConversationTurn = () => {
             turn.release()
             await saving
           },
-          // Once a new chat's first message is saved, its turn must show it.
-          // Otherwise nothing changed yet, so a Stop or a lost connection
-          // meanwhile drops the turn.
-          saveBeforeSend: async (...args) =>
-            (await saveBeforeSend(...args)) &&
-            (turn.messages.length === 0 ||
-              (canDispatch() &&
+          // Until the message is saved, a Stop or a lost connection drops the
+          // turn.
+          saveBeforeSend: (conversationId, message) =>
+            saveBeforeSend(conversationId, message, {
+              replaced: replaceOnRetry,
+              canSend: () =>
+                canDispatch() &&
                 !localAgentDispatchError(
                   config.settings.model,
                   config.localAgentChannel ?? null,
-                ))),
+                ),
+            }),
           updateConversationName,
           getLastRoundMessages: () => Promise.resolve(lastRound(turn.messages)),
           bindConversationToNotebook,

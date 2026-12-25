@@ -891,6 +891,7 @@ it.each([
         expect(saved.map(({ content }) => content)).toEqual([
           expect.stringContaining("Delete the old cells"),
           null,
+          expect.stringContaining("Keep them, list the tables"),
         ])
         expect(
           priorConversationFor(saved, agent.sessionId, {
@@ -905,18 +906,50 @@ it.each([
   },
 )
 
-it.each([
+const reloadStates = [
   { state: "before the agent got it", received: false },
   { state: "while the agent has it, without any output yet", received: true },
-])(
-  "gives the agent a chat's first message once when the page reloads $state",
-  async ({ received }) => {
-    // Given a page that reloads with only the first message of a chat saved
+]
+
+it.each(
+  ["first", "later", "retried"].flatMap((kind) =>
+    reloadStates.map((state) => ({ kind, ...state })),
+  ),
+)(
+  "gives the agent a chat's $kind message once when the page reloads $state",
+  async ({ kind, received }) => {
+    // Given a page that reloads while a message of the chat has no answer yet
     const page = mockAgent()
     const view = renderChat("openai", undefined, localAgentSettings)
     await openChat()
-    await sendMessage("Use the sample table")
-    const { v, conversationId, turnId } = await waitForAgentPrompt(page.sent)
+    const prompts = () =>
+      page.sent.filter((frame) => frame.type === "agent_prompt")
+    const earlier = kind === "later" ? ["Hello", null] : []
+    if (kind !== "first") {
+      await sendMessage(earlier[0] ?? "Use the sample table")
+      const { v, conversationId, turnId } = await waitForAgentPrompt(page.sent)
+      act(() =>
+        page.deliver({
+          v,
+          conversationId,
+          turnId,
+          type: "agent_turn_end",
+          result:
+            kind === "later"
+              ? { outcome: "completed", stopReason: "end_turn", usage: null }
+              : { outcome: "failed", error: "Agent could not start." },
+        }),
+      )
+      await waitFor(() =>
+        expect(getByHook("chat-window-history")).toBeEnabled(),
+      )
+    }
+    if (kind === "retried") await userEvent.click(getByHook("retry-button"))
+    else await sendMessage("Use the sample table")
+    await waitFor(() =>
+      expect(prompts()).toHaveLength(kind === "first" ? 1 : 2),
+    )
+    const { v, conversationId, turnId } = prompts().at(-1)!
     if (received)
       act(() =>
         page.deliver({
@@ -928,10 +961,11 @@ it.each([
         }),
       )
     const row = await waitFor(async () => {
-      const [question, ...rest] =
-        await aiConversationStore.getMessages(conversationId)
-      expect(rest).toEqual([])
-      expect(question.localAgentDelivered ?? false).toBe(received)
+      const saved = await aiConversationStore.getMessages(conversationId)
+      expect(
+        saved.map(({ displayUserMessage }) => displayUserMessage ?? null),
+      ).toEqual([...earlier, "Use the sample table"])
+      expect(saved.at(-1)?.localAgentDelivered ?? false).toBe(received)
       return (await db.ai_conversation_messages.get(conversationId))!
     })
     view.unmount()
@@ -939,7 +973,7 @@ it.each([
     await waitFor(async () =>
       expect(
         await aiConversationStore.getMessages(conversationId),
-      ).toHaveLength(2),
+      ).toHaveLength(earlier.length + 2),
     )
     await db.ai_conversation_messages.put(row)
 
@@ -949,7 +983,7 @@ it.each([
       renderChat("openai", undefined, localAgentSettings)
       await openChat()
       await waitFor(() =>
-        expect(getByHook("chat-message-user")).toHaveTextContent(
+        expect(getAllByHook("chat-message-user").at(-1)).toHaveTextContent(
           "Use the sample table",
         ),
       )
@@ -957,10 +991,12 @@ it.each([
       const prompt = await waitForAgentPrompt(agent.sent)
 
       // Then the agent has the first one exactly once
-      expect(JSON.stringify(prompt).includes("Use the sample table")).toBe(
-        !received,
+      expect(JSON.stringify(prompt).split("Use the sample table")).toHaveLength(
+        received ? 1 : 2,
       )
-      expect(prompt.continuesSession ?? false).toBe(received)
+      expect(prompt.continuesSession ?? false).toBe(
+        received || kind === "later",
+      )
       act(() =>
         agent.deliver({
           v,
