@@ -75,15 +75,9 @@ export type ConversationMessage = Message & {
   // The agent session a turn was addressed to, set on its request and answer
   // when the turn starts. It does not show that the session received the turn.
   addressedToLocalAgentSessionId?: string
-  // Set on a regular chat turn's answer once the bridge accepted the turn:
-  // the session has seen the history before it. On a question, that session
-  // received it by a retry whose own turn is not saved yet.
-  localAgentSessionId?: string
-  // Set on a message once that session received it, in its own turn or in a
-  // later one that carried it. It does not mark earlier history as seen.
-  localAgentDelivered?: boolean
-  // Set on a retry's question: the sessions that received it before the retry.
-  localAgentReceivedBefore?: string[]
+  // The agent sessions that have this message: it was in a prompt they got, or
+  // it is their answer. Written only by withReceipt, and copied by a retry.
+  receivedBy?: string[]
   displayType?: UserMessageDisplayType
   displayUserMessage?: string
   displaySchemaData?: SchemaDisplayData

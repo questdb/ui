@@ -39,14 +39,30 @@ const savedTranscripts = new WeakMap<
 
 // Only the transcript goes through JSON, which drops undefined properties.
 // IndexedDB stores the payloads separately, without that normalization.
-const persistedForm = (message?: ConversationMessage) => {
+// receivedBy is no edit of the message: mergeReceivedBy merges it.
+const editableForm = (message?: ConversationMessage) => {
   if (!message) return
   const { transcript, payloads } = splitOf(message)
   return {
-    transcript: JSON.parse(JSON.stringify(transcript)) as ConversationMessage,
+    transcript: JSON.parse(
+      JSON.stringify({ ...transcript, receivedBy: undefined }),
+    ) as ConversationMessage,
     payloads,
   }
 }
+
+// The saved sessions, with those that this tab added and without those that it
+// removed.
+const mergeReceivedBy = (
+  base: string[] = [],
+  local: string[] = [],
+  saved: string[] = [],
+) => [
+  ...new Set([
+    ...saved.filter((id) => local.includes(id) || !base.includes(id)),
+    ...local.filter((id) => !base.includes(id)),
+  ]),
+]
 
 // A summary and its marks are one cache of a particular transcript, not
 // edits to its messages. Rebase only the originals; a later request can
@@ -252,47 +268,37 @@ export const mergeMessages = (
     const before = original.get(id)
     const message = proposed.get(id)
     if (message === before) continue
-    const initial = persistedForm(before)
-    const change = persistedForm(message)
-    const current = persistedForm(latest.get(id))
+    const theirs = latest.get(id)
+    const initial = editableForm(before)
+    const change = editableForm(message)
+    const current = editableForm(theirs)
     // Even identical decisions would apply the edit and add the note twice.
-    if (
+    const keepsTheirs =
       id !== decidingId &&
       (isEqual(change, initial) || isEqual(current, change))
-    )
-      continue
-    if (!isEqual(current, initial)) {
-      // Retry removes a stopped turn. A late delivery mark only describes
-      // that turn, so its removal wins in either save order. Still conflict
-      // on any other change, including edits to the separate payloads.
-      const remaining = message ?? latest.get(id)
-      if (
-        id !== decidingId &&
-        before &&
-        (remaining?.localAgentSessionId || remaining?.localAgentDelivered) &&
-        (!current || !change) &&
-        isEqual(
-          persistedForm({
-            ...before,
-            localAgentSessionId: remaining.localAgentSessionId,
-            localAgentDelivered: remaining.localAgentDelivered,
-          }),
-          change ?? current,
-        )
-      ) {
-        if (latest.delete(id)) changed = true
-        continue
-      }
+    if (!keepsTheirs && !isEqual(current, initial))
       throw new MessageConflictError(
         "The message was also changed in another tab.",
       )
+    const winner = keepsTheirs ? theirs : message
+    if (!winner) {
+      if (latest.delete(id)) changed = true
+      continue
     }
+    const receivedBy = mergeReceivedBy(
+      before?.receivedBy,
+      message?.receivedBy,
+      theirs?.receivedBy,
+    )
+    const merged = isEqual(receivedBy, winner.receivedBy ?? [])
+      ? winner
+      : { ...winner, receivedBy }
+    if (merged === theirs) continue
     changed = true
-    if (message) latest.set(id, message)
-    else latest.delete(id)
+    latest.set(id, merged)
   }
 
-  // A discarded delivery mark needs the saved transcript (including any
+  // A mark on a removed message needs the saved transcript (including any
   // compaction) for rebasing, but must not invalidate another drawer's Retry.
   if (!changed) return saved
 

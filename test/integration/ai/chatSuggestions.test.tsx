@@ -251,7 +251,7 @@ it.each(["send", "retry"])(
         {
           id: "agent",
           role: "assistant",
-          localAgentSessionId: "local",
+          receivedBy: ["local"],
           content: "Here is the query.",
           sql,
           previousSQL: buffer.value,

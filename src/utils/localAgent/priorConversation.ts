@@ -1,3 +1,4 @@
+import isEqual from "lodash.isequal"
 import { withoutInlineImages } from "../ai/inlineImages"
 import {
   canReplayMessage,
@@ -170,34 +171,42 @@ const visibleText = (
   return { text: null, withheld: false }
 }
 
-// Which sessions received the turn of the message at `index`: this turn, and
-// its question in the turns that a retry replaced (`before`).
-export const receiptsOf = (history: ConversationMessage[], index: number) => {
-  const message = history[index]
-  const isQuestion = message.role === "user"
-  // Either half of a turn can hold its mark. A reload can lose the answer.
-  const neighbor = history[isQuestion ? index + 1 : index - 1]
-  const turn =
-    neighbor && (neighbor.role === "user") !== isQuestion
-      ? [message, neighbor]
-      : [message]
-  const address = message.addressedToLocalAgentSessionId
-  const sessions = turn.flatMap((half) => half.localAgentSessionId ?? [])
-  if (address && turn.some((half) => half.localAgentDelivered))
-    sessions.push(address)
-  const before = turn.flatMap((half) => half.localAgentReceivedBefore ?? [])
-  return { sessions, before }
+// What a prompt gave an agent session. After a session was lost, the prompt that
+// restores the chat is all that the new one has. Both go by the same name, that
+// of the agent in one workspace (LocalAgentChannel.sessionId).
+export type AgentReceipt = {
+  sessionId: string
+  messageIds: readonly string[]
+  replacesLostSession: boolean
 }
 
-// The messages the agent session has received, those it is missing, and which
-// of these no agent ever got. A turn the bridge accepted is received, with the
-// history it carried. The channel's record of that (`recorded`) ends with the
-// page: after it, a chat turn's saved mark stands for everything before the
-// turn, except the session's own turns, which have their own marks. A retry
-// that no agent received adds nothing to the question a session already has;
-// any other goes whole, for its answer. A session is the agent's in one
-// workspace (LocalAgentChannel.sessionId). Legacy markers never match and
-// cannot suppress history.
+// Keeps apart a message that a lost session had from one no agent ever got.
+const lostSession = (sessionId: string) => `${sessionId}:lost`
+
+export const withReceipt = (
+  messages: ConversationMessage[],
+  { sessionId, messageIds, replacesLostSession }: AgentReceipt,
+): ConversationMessage[] => {
+  const carried = new Set(messageIds)
+  const marked = messages.map((message) => {
+    const before = message.receivedBy ?? []
+    const receivedBy = new Set(
+      replacesLostSession
+        ? before.map((id) => (id === sessionId ? lostSession(id) : id))
+        : before,
+    )
+    if (carried.has(message.id)) receivedBy.add(sessionId)
+    return isEqual(before, [...receivedBy])
+      ? message
+      : { ...message, receivedBy: [...receivedBy] }
+  })
+  return marked.every((message, i) => message === messages[i])
+    ? messages
+    : marked
+}
+
+// The messages the agent session has, and those it is missing. `recorded` are
+// the ones this page saw it receive (LocalAgentChannel.receivedMessages).
 export const splitHistoryFor = (
   history: ConversationMessage[],
   sessionId: string,
@@ -205,32 +214,24 @@ export const splitHistoryFor = (
 ) => {
   const received: ConversationMessage[] = []
   const missing: ConversationMessage[] = []
-  const undelivered: ConversationMessage[] = []
-  const lastSeenTurn = recorded
-    ? -1
-    : history.findLastIndex(
-        (message) =>
-          message.role === "assistant" &&
-          message.localAgentSessionId === sessionId,
-      )
-  history.forEach((message, index) => {
-    const address = message.addressedToLocalAgentSessionId
-    const { sessions, before } = receiptsOf(history, index)
-    const neverArrived = address !== undefined && sessions.length === 0
-    if (
-      recorded?.has(message.id) ||
-      sessions.includes(sessionId) ||
-      (neverArrived && before.includes(sessionId)) ||
-      (address !== sessionId && index <= lastSeenTurn)
-    ) {
+  for (const message of history) {
+    if (message.receivedBy?.includes(sessionId) || recorded?.has(message.id))
       received.push(message)
-    } else if (!message.isCompacted) {
-      missing.push(message)
-      if (message.role === "user" && neverArrived) undelivered.push(message)
-    }
-  })
-  return { received, missing, undelivered }
+    else if (!message.isCompacted) missing.push(message)
+  }
+  return { received, missing }
 }
+
+// A message to an agent that never got it, also if another agent did since.
+const isUndelivered = ({
+  role,
+  addressedToLocalAgentSessionId: address,
+  receivedBy = [],
+}: ConversationMessage): boolean =>
+  role === "user" &&
+  address !== undefined &&
+  !receivedBy.includes(address) &&
+  !receivedBy.includes(lostSession(address))
 
 // What the console told the agent in front of a prompt. The next prompt tells
 // it anew. No value inside can hold a tag (sanitizeForPromptContext).
@@ -260,13 +261,13 @@ const undeliveredText = (
     .join("\n")
 }
 
-// What the next prompt carries of the messages no agent got: the newest that
+// What the next prompt carries of the undelivered messages: the newest that
 // fit beside its own `promptChars`, with up to `maxImages` of their images.
-export const handOverUndelivered = (
+const handOverUndelivered = (
   undelivered: ConversationMessage[],
   access: HistoryAccess,
-  promptChars = 0,
-  maxImages = 0,
+  promptChars: number,
+  maxImages: number,
 ) => {
   // By message ID; null for a message that has to wait for a later prompt.
   const texts = new Map<string, string | null>()
@@ -290,22 +291,44 @@ export const handOverUndelivered = (
   return { texts, images }
 }
 
-// Apply the same permission filter as for a model, including summaries.
+// The history a prompt takes along, and the IDs of the messages it covers.
+// What the permissions withhold or the limits leave out is not covered, so that
+// a later prompt can carry it; a message without any text to show is. Applies
+// the same permission filter as for a model, including summaries.
 export const priorConversationFor = (
   history: ConversationMessage[],
   sessionId: string,
   access: HistoryAccess,
   currentSQL?: CanonicalSQL,
   restoreSession = false,
-  { missing, undelivered } = splitHistoryFor(history, sessionId),
-  { texts } = handOverUndelivered(undelivered, access),
-): string | null => {
+  {
+    recorded,
+    promptChars = 0,
+    maxImages = 0,
+  }: {
+    recorded?: ReadonlySet<string>
+    promptChars?: number
+    maxImages?: number
+  } = {},
+): {
+  text: string | null
+  images: AgentPromptImage[]
+  messageIds: string[]
+} => {
+  const { missing } = splitHistoryFor(history, sessionId, recorded)
+  const { texts, images } = handOverUndelivered(
+    missing.filter(isUndelivered),
+    access,
+    promptChars,
+    maxImages,
+  )
   const { messages: unseen, withheld } = projectHistory(
     restoreSession
       ? history.filter((message) => !message.isCompacted)
       : missing,
     access,
   )
+  const messageIds: string[] = []
   const lines: string[] = []
   // Compaction already keeps the old turns out of the live context. Carry
   // their summary separately so a busy recent tail cannot crowd it out.
@@ -348,12 +371,19 @@ export const priorConversationFor = (
   for (let i = unseen.length - 1; i >= 0; i--) {
     const message = unseen[i]
     const ownText = texts.get(message.id)
-    if (ownText) lines.unshift(`User: ${ownText}`)
-    if (ownText !== undefined) continue
+    if (ownText === null) continue
+    if (ownText !== undefined) {
+      messageIds.push(message.id)
+      lines.unshift(`User: ${ownText}`)
+      continue
+    }
     const visible = visibleText(message, access)
     if (visible.withheld) previousSQLWithheld = true
     const text = withoutInlineImages(visible.text ?? "").trim()
-    if (!text) continue
+    if (!text) {
+      messageIds.push(message.id)
+      continue
+    }
     // A long cut-off reply keeps its note when it is shortened.
     const note = isIncompleteReply(message) ? `\n${INCOMPLETE_REPLY_NOTE}` : ""
     const line = `${message.role === "user" ? "User" : "Assistant"}: ${truncate(text, MAX_MESSAGE_CHARS - note.length)}${note}`
@@ -365,6 +395,7 @@ export const priorConversationFor = (
       omitted++
       continue
     }
+    messageIds.push(message.id)
     lines.unshift(line)
     answered++
     total += line.length
@@ -400,8 +431,8 @@ export const priorConversationFor = (
     (currentSQLWithheld || previousSQLWithheld
       ? withheldContextNotice(access)
       : null)
-  if (!effectiveWithheld) return prior
-  return prior ? `${effectiveWithheld}\n\n${prior}` : effectiveWithheld
+  const text = [effectiveWithheld, prior].filter(Boolean).join("\n\n") || null
+  return { text, images, messageIds }
 }
 
 const MAX_TITLE_LENGTH = 48

@@ -13,7 +13,10 @@ import {
   unregisterLocalAgentChannel,
 } from "../localAgent/localAgentChannel"
 import { LOCAL_AGENT_MODEL } from "../localAgent/localAgentModel"
-import { priorConversationFor } from "../localAgent/priorConversation"
+import {
+  priorConversationFor,
+  withReceipt,
+} from "../localAgent/priorConversation"
 import { toApiMessages } from "./contextCompaction"
 import type { ConversationMessage } from "../../providers/AIConversationProvider/types"
 import { createEmptyDigest } from "../../providers/AIConversationProvider/userActionDigest"
@@ -50,6 +53,8 @@ const apiTurns: ConversationMessage[] = [
     timestamp: 2,
   },
 ]
+const priorText = (...args: Parameters<typeof priorConversationFor>) =>
+  priorConversationFor(...args).text
 const HANDED_OVER =
   "The user talked to another assistant in this chat before switching to you. Earlier messages, oldest first:"
 const UNDELIVERED =
@@ -165,6 +170,13 @@ const connectAgent = (read = true, cwd = "/tmp/workspace") => {
 
 type Agent = ReturnType<typeof connectAgent>
 
+// A page that connects again to the same agent session.
+const reload = (agent: Agent) => {
+  unregisterLocalAgentChannel(agent.channel)
+  agent.channel.dispose()
+  return connectAgent(agent.bridge.read)
+}
+
 const COMPLETED: AgentTurnResult = {
   outcome: "completed",
   stopReason: "end_turn",
@@ -192,9 +204,9 @@ const chatOf = (history: ConversationMessage[]) => {
       messages.push({ ...message, id: message.id ?? crypto.randomUUID() })
     },
     updateMessage: (_, id, updates) => patch(id, updates),
-    markHistorySeen: (_, id, localAgentSessionId) =>
-      patch(id, { localAgentSessionId }),
-    markDelivered: (_, id) => patch(id, { localAgentDelivered: true }),
+    markReceived: (_, receipt) => {
+      messages.splice(0, messages.length, ...withReceipt(messages, receipt))
+    },
     setStatus: () => undefined,
     setIsStreaming: () => undefined,
     persistMessages: () => Promise.resolve(),
@@ -374,11 +386,7 @@ it.each<{
     // Then the agent's next prompt carries the earlier history while the
     // agent has not read it, and the turns that did not reach the agent
     expect(
-      priorConversationFor(
-        chat.messages,
-        agent.channel.sessionId,
-        agent.channel,
-      ),
+      priorText(chat.messages, agent.channel.sessionId, agent.channel),
     ).toBe(readHistory ? null : earlier(...apiHandOver, ...undelivered))
   },
 )
@@ -686,6 +694,19 @@ it.each<{
     },
     lines: [HANDED_OVER, `User: ${LONG_TEXT}`],
   },
+  {
+    name: "sent to it, but which only another agent got",
+    run: async (agent, chat) => {
+      await answered(agent, chat, chatTurn(chat, LONG_TEXT, {}), NOT_STARTED)
+      const other = connectAgent(true, "/tmp/other")
+      await answered(other, chat, chatTurn(chat, "Hi", {}), COMPLETED)
+      unregisterLocalAgentChannel(other.channel)
+      other.channel.dispose()
+      channel = agent.channel
+      registerLocalAgentChannel(agent.channel)
+    },
+    lines: [HANDED_OVER, `User: ${LONG_TEXT}`, "User: Hi"],
+  },
 ])(
   "takes a message no agent got along with the next one, whole and once: $name",
   async ({ run, next = {}, lines, withImages = [], waits }) => {
@@ -709,11 +730,7 @@ it.each<{
 
     // And only what did not fit goes with a later one, also after a reload
     for (const reloaded of [false, true]) {
-      if (reloaded) {
-        unregisterLocalAgentChannel(agent.channel)
-        agent.channel.dispose()
-        agent = connectAgent()
-      }
+      if (reloaded) agent = reload(agent)
       const later = executeAIFlow(chatTurn(chat, "Later", {}), chat.callbacks)
       expect(promptText(agent)).toBe(
         waits
@@ -748,6 +765,111 @@ it("keeps a lost message withheld while the agent lacks the access it was writte
   ])
 })
 
+const grantedApiTurns = apiTurns.map((turn) => ({
+  ...turn,
+  readAccess: "granted" as const,
+}))
+const WITHHELD =
+  "Earlier conversation context was withheld because Read permission is off."
+
+it.each(
+  [
+    {
+      turns: "another model's turns",
+      history: grantedApiTurns,
+      withoutRead: answered,
+      carried: apiHandOver,
+    },
+    {
+      turns: "its lost session's turns",
+      history: [],
+      withoutRead: answeredByNewSession,
+      carried: [UNDELIVERED, "User: Find the top price"],
+    },
+  ].flatMap((state) =>
+    [false, true].map((reloaded) => ({ ...state, reloaded })),
+  ),
+)(
+  "gives the agent $turns, withheld without Read, once Read is on (after a reload: $reloaded)",
+  async ({ history, withoutRead, carried, reloaded }) => {
+    // Given a chat whose turns need Read, and a prompt sent without it
+    let agent = connectAgent()
+    const chat = chatOf(history)
+    if (!history.length)
+      await answered(
+        agent,
+        chat,
+        chatTurn(chat, "Find the top price", {}),
+        COMPLETED,
+      )
+    agent.bridge.read = false
+    await withoutRead(agent, chat, chatTurn(chat, "Add a title", {}), COMPLETED)
+    expect(promptText(agent)).toBe(`${WITHHELD}\n\nAdd a title`)
+    if (reloaded) agent = reload(agent)
+
+    // When the user goes on without Read, then turns it on
+    const sent: string[] = []
+    for (const [request, read] of [
+      ["Still off", false],
+      ["Now on", true],
+      ["Later", true],
+    ] as const) {
+      agent.bridge.read = read
+      await answered(agent, chat, chatTurn(chat, request, {}), COMPLETED)
+      sent.push(promptText(agent))
+    }
+
+    // Then the agent gets them with the first prompt that may carry them
+    expect(sent).toEqual([
+      `${WITHHELD}\n\nStill off`,
+      `${earlier(...carried)}\n\nNow on`,
+      "Later",
+    ])
+  },
+)
+
+it("sends the agent the messages a long hand-over left out with the next prompts", async () => {
+  // Given 30 messages of another model's chat
+  const agent = connectAgent()
+  const chat = chatOf(
+    Array.from({ length: 30 }, (_, i) => ({
+      ...apiTurns[i % 2],
+      id: `api-${i}`,
+      content: `Message ${i}.`,
+    })),
+  )
+
+  // When the user sends the agent three messages
+  const carried: string[][] = []
+  for (const request of ["First", "Second", "Third"]) {
+    await answered(agent, chat, chatTurn(chat, request, {}), COMPLETED)
+    carried.push(promptText(agent).match(/Message \d+|\d+ earlier.*/g) ?? [])
+  }
+
+  // Then each of the 30 goes along once
+  const numbered = (from: number, to: number) =>
+    Array.from({ length: to - from }, (_, i) => `Message ${from + i}`)
+  expect(carried).toEqual([
+    ["10 earlier messages are not included.", ...numbered(10, 30)],
+    numbered(0, 10),
+    [],
+  ])
+})
+
+it("does not repeat what it saw the agent receive when that could not be saved", async () => {
+  // Given a chat whose storage takes no marks
+  const agent = connectAgent()
+  const chat = chatOf(apiTurns)
+  chat.callbacks.markReceived = undefined
+  await answered(agent, chat, chatTurn(chat, "Count trades", {}), COMPLETED)
+
+  // When the user sends the next message
+  await answered(agent, chat, chatTurn(chat, "Chart them", {}), COMPLETED)
+
+  // Then
+  expect(promptText(agent)).toBe("Chart them")
+})
+
 // Every reader of a chat's history after an agent's reply: an API model, and
 // another agent's hand-over.
 const readers = [
@@ -759,7 +881,7 @@ const readers = [
   {
     reader: "another agent",
     replay: (history: ConversationMessage[]) =>
-      priorConversationFor(history, "another session", {
+      priorText(history, "another session", {
         canRead: true,
         canAccessSchema: true,
       }),
@@ -880,7 +1002,7 @@ it.each([
       "granted",
     ])
     expect(
-      priorConversationFor(chat.messages, "another session", agent.channel),
+      priorText(chat.messages, "another session", agent.channel),
     ).not.toContain("Explain that answer")
   },
 )
@@ -1060,11 +1182,7 @@ it.each(
     // marked with the permission it ran under
     expect(promptText(agent).includes(diagnostic)).toBe(read)
     if (!read) {
-      const handoff = priorConversationFor(
-        chat.messages,
-        "another session",
-        agent.channel,
-      )
+      const handoff = priorText(chat.messages, "another session", agent.channel)
       expect(handoff).toContain("User:")
       expect(handoff).not.toContain(diagnostic)
     }

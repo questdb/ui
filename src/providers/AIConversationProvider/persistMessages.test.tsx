@@ -194,14 +194,19 @@ describe("persistMessages", () => {
   )
 })
 
-describe("markHistorySeen", () => {
+describe("markReceived", () => {
   const anchor: ConversationMessage = {
     id: "a2",
     role: "assistant",
     content: null,
     timestamp: 0,
   }
-  const marked = { ...anchor, localAgentSessionId: "session-a" }
+  const marked = { ...anchor, receivedBy: ["session-a"] }
+  const receipt = {
+    sessionId: "session-a",
+    messageIds: ["a2"],
+    replacesLostSession: false,
+  }
 
   const openChats = async (...ids: string[]) => {
     renderComponent(
@@ -224,7 +229,7 @@ describe("markHistorySeen", () => {
     await openChats("A", "B")
 
     // When the agent session accepts the turn
-    await act(() => actions.markHistorySeen("A", "a2", "session-a"))
+    await act(() => actions.markReceived("A", receipt))
 
     // Then
     expect(store.saveMessages.mock.calls).toEqual([
@@ -240,7 +245,7 @@ describe("markHistorySeen", () => {
       await openChats("A")
 
       // The outgoing save already has its snapshot when the bridge responds.
-      const accept = () => actions.markHistorySeen("A", "a2", "session-a")
+      const accept = () => actions.markReceived("A", receipt)
       if (stage === "saving A") {
         store.saveMessages.mockImplementationOnce(async (_id, messages) => {
           await accept()
@@ -270,7 +275,7 @@ describe("markHistorySeen", () => {
     act(() => actions.addMessage(message("a3")))
 
     // When the agent session accepts the first turn, and the next one ends
-    await act(() => actions.markHistorySeen("A", "a2", "session-a"))
+    await act(() => actions.markReceived("A", receipt))
     const saves = () =>
       store.saveMessages.mock.calls.map((call) => call.slice(0, 2))
     const atOnce = saves()
@@ -291,7 +296,7 @@ describe("markHistorySeen", () => {
     await openChats("B")
 
     // When the agent session accepts chat A's turn
-    await act(() => actions.markHistorySeen("A", "a2", "session-a"))
+    await act(() => actions.markReceived("A", receipt))
 
     // Then
     expect(store.saveMessages).not.toHaveBeenCalled()
@@ -309,12 +314,12 @@ describe("markHistorySeen", () => {
     const logError = vi.spyOn(console, "error").mockImplementation(() => {})
 
     // When the agent session accepts the turn
-    const marking = actions.markHistorySeen("A", "a2", "session-a")
+    const marking = actions.markReceived("A", receipt)
 
     // Then
     await expect(marking).resolves.toBeUndefined()
     expect(logError).toHaveBeenCalledWith(
-      "Failed to save the agent's history mark:",
+      "Failed to save what the agent received:",
       failure,
     )
     logError.mockRestore()
@@ -327,24 +332,18 @@ describe("markHistorySeen", () => {
     const before = actions.getChatDispatchState("A")!
 
     // When internal delivery metadata annotations update the anchor
-    await act(async () => {
-      await actions.markHistorySeen("A", "a2", "session-a")
-      await actions.markDelivered("A", "a2")
-    })
+    await act(() => actions.markReceived("A", receipt))
 
-    // Then the transcript holds both marks without bumping contentRevision
+    // Then the transcript holds the mark without bumping contentRevision
     const afterMark = actions.getChatDispatchState("A")!
     expect(afterMark.contentRevision).toBe(before.contentRevision)
-    expect(afterMark.messages[1]).toEqual({
-      ...marked,
-      localAgentDelivered: true,
-    })
+    expect(afterMark.messages[1]).toEqual(marked)
 
-    // And persisting stores both marks while a real content edit bumps contentRevision
+    // And persisting stores it while a real content edit bumps contentRevision
     await act(() => actions.persistMessages("A"))
     expect(store.saveMessages.mock.lastCall?.[1]).toEqual([
       message("a1"),
-      { ...marked, localAgentDelivered: true },
+      marked,
     ])
     act(() => actions.addMessage(message("a3")))
     expect(actions.getChatDispatchState("A")?.contentRevision).toBe(

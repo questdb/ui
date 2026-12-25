@@ -7,7 +7,6 @@ import {
   type AIFlowConfig,
   type AIFlowResult,
 } from "../../utils/ai/executeAIFlow"
-import { receiptsOf } from "../../utils/localAgent/priorConversation"
 import { trimSemicolonForDisplay } from "./utils"
 import { projectConversationTurns } from "../../utils/ai/turnView"
 import type { ConversationMessage } from "./types"
@@ -56,8 +55,7 @@ export const useConversationTurn = () => {
     addMessage,
     removeMessages,
     updateMessage,
-    markHistorySeen,
-    markDelivered,
+    markReceived,
     setIsStreaming,
     persistMessages,
     saveBeforeSend,
@@ -105,13 +103,6 @@ export const useConversationTurn = () => {
       const retried = turn.messages.find(
         ({ id, role }) => role === "user" && replaceOnRetry?.has(id),
       )
-      // The new copy stands for the same question, also if it never arrives.
-      const receipts =
-        retried && receiptsOf(turn.messages, turn.messages.indexOf(retried))
-      const receivedBefore = new Set([
-        ...(receipts?.before ?? []),
-        ...(receipts?.sessions ?? []),
-      ])
       const prepared: AIFlowConfig =
         config.type === "chat"
           ? {
@@ -145,20 +136,16 @@ export const useConversationTurn = () => {
             if (turn.owns()) updateMessage(...args)
           },
           // Acceptance can arrive after Stop. It is addressed by chat and
-          // anchor id, unlike the live updates above.
-          markHistorySeen,
-          markDelivered: (chatId, messageId) => {
-            void markDelivered(chatId, messageId)
-            // The saved chat has the retried question until this turn ends. The
-            // agent now has it, also if it was first sent to another one.
-            const isRetry = !turn.messages.some(({ id }) => id === messageId)
-            if (retried && isRetry && config.localAgentChannel)
-              void markHistorySeen(
-                chatId,
-                retried.id,
-                config.localAgentChannel.sessionId,
-              )
-          },
+          // message id, unlike the live updates above. The saved chat has the
+          // retried question until this turn ends.
+          markReceived: (chatId, receipt) =>
+            void markReceived(chatId, {
+              ...receipt,
+              messageIds: [
+                ...receipt.messageIds,
+                ...(retried ? [retried.id] : []),
+              ],
+            }),
           setStatus,
           setIsStreaming: (streaming) => {
             if (abortSignal === getOperationSignal()) setIsStreaming(streaming)
@@ -174,8 +161,10 @@ export const useConversationTurn = () => {
           saveBeforeSend: (conversationId, message) =>
             saveBeforeSend(
               conversationId,
-              receivedBefore.size
-                ? { ...message, localAgentReceivedBefore: [...receivedBefore] }
+              // The new copy stands for the same question, also if it never
+              // arrives.
+              retried?.receivedBy
+                ? { ...message, receivedBy: retried.receivedBy }
                 : message,
               {
                 replaced: replaceOnRetry,

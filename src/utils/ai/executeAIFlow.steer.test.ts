@@ -96,8 +96,8 @@ const startFlow = (
   const callbacks = {
     addMessage: vi.fn<Parameters<AIFlowCallbacks["addMessage"]>, void>(),
     updateMessage: vi.fn<Parameters<AIFlowCallbacks["updateMessage"]>, void>(),
-    markHistorySeen: vi.fn<
-      Parameters<NonNullable<AIFlowCallbacks["markHistorySeen"]>>,
+    markReceived: vi.fn<
+      Parameters<NonNullable<AIFlowCallbacks["markReceived"]>>,
       void
     >(),
     setStatus: vi.fn(),
@@ -195,11 +195,16 @@ describe("an answer replaced by a new message", () => {
     // The agent ran the stopped turn, so it has read the turn's history. The
     // notice and the rest of what it reports are dropped.
     expect(first.callbacks.updateMessage).toHaveBeenCalledTimes(savedChanges)
-    const anchor = first.callbacks.addMessage.mock.calls.find(
-      ([message]) => message.role === "assistant",
-    )?.[0]
-    expect(first.callbacks.markHistorySeen.mock.calls).toEqual([
-      [CONVERSATION_ID, anchor?.id, agent.channel.sessionId],
+    const turn = first.callbacks.addMessage.mock.calls.map(([{ id }]) => id)
+    expect(first.callbacks.markReceived.mock.calls).toEqual([
+      [
+        CONVERSATION_ID,
+        {
+          sessionId: agent.channel.sessionId,
+          messageIds: turn,
+          replacesLostSession: false,
+        },
+      ],
     ])
     expect(first.callbacks.persistMessages).toHaveBeenCalledTimes(1)
   })

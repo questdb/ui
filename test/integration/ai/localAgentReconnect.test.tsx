@@ -1218,7 +1218,7 @@ it.each([
       const messages = await aiConversationStore.getMessages(conversationId)
       expect(
         messages.find((message) => message.role === "assistant"),
-      ).toMatchObject({ localAgentSessionId: channel?.sessionId })
+      ).toMatchObject({ receivedBy: [channel?.sessionId] })
     })
 
     // When the console pairs again and the user sends a follow-up
@@ -1597,8 +1597,8 @@ it.each([true, false])(
       expect(
         saved
           .filter((message) => message.role === "assistant")
-          .map((message) => message.localAgentSessionId),
-      ).toEqual([undefined, dispatched ? channel?.sessionId : undefined])
+          .map((message) => message.receivedBy),
+      ).toEqual(Array(2).fill(dispatched ? [channel?.sessionId] : undefined))
     })
 
     // Carry unseen history, and the stopped request if the agent lacks it.
@@ -1658,8 +1658,8 @@ it("persists a late post-Stop delivery mark and clears dirty state while the cha
     expect(
       saved
         .filter((message) => message.role === "assistant")
-        .map((message) => message.localAgentSessionId),
-    ).toEqual([undefined, channel?.sessionId])
+        .map((message) => message.receivedBy),
+    ).toEqual(Array(2).fill([channel?.sessionId]))
   })
 
   // And because session.dirty was cleared, reopening the drawer loads another tab's saved edit

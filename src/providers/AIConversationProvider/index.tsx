@@ -1,4 +1,3 @@
-import isEqual from "lodash.isequal"
 import React, {
   createContext,
   useContext,
@@ -51,6 +50,10 @@ import {
 } from "../../scenes/Editor/Monaco/utils"
 import { useEditor } from "../EditorProvider"
 import { normalizeSql } from "../../utils/formatSql"
+import {
+  withReceipt,
+  type AgentReceipt,
+} from "../../utils/localAgent/priorConversation"
 import { useDispatch, useSelector } from "react-redux"
 import { trackEvent } from "../../modules/ConsoleEventTracker"
 import { ConsoleEvent } from "../../modules/ConsoleEventTracker/events"
@@ -139,18 +142,11 @@ type AIConversationContextType = {
     messageId: string,
     updates: Partial<ConversationMessage>,
   ) => void
-  // The agent session has seen the history before this turn. The bridge may
-  // accept a stopped turn after the user left its chat: the mark then goes
-  // to the chat's saved transcript.
-  markHistorySeen: (
+  // The bridge may accept a stopped turn after the user left its chat: the
+  // marks then go to the chat's saved transcript.
+  markReceived: (
     conversationId: ConversationId,
-    anchorMessageId: string,
-    localAgentSessionId: string,
-  ) => Promise<void>
-  // The agent received this message, in either case above.
-  markDelivered: (
-    conversationId: ConversationId,
-    messageId: string,
+    receipt: AgentReceipt,
   ) => Promise<void>
   updateMessagesWithCompaction: (compaction: ConversationCompaction) => void
   updateConversationName: (
@@ -735,26 +731,11 @@ export const AIConversationProvider: React.FC<{
     [conversationMetas],
   )
 
-  const markMessage = useCallback(
-    async (
-      conversationId: ConversationId,
-      messageId: string,
-      marks: Pick<
-        ConversationMessage,
-        "localAgentSessionId" | "localAgentDelivered"
-      >,
-    ) => {
-      const mark = (messages: ConversationMessage[]) => {
-        const index = messages.findIndex(({ id }) => id === messageId)
-        // The chat was deleted, Retry replaced the turn, or the running turn
-        // is not saved yet.
-        if (index < 0) return messages
-        const message = { ...messages[index], ...marks }
-        if (isEqual(message, messages[index])) return messages
-        const marked = [...messages]
-        marked[index] = message
-        return marked
-      }
+  const markReceived = useCallback(
+    async (conversationId: ConversationId, receipt: AgentReceipt) => {
+      // Skips messages that Retry replaced, or that are not saved yet.
+      const mark = (messages: ConversationMessage[]) =>
+        withReceipt(messages, receipt)
       const session = sessionRef.current
       if (session?.id === conversationId) {
         void session.commitMark(mark)
@@ -768,23 +749,10 @@ export const AIConversationProvider: React.FC<{
           basedOn: saved,
         })
       } catch (e) {
-        console.error("Failed to save the agent's history mark:", e)
+        console.error("Failed to save what the agent received:", e)
       }
     },
     [],
-  )
-  const markHistorySeen = useCallback(
-    (
-      id: ConversationId,
-      anchorMessageId: string,
-      localAgentSessionId: string,
-    ) => markMessage(id, anchorMessageId, { localAgentSessionId }),
-    [markMessage],
-  )
-  const markDelivered = useCallback(
-    (id: ConversationId, messageId: string) =>
-      markMessage(id, messageId, { localAgentDelivered: true }),
-    [markMessage],
   )
 
   const updateMessagesWithCompaction = useCallback(
@@ -1414,8 +1382,7 @@ export const AIConversationProvider: React.FC<{
       addMessage,
       removeMessages,
       updateMessage,
-      markHistorySeen,
-      markDelivered,
+      markReceived,
       updateMessagesWithCompaction,
       updateConversationName,
       acceptSuggestion,
@@ -1451,8 +1418,7 @@ export const AIConversationProvider: React.FC<{
       addMessage,
       removeMessages,
       updateMessage,
-      markHistorySeen,
-      markDelivered,
+      markReceived,
       updateMessagesWithCompaction,
       updateConversationName,
       acceptSuggestion,

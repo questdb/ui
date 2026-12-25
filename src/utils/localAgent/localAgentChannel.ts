@@ -18,6 +18,7 @@ import type {
 } from "./protocol"
 import { buildQuestionRecord, type QuestionRecord } from "./questionTranscript"
 import { chatAgentNames } from "./chatAgents"
+import type { AgentReceipt } from "./priorConversation"
 import { hashString } from "../hashString"
 
 const CANCEL_GRACE_MS = 5_000
@@ -217,21 +218,24 @@ const agentSessionMarkerOf = ({ id, cwd }: AgentInfo): string =>
 export class LocalAgentChannel {
   readonly sessionId: string
   private turns = new Map<string, PendingTurn>()
-  // The messages the agent received, by chat. A merge can insert an unseen
-  // turn before an accepted answer, so a transcript position is not enough.
+  // The messages the agent received, by chat. The chat has them too
+  // (ConversationMessage.receivedBy), but a turn that waits for a stopped one
+  // holds an older copy of it, and a mark that could not be saved is lost when
+  // the user leaves the chat.
   private received = new Map<string, Set<string>>()
 
   receivedMessages(conversationId: string): ReadonlySet<string> | undefined {
     return this.received.get(conversationId)
   }
 
-  recordReceived(conversationId: string, messages: readonly { id: string }[]) {
-    let ids = this.received.get(conversationId)
-    if (!ids) {
-      ids = new Set()
-      this.received.set(conversationId, ids)
-    }
-    for (const message of messages) ids.add(message.id)
+  recordReceived(
+    conversationId: string,
+    { messageIds, replacesLostSession }: AgentReceipt,
+  ) {
+    const known = replacesLostSession
+      ? []
+      : (this.received.get(conversationId) ?? [])
+    this.received.set(conversationId, new Set([...known, ...messageIds]))
   }
 
   // Revoking a grant does not erase the agent's existing context.

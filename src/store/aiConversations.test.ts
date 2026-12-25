@@ -16,6 +16,7 @@ import { AIOperationStatus } from "../providers/AIStatusProvider"
 import { ConversationSession } from "../providers/AIConversationProvider/conversationSession"
 import { createQueryKey } from "../scenes/Editor/Monaco/utils"
 import { toast } from "../components/Toast"
+import { withReceipt } from "../utils/localAgent/priorConversation"
 
 // A distinct base64 payload per image, so a transcript that holds one shows it.
 const image = (seed: string) => ({
@@ -442,10 +443,8 @@ describe("aiConversationStore", () => {
   })
 
   it.each([
-    ["retry", { localAgentSessionId: "session" }],
-    ["delivery", { localAgentSessionId: "session" }],
-    ["retry", { localAgentDelivered: true }],
-    ["delivery", { localAgentDelivered: true }],
+    ["retry", { receivedBy: ["session"] }],
+    ["delivery", { receivedBy: ["session"] }],
   ])(
     "keeps a replacement answer when %s saves before the other tab, marked %o",
     async (first, mark) => {
@@ -492,6 +491,78 @@ describe("aiConversationStore", () => {
 
       // Then neither drawer conflicts or restores the removed turn
       expect(await aiConversationStore.getMessages("chat")).toEqual(replacement)
+    },
+  )
+
+  const receipt = (
+    sessionId: string,
+    messageIds: string[],
+    replacesLostSession = false,
+  ) => ({ sessionId, messageIds, replacesLostSession })
+
+  it.each([
+    {
+      name: "what another agent received",
+      other: (messages: ConversationMessage[]) =>
+        withReceipt(messages, receipt("b", ["question", "answer"])),
+      expected: [
+        ["a", "b", "c"],
+        ["a", "b"],
+      ],
+    },
+    {
+      name: "that an agent lost its session",
+      other: (messages: ConversationMessage[]) =>
+        withReceipt(messages, receipt("a", ["question"], true)),
+      expected: [["a", "a:lost", "c"], ["a:lost"]],
+    },
+    {
+      name: "a decision on the answer",
+      other: ([question, answer]: ConversationMessage[]) => [
+        question,
+        { ...answer, isAccepted: true },
+      ],
+      accepted: true,
+      expected: [["a", "c"], ["a"]],
+    },
+  ])(
+    "keeps what an agent received and $name when two tabs save them, in either order",
+    async ({ other, accepted, expected }) => {
+      for (const markFirst of [true, false]) {
+        // Given two tabs with a chat that agent a has
+        const id = `chat-${markFirst}`
+        await aiConversationStore.saveConversation(
+          conversation(
+            id,
+            withReceipt(
+              [userMessage("question"), assistantMessage("answer")],
+              receipt("a", ["question", "answer"]),
+            ),
+          ),
+        )
+        const mark = (messages: ConversationMessage[]) =>
+          withReceipt(messages, receipt("c", ["question"]))
+        const tabs = [
+          await aiConversationStore.openMessages(id),
+          await aiConversationStore.openMessages(id),
+        ]
+
+        // When both save their change
+        for (const [i, change] of (markFirst
+          ? [mark, other]
+          : [other, mark]
+        ).entries())
+          await aiConversationStore.saveMessages(id, change(tabs[i]), {
+            basedOn: tabs[i],
+          })
+
+        // Then the chat has both
+        const saved = await aiConversationStore.getMessages(id)
+        expect(saved.map((m) => [...(m.receivedBy ?? [])].sort())).toEqual(
+          expected,
+        )
+        expect(saved[1].isAccepted).toBe(accepted)
+      }
     },
   )
 
@@ -1323,7 +1394,7 @@ describe("ConversationSession", () => {
           tab1Base,
           tab1Messages: [
             tab1Base[0],
-            { ...tab1Base[1], localAgentDelivered: true },
+            { ...tab1Base[1], receivedBy: ["agent"] },
           ],
           pendingSQL: {
             messageId: "a1",

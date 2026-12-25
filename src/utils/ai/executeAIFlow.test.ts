@@ -414,7 +414,7 @@ describe("buildUserMessage — what an agent taking the chat over reads", () => 
       const prior = priorConversationFor(history, "agent-session", {
         canRead: true,
         canAccessSchema: true,
-      })
+      }).text
 
       // Then it reads what the chat showed, and none of the prompt
       expect(prior).toBe(handOver(`User: ${shown}`, "Assistant: Answered."))

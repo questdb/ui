@@ -98,8 +98,8 @@ const runFlow = async (
     void
   >()
   const addMessage = vi.fn<Parameters<AIFlowCallbacks["addMessage"]>, void>()
-  const markHistorySeen = vi.fn<
-    Parameters<NonNullable<AIFlowCallbacks["markHistorySeen"]>>,
+  const markReceived = vi.fn<
+    Parameters<NonNullable<AIFlowCallbacks["markReceived"]>>,
     void
   >()
   const persistMessages = vi.fn(() => Promise.resolve())
@@ -116,7 +116,7 @@ const runFlow = async (
     {
       addMessage,
       updateMessage,
-      markHistorySeen,
+      markReceived,
       setStatus: vi.fn(),
       setIsStreaming: vi.fn(),
       persistMessages,
@@ -127,7 +127,7 @@ const runFlow = async (
   return {
     prompt: prompt?.type === "agent_prompt" ? prompt.prompt : [],
     updateMessage,
-    markHistorySeen,
+    markReceived,
     addMessage,
     persistMessages,
     captureUserActionDigest,
@@ -200,10 +200,8 @@ it("does not mark earlier chat turns as seen after a local schema explanation", 
   expect(prompt?.type === "text" && prompt.text).toContain(
     "User: List the tables\nAssistant: trades, quotes",
   )
-  expect(followUp.markHistorySeen).toHaveBeenCalledWith(
-    CONVERSATION_ID,
-    expect.any(String),
-    channel?.sessionId,
+  expect(followUp.markReceived.mock.lastCall?.[1].messageIds).toEqual(
+    expect.arrayContaining(earlierTurns.map(({ id }) => id)),
   )
 })
 
@@ -255,7 +253,7 @@ it("keeps empty display text when sending only an image", async () => {
 describe("an agent's command", () => {
   it("goes to the agent as the user wrote it, so the agent reads it as a command", async () => {
     // When
-    const { prompt, markHistorySeen } = await runTurn(
+    const { prompt, markReceived } = await runTurn(
       "/review the last edit",
       true,
     )
@@ -263,7 +261,9 @@ describe("an agent's command", () => {
     // Then
     expect(prompt[0]).toEqual({ type: "text", text: "/review the last edit" })
     // The earlier turns still go with the agent's next message.
-    expect(markHistorySeen).not.toHaveBeenCalled()
+    const ids = markReceived.mock.lastCall?.[1].messageIds
+    expect(ids).toHaveLength(2)
+    for (const { id } of earlierTurns) expect(ids).not.toContain(id)
   })
 
   it("is saved as a command, so a retry sends it as one again", async () => {
@@ -353,7 +353,7 @@ describe("an agent's command", () => {
         {
           ...earlierTurns[1],
           sql: "SELECT 22;",
-          localAgentSessionId: sessionId,
+          receivedBy: [sessionId],
         },
         {
           ...earlierTurns[0],

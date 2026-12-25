@@ -13,6 +13,7 @@ import {
   INCOMPLETE_REPLY_NOTE,
   priorConversationFor,
   titleFromMessage,
+  withReceipt,
 } from "./priorConversation"
 
 const fullAccess = { canRead: true, canAccessSchema: true }
@@ -26,6 +27,17 @@ const message = (
   content: "",
   ...overrides,
 })
+
+const priorText = (...args: Parameters<typeof priorConversationFor>) =>
+  priorConversationFor(...args).text
+
+// Messages an agent session got in one prompt.
+const receivedBy = (sessionId: string, messages: ConversationMessage[]) =>
+  withReceipt(messages, {
+    sessionId,
+    messageIds: messages.map(({ id }) => id),
+    replacesLostSession: false,
+  })
 
 const handOver = (...turns: string[]) =>
   [
@@ -71,7 +83,7 @@ describe("priorConversationFor", () => {
         message({ role: "user", content: "Recent question" }),
       ),
     ]
-    const prior = priorConversationFor(history, "claude", fullAccess)
+    const prior = priorText(history, "claude", fullAccess)
     expect(prior).toContain("Summary of older turns: Use UTC for daily totals.")
     expect(prior).toContain("User: Recent question")
     expect(prior).not.toContain("old verbatim turn")
@@ -85,7 +97,7 @@ describe("priorConversationFor", () => {
     ]
 
     // When
-    const prior = priorConversationFor(history, "claude", fullAccess)
+    const prior = priorText(history, "claude", fullAccess)
 
     // Then
     expect(prior).toContain(
@@ -107,7 +119,7 @@ describe("priorConversationFor", () => {
     ]
 
     // When
-    const prior = priorConversationFor(history, "claude", fullAccess)
+    const prior = priorText(history, "claude", fullAccess)
 
     // Then
     expect(prior).toBe(
@@ -137,7 +149,7 @@ describe("priorConversationFor", () => {
       message({ role: "assistant", content: "Final reply" }),
     ]
 
-    const prior = priorConversationFor(history, "claude", fullAccess)
+    const prior = priorText(history, "claude", fullAccess)
 
     expect(prior?.split("\n").slice(2, -1)).toEqual([
       "1 earlier message is not included.",
@@ -162,7 +174,7 @@ describe("priorConversationFor", () => {
       message({ role: "user", content: "z".repeat(2_001) }),
     ]
 
-    const prior = priorConversationFor(history, "claude", fullAccess)
+    const prior = priorText(history, "claude", fullAccess)
 
     expect(prior?.split("\n").slice(2, -1)).toEqual([
       `Summary of older turns: ${"s".repeat(6_000)}…`,
@@ -184,7 +196,7 @@ describe("priorConversationFor", () => {
     ]
 
     // When
-    const prior = priorConversationFor(history, "claude", fullAccess)
+    const prior = priorText(history, "claude", fullAccess)
 
     // Then
     expect(prior).toContain("Assistant: This query filters by symbol.")
@@ -202,12 +214,7 @@ describe("priorConversationFor", () => {
         content: "A very long rationale ".repeat(300),
       }),
     ]
-    const prior = priorConversationFor(
-      history,
-      "session-a",
-      fullAccess,
-      "SELECT 44;",
-    )
+    const prior = priorText(history, "session-a", fullAccess, "SELECT 44;")
     expect(prior).toContain("SQL accepted at that point:\nSELECT 22;")
     expect(prior).toContain(
       "rejected this SQL suggestion and reverted to the previous version",
@@ -220,7 +227,7 @@ describe("priorConversationFor", () => {
   })
 
   it("reserves current SQL space even when a summary crowds out old decisions", () => {
-    const prior = priorConversationFor(
+    const prior = priorText(
       [
         message({ role: "assistant", sql: "SELECT 33;", isRejected: true }),
         message({
@@ -253,7 +260,7 @@ describe("priorConversationFor", () => {
         sql,
       }),
     ]
-    const prior = priorConversationFor(history, "session-a", fullAccess)
+    const prior = priorText(history, "session-a", fullAccess)
     expect(prior).toContain("User: Show trades")
     expect(prior).toContain(`Attached SQL:\n${sql}`)
     expect(
@@ -266,22 +273,18 @@ describe("priorConversationFor", () => {
       message({ role: "user", content: "Show trades" }),
       message({ role: "assistant", content: "Done.", localAgentId: "claude" }),
     ]
-    expect(priorConversationFor(history, "claude", fullAccess)).toContain(
+    expect(priorText(history, "claude", fullAccess)).toContain(
       "User: Show trades",
     )
   })
 
   it("sends nothing once the same session has answered in this chat", () => {
-    const history = [
+    const history = receivedBy("session-a", [
       message({ role: "user", content: "Show trades" }),
-      message({
-        role: "assistant",
-        content: "Done.",
-        localAgentSessionId: "session-a",
-      }),
-    ]
-    expect(priorConversationFor(history, "session-a", fullAccess)).toBeNull()
-    expect(priorConversationFor(history, "session-b", fullAccess)).toContain(
+      message({ role: "assistant", content: "Done." }),
+    ])
+    expect(priorText(history, "session-a", fullAccess)).toBeNull()
+    expect(priorText(history, "session-b", fullAccess)).toContain(
       "User: Show trades",
     )
   })
@@ -315,7 +318,7 @@ describe("priorConversationFor", () => {
       ]
 
       // When an agent takes the chat over
-      const prior = priorConversationFor(history, "agent-session", fullAccess)
+      const prior = priorText(history, "agent-session", fullAccess)
 
       // Then it reads only what the chat could show of the request
       expect(prior).toBe(handOver(`User: ${shown}`))
@@ -327,7 +330,7 @@ describe("priorConversationFor", () => {
       message({
         role: "assistant",
         content: "Done.",
-        localAgentSessionId: "session-a",
+        receivedBy: ["session-a"],
       }),
       message({
         role: "user",
@@ -336,11 +339,11 @@ describe("priorConversationFor", () => {
       }),
     ]
     const sql = "SELECT " + "x".repeat(10_000)
-    const handoff = priorConversationFor(history, "session-a", fullAccess, sql)
+    const handoff = priorText(history, "session-a", fullAccess, sql)
     expect(handoff).not.toContain("<earlier_conversation>")
     expect(handoff).not.toContain("Applied a suggestion")
     expect(handoff?.split("\n").at(-1)).toBe(sql)
-    expect(priorConversationFor(history, "session-a", fullAccess, "")).toBe(
+    expect(priorText(history, "session-a", fullAccess, "")).toBe(
       "There is no current canonical SQL query.",
     )
   })
@@ -359,7 +362,7 @@ describe("priorConversationFor", () => {
       ]
 
       // When replayed to another agent or an API model
-      const prior = priorConversationFor(history, "session-a", fullAccess)
+      const prior = priorText(history, "session-a", fullAccess)
       const apiReply = toApiMessages(history).at(-1)?.content
 
       // Then both readers mark the partial reply as cut off
@@ -379,18 +382,16 @@ describe("priorConversationFor", () => {
 it("sends only the turns after the agent's last answer when the chat switched away and back", () => {
   // Given
   const history = [
-    message({ role: "user", content: "Show trades" }),
-    message({
-      role: "assistant",
-      content: "Done.",
-      localAgentSessionId: "session-a",
-    }),
+    ...receivedBy("session-a", [
+      message({ role: "user", content: "Show trades" }),
+      message({ role: "assistant", content: "Done." }),
+    ]),
     message({ role: "user", content: "Now chart it" }),
     message({ role: "assistant", content: "Here is a chart query." }),
   ]
 
   // When
-  const prior = priorConversationFor(history, "session-a", fullAccess)
+  const prior = priorText(history, "session-a", fullAccess)
 
   // Then
   expect(prior).toContain(
@@ -405,37 +406,46 @@ const apiTurns = [
   message({ role: "assistant", content: "The trades table." }),
 ]
 
-// A turn addressed to an agent session, and whether the bridge accepted it:
-// only then did the session read the history the turn carried.
-const turnTo = (sessionId: string, request: string, accepted: boolean) => [
-  message({
-    role: "user",
-    content: request,
-    addressedToLocalAgentSessionId: sessionId,
-  }),
-  message({
-    role: "assistant",
-    content: accepted ? `Answered ${request}` : null,
-    addressedToLocalAgentSessionId: sessionId,
-    ...(accepted && { localAgentSessionId: sessionId }),
-  }),
-]
+// A turn addressed to an agent session, and whether the bridge accepted it.
+const turnTo = (sessionId: string, request: string, accepted: boolean) => {
+  const turn = [
+    message({
+      role: "user",
+      content: request,
+      addressedToLocalAgentSessionId: sessionId,
+    }),
+    message({
+      role: "assistant",
+      content: accepted ? `Answered ${request}` : null,
+      addressedToLocalAgentSessionId: sessionId,
+    }),
+  ]
+  return accepted ? receivedBy(sessionId, turn) : turn
+}
 
 // A retried turn, whose question some sessions received before the retry.
-const retryTo = (
-  sessionId: string,
-  localAgentReceivedBefore: string[],
-  accepted: boolean,
-) => {
+const retryTo = (sessionId: string, before: string[], accepted: boolean) => {
   const [question, answer] = turnTo(sessionId, "Count trades", accepted)
-  return [{ ...question, localAgentReceivedBefore }, answer]
+  const sessions = [...before, ...(question.receivedBy ?? [])]
+  return [{ ...question, receivedBy: sessions }, answer]
 }
 
 it.each([
   {
     name: "an accepted turn",
-    history: [...apiTurns, ...turnTo("session-a", "Count trades", true)],
+    history: [
+      ...receivedBy("session-a", apiTurns),
+      ...turnTo("session-a", "Count trades", true),
+    ],
     prior: null,
+  },
+  {
+    name: "an accepted turn whose prompt left the earlier ones out",
+    history: [...apiTurns, ...turnTo("session-a", "Count trades", true)],
+    prior: handOver(
+      "User: Which tables hold trades?",
+      "Assistant: The trades table.",
+    ),
   },
   {
     name: "a turn the bridge refused or has not accepted",
@@ -449,7 +459,6 @@ it.each([
   {
     name: "an accepted turn, then one not accepted",
     history: [
-      ...apiTurns,
       ...turnTo("session-a", "Count trades", true),
       ...turnTo("session-a", "Chart trades", false),
     ],
@@ -486,7 +495,7 @@ it.each([
   {
     name: "another session's answer to a retry of a question it has",
     history: retryTo("session-b", ["session-a"], true),
-    prior: handOver("User: Count trades", "Assistant: Answered Count trades"),
+    prior: handOver("Assistant: Answered Count trades"),
   },
   {
     name: "another model's answer to a retry of a question it has",
@@ -494,11 +503,11 @@ it.each([
       message({
         role: "user",
         content: "Count trades",
-        localAgentReceivedBefore: ["session-a"],
+        receivedBy: ["session-a"],
       }),
       message({ role: "assistant", content: "Answered Count trades" }),
     ],
-    prior: handOver("User: Count trades", "Assistant: Answered Count trades"),
+    prior: handOver("Assistant: Answered Count trades"),
   },
   {
     name: "another session's accepted turn",
@@ -515,7 +524,7 @@ it.each([
   ({ history, prior }) => {
     // Given the chat's history
     // When the session's next prompt is built
-    const handoff = priorConversationFor(history, "session-a", fullAccess)
+    const handoff = priorText(history, "session-a", fullAccess)
 
     // Then
     expect(handoff).toBe(prior)
@@ -528,7 +537,7 @@ it("restores delivered turns and a refused prompt within current access", () => 
     ...turnTo("session-a", "Unsent request", false),
   ]
   const restored = (access: typeof fullAccess) =>
-    priorConversationFor(history, "session-a", access, undefined, true)
+    priorText(history, "session-a", access, undefined, true)
 
   expect(restored(fullAccess)).toBe(
     restoredHistory(
@@ -571,7 +580,7 @@ describe("priorConversationFor for an agent without Read", () => {
     ]
 
     // When switching to an agent without database access
-    const prior = priorConversationFor(history, "agent-session", {
+    const prior = priorText(history, "agent-session", {
       canRead: false,
       canAccessSchema: false,
     })
@@ -608,7 +617,7 @@ describe("priorConversationFor for an agent without Read", () => {
     ]
 
     // When
-    const prior = priorConversationFor(history, "agent-session", schemaOnly)
+    const prior = priorText(history, "agent-session", schemaOnly)
 
     // Then
     expect(prior).toBe(
@@ -631,18 +640,17 @@ describe("priorConversationFor for an agent without Read", () => {
     ]
 
     // When
-    const unstamped = priorConversationFor(
+    const unstamped = priorText(
       history,
       "agent-session",
       schemaOnly,
       "SELECT 1",
     )
-    const userAuthored = priorConversationFor(
-      history,
-      "agent-session",
-      schemaOnly,
-      { sql: "SELECT 1", readAccess: "restricted", schemaAccess: "restricted" },
-    )
+    const userAuthored = priorText(history, "agent-session", schemaOnly, {
+      sql: "SELECT 1",
+      readAccess: "restricted",
+      schemaAccess: "restricted",
+    })
 
     // Then unstamped legacy SQL is withheld, while restricted-origin SQL stays available
     expect(unstamped).toBe(WITHHELD)
@@ -685,7 +693,7 @@ describe("priorConversationFor for an agent without Read", () => {
   ])("$label", ({ sql, access, included }) => {
     // Given an empty unseen history and a stamped canonical SQL
     // When building the handover prompt for the agent's current permissions
-    const prior = priorConversationFor([], "agent-session", access, sql)
+    const prior = priorText([], "agent-session", access, sql)
 
     // Then the SQL is included only when its provenance fits the agent's access
     if (included) {
@@ -779,7 +787,7 @@ describe("priorConversationFor for an agent without Read", () => {
       ]
 
       // When building the handover prompt for the agent's current permissions
-      const prior = priorConversationFor(history, "agent-session", access)
+      const prior = priorText(history, "agent-session", access)
 
       // Then previousSQL is serialized only when its provenance fits the agent's access
       expect(prior).toContain(
@@ -819,7 +827,7 @@ describe("priorConversationFor for an agent without Read", () => {
     ]
 
     // When
-    const prior = priorConversationFor(history, "agent-session", schemaOnly)
+    const prior = priorText(history, "agent-session", schemaOnly)
 
     // Then
     expect(prior).toBe(
@@ -838,18 +846,19 @@ describe("priorConversationFor for an agent without Read", () => {
         content: "Show trades",
         readAccess: "granted",
         addressedToLocalAgentSessionId: "agent-session",
+        receivedBy: ["agent-session"],
       }),
       message({
         role: "assistant",
         content: "Done.",
         readAccess: "granted",
         addressedToLocalAgentSessionId: "agent-session",
-        localAgentSessionId: "agent-session",
+        receivedBy: ["agent-session"],
       }),
     ]
 
     // When
-    const prior = priorConversationFor(history, "agent-session", schemaOnly)
+    const prior = priorText(history, "agent-session", schemaOnly)
 
     // Then
     expect(prior).toBeNull()

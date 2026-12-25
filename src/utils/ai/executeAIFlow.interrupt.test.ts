@@ -256,7 +256,7 @@ describe("an answer stopped mid-stream after a tool call", () => {
         priorConversationFor(messages, "other-session", {
           canRead: true,
           canAccessSchema: true,
-        }),
+        }).text,
       ).toContain(`Assistant: Late answer\n${INCOMPLETE_REPLY_NOTE}`)
     },
   )

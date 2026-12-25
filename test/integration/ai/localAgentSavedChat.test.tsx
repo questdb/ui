@@ -903,7 +903,7 @@ it.each([
           priorConversationFor(saved, agent.sessionId, {
             canRead: true,
             canAccessSchema: true,
-          }),
+          }).text,
         ).toBeNull()
       })
     } finally {
@@ -976,9 +976,7 @@ it.each(
         ],
       )
       const question = saved.findLast(({ role }) => role === "user")
-      expect(
-        Boolean(question?.localAgentDelivered ?? question?.localAgentSessionId),
-      ).toBe(received)
+      expect(Boolean(question?.receivedBy)).toBe(received)
       return (await db.ai_conversation_messages.get(conversationId))!
     })
     view.unmount()
@@ -1115,6 +1113,59 @@ it.each([
     }
   },
 )
+
+it("gives the agent an answer that Read withheld when Read is on after a reload", async () => {
+  // Given a chat an API model answered with Read, and an agent without it
+  await seedChat("Trades", {
+    messages: [
+      { id: "q", role: "user", content: "Top symbol?", timestamp: 1 },
+      { id: "a", role: "assistant", content: "It is BTC-USD.", timestamp: 2 },
+    ],
+  })
+  const promptAfterReload = async (canRead: boolean, request: string) => {
+    const agent = mockAgent({ canRead, canAccessSchema: true })
+    const view = renderChat("openai", undefined, localAgentSettings)
+    try {
+      await openChat()
+      expect(await screen.findByText("It is BTC-USD.")).toBeVisible()
+      await sendMessage(request)
+      const { v, conversationId, turnId, prompt } = await waitForAgentPrompt(
+        agent.sent,
+      )
+      act(() =>
+        agent.deliver({
+          v,
+          conversationId,
+          turnId,
+          type: "agent_turn_end",
+          result: { outcome: "completed", stopReason: "end_turn", usage: null },
+        }),
+      )
+      await waitFor(() =>
+        expect(getByHook("chat-window-history")).toBeEnabled(),
+      )
+      return JSON.stringify(prompt)
+    } finally {
+      view.unmount()
+      agent.dispose()
+    }
+  }
+
+  // When the user sends a message without Read, then two with it, each after a
+  // reload of the page
+  const prompts = [
+    await promptAfterReload(false, "Hello"),
+    await promptAfterReload(true, "Chart that symbol"),
+    await promptAfterReload(true, "Now by hour"),
+  ]
+
+  // Then the agent gets the answer once, with the first message that may have it
+  expect(prompts.map((prompt) => prompt.includes("BTC-USD"))).toEqual([
+    false,
+    true,
+    false,
+  ])
+})
 
 it("withholds canonical SQL from a privileged suggest_query turn when handing over to a restricted agent", async () => {
   // Given a blank chat where a privileged API turn suggests SQL without acceptance
