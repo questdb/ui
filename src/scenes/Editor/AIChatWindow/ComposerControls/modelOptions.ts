@@ -50,6 +50,8 @@ export type EffortChoice = {
 export type EffortControl = {
   current: string | null
   choices: EffortChoice[]
+  // The chat's model is not known, and may lack a level of these choices.
+  unconfirmed?: true
   // Nothing suggests that there are levels to wait for: the picker shows only
   // while it answers /effort.
   onRequest?: true
@@ -294,6 +296,7 @@ export const effortControlFor = (
         value: choice.value,
         label: capitalize(choice.name),
       })),
+      ...(offered && !reported && { unconfirmed: true }),
       ...(model === null && agent.config && !offered && { onRequest: true }),
     }
   }

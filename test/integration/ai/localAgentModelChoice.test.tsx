@@ -859,7 +859,15 @@ it("shows each chat the model and effort of its own agent session", async () => 
 
   // Then once that session is closed, no other chat's model or effort shows
   reportConfig(AGENT_CONFIG)
-  expect(shown()).toEqual(["Model: Claude Code", "Effort: Pending"])
+  const unknown = ["Model: Claude Code", "Effort: Pending"]
+  expect(shown()).toEqual(unknown)
+
+  // And an effort set there is confirmed only as far as the console knows
+  await runCommand("/effort low")
+  expect(getByHook("chat-command-done")).toHaveTextContent(
+    "Effort set to Low, if this chat's model has it.",
+  )
+  expect(shown()).toEqual(unknown)
 
   // And an answer stopped after the agent reopens it names its own model
   await sendMessage("Second question")

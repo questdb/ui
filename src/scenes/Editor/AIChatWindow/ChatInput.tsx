@@ -800,7 +800,13 @@ const ConversationInput = forwardRef<ChatInputHandle, ChatInputProps>(
       }
       composerModel.selectEffort(found.value.value)
       clearInput()
-      noteDone(`Effort set to ${found.value.label}`)
+      noteDone(
+        `Effort set to ${found.value.label}${
+          composerModel.effort?.unconfirmed
+            ? ", if this chat's model has it."
+            : ""
+        }`,
+      )
       return true
     }
 

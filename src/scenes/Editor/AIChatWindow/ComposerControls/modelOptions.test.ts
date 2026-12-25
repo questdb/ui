@@ -264,7 +264,7 @@ describe("effortControlFor", () => {
   const withoutEffort = { ...agent.config!, effort: null }
 
   it.each([
-    ["the levels of a new chat", agent, { choices: levels }],
+    ["the levels of a new chat", agent, { choices: levels, unconfirmed: true }],
     [
       "another open chat's levels when a new chat has none",
       {
@@ -272,7 +272,7 @@ describe("effortControlFor", () => {
         config: withoutEffort,
         conversationConfigs: { other: agent.config! },
       },
-      { choices: levels },
+      { choices: levels, unconfirmed: true },
     ],
     [
       "an effort shown only on request when no levels are reported",
