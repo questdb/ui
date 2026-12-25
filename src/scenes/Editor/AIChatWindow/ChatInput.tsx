@@ -241,7 +241,7 @@ export type QueueHoldState = {
   cancelled: boolean
   heldByFailure: boolean
   heldAfterRetry: boolean
-  agentOfflineFallback: boolean
+  agentNotSelected: boolean
   agentSessionMismatch: boolean
   isHeld: boolean
   blocksDispatch: boolean
@@ -251,7 +251,7 @@ export type QueueHoldState = {
 // Single source of truth for whether a queued entry is held, blocked from
 // automatic dispatch/steering, or waiting on explicit user confirmation.
 // Durable holds (`hasDurableHold`) are stored on the entry itself; derived
-// transient holds (`agentCommand && cancelled`, `agentOfflineFallback`,
+// transient holds (`agentCommand && cancelled`, `agentNotSelected`,
 // `agentSessionMismatch`, `failedTurn`) depend on external state.
 export const getQueueHoldState = (
   entry: QueuedEntry,
@@ -267,7 +267,7 @@ export const getQueueHoldState = (
   const heldByFailure =
     !heldByStop && (entry.holdReason === "failed" || failedTurn)
   const heldAfterRetry = !heldByStop && entry.holdReason === "retried"
-  const agentOfflineFallback = Boolean(
+  const agentNotSelected = Boolean(
     entry.queuedForLocalAgent && currentModel !== LOCAL_AGENT_MODEL,
   )
   const agentSessionMismatch = Boolean(
@@ -281,14 +281,14 @@ export const getQueueHoldState = (
     heldByStop ||
     heldByFailure ||
     heldAfterRetry ||
-    agentOfflineFallback ||
+    agentNotSelected ||
     agentSessionMismatch
   const blocksDispatch = isHeld || cancelled
   const canConfirm =
     !heldByStop &&
     (heldByFailure ||
       heldAfterRetry ||
-      agentOfflineFallback ||
+      agentNotSelected ||
       agentSessionMismatch)
 
   return {
@@ -297,7 +297,7 @@ export const getQueueHoldState = (
     cancelled,
     heldByFailure,
     heldAfterRetry,
-    agentOfflineFallback,
+    agentNotSelected,
     agentSessionMismatch,
     isHeld,
     blocksDispatch,
@@ -1022,18 +1022,15 @@ const ConversationInput = forwardRef<ChatInputHandle, ChatInputProps>(
         !waitingForBridge &&
         queuedHold?.canConfirm,
     )
-    const confirmSendLabel =
-      queuedHold?.agentOfflineFallback && fallbackModelLabel
-        ? `Send with ${fallbackModelLabel} via API`
-        : queuedHold?.agentSessionMismatch && localAgentChannel
-          ? `Send with ${localAgentChannel.info.label}`
-          : "Send now"
-    const confirmSendTitle =
-      queuedHold?.agentOfflineFallback && fallbackModelLabel
-        ? `Send this queued message with ${fallbackModelLabel} via API`
-        : queuedHold?.agentSessionMismatch && localAgentChannel
-          ? `Send this queued message with ${localAgentChannel.info.label}`
-          : "Send this queued message"
+    const newDestination = queuedHold?.agentNotSelected
+      ? fallbackModelLabel && `${fallbackModelLabel} via API`
+      : queuedHold?.agentSessionMismatch && localAgentChannel?.info.label
+    const confirmSendLabel = newDestination
+      ? `Send with ${newDestination}`
+      : "Send now"
+    const confirmSendTitle = newDestination
+      ? `Send this queued message with ${newDestination}`
+      : "Send this queued message"
 
     const onSendNow =
       isAIInProgress &&
@@ -1042,7 +1039,7 @@ const ConversationInput = forwardRef<ChatInputHandle, ChatInputProps>(
       !queuedHold?.heldAfterRetry &&
       !queuedHold?.agentSessionMismatch &&
       !queuedHold?.cancelled &&
-      (!queuedHold?.agentOfflineFallback || Boolean(queueBlocked))
+      (!queuedHold?.agentNotSelected || Boolean(queueBlocked))
         ? sendQueuedNow
         : canConfirmQueued
           ? confirmSendQueued
@@ -1068,22 +1065,23 @@ const ConversationInput = forwardRef<ChatInputHandle, ChatInputProps>(
         return `${itemLabel} held. Choose Edit to restore it, or remove it.`
       }
       if (queueBlocked) return queueBlocked
-      if (queuedHold.agentOfflineFallback) {
-        const destination =
-          !disabled && fallbackModelLabel
-            ? `Send with ${fallbackModelLabel} via API, edit, or remove this message.`
-            : "Reconnect your agent, edit, or remove this message."
-        return queuedHold.heldByFailure
-          ? `Previous reply failed and your agent is offline. ${destination}`
-          : `Your agent is offline. ${destination}`
-      }
-      if (queuedHold.agentSessionMismatch) {
-        const action = waitingForBridge
-          ? `Waiting for ${agentLabel}.`
-          : `Send with ${agentLabel}, edit, or remove this message.`
-        return queuedHold.heldByFailure
-          ? `Previous reply failed and a different agent or workspace is connected. ${action}`
-          : `A different agent or workspace is connected. ${action}`
+      if (queuedHold.agentNotSelected || queuedHold.agentSessionMismatch) {
+        const cause = !localAgentChannel
+          ? "your agent is offline"
+          : queuedHold.agentNotSelected
+            ? "this message was written for your agent"
+            : waitingForBridge
+              ? "this message was written for a different agent or workspace"
+              : "a different agent or workspace is connected"
+        const sentence = queuedHold.heldByFailure
+          ? `Previous reply failed and ${cause}.`
+          : `${cause[0].toUpperCase()}${cause.slice(1)}.`
+        if (waitingForBridge) return `${sentence} Waiting for ${agentLabel}.`
+        const action =
+          !disabled && newDestination
+            ? `Send with ${newDestination}`
+            : `${localAgentChannel ? "Select" : "Reconnect"} your agent`
+        return `${sentence} ${action}, edit, or remove this message.`
       }
       if (queuedHold.heldByFailure) {
         return waitingForBridge

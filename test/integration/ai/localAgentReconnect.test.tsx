@@ -2671,54 +2671,65 @@ it("keeps a queued agent command held when stopped via AIStatusIndicator, retrie
   expect(fetch).not.toHaveBeenCalled()
 })
 
-it("keeps a queued local-agent message held after Stop during a cross-tab API model switch", async () => {
-  // Given a paired local agent and API model with Turn 1 running and a follow-up queued
-  const { first } = await openNotebookChat()
-  const syncSelectedModelFromOtherTab = (selectedModel: string) => {
-    const oldValue = localStorage.getItem("ai.assistant.settings")
-    const parsed = JSON.parse(oldValue ?? "{}") as Record<string, unknown>
-    const newValue = JSON.stringify({ ...parsed, selectedModel })
-    localStorage.setItem("ai.assistant.settings", newValue)
-    act(() => {
-      window.dispatchEvent(
-        new StorageEvent("storage", {
-          key: "ai.assistant.settings",
-          oldValue,
-          newValue,
-        }),
-      )
-    })
-  }
+it("keeps a message queued for the agent held after the user stops an API model's reply and picks the agent again", async () => {
+  // Given a failed agent reply and a follow-up queued while the agent reconnects
+  const { first, reconnect } = await openNotebookChat()
+  const pause = gate()
+  const server = chatServer("openai", [
+    async () => {
+      await pause.promise
+      return fixtures.createFinalResponse("openai", "Too late.")
+    },
+  ])
   await sendMessage("Analyze the trades table.")
   await waitFor(() => expect(first.prompts()).toHaveLength(1))
-  const [turn1] = first.prompts()
+  act(() =>
+    answer(first, "", { outcome: "failed", error: "Usage limit reached." }),
+  )
+  await waitFor(() => expect(getByHook("retry-button")).toBeEnabled())
+  const second = reconnect()
   await sendMessage("Break down by department.")
   expect(getByHook("chat-queued-message-text")).toHaveTextContent(
     "Break down by department.",
   )
 
-  // When another tab switches selectedModel to an API model while Turn 1 runs,
-  // the user stops Turn 1 in ChatInput, and selectedModel switches back to local agent
-  syncSelectedModelFromOtherTab("openai:gpt-5-mini")
-  await waitFor(() =>
-    expect(getByHook("chat-queued-message")).toHaveTextContent(
-      "Your agent is offline.",
-    ),
+  // When the user picks an API model, retries on it, stops that reply,
+  // and picks the agent again once it is back
+  await userEvent.click(getByHook("chat-model-picker"))
+  const apiMenu = within(getByHook("chat-model-picker-menu"))
+  await userEvent.click(apiMenu.getByText("OpenAI"))
+  await userEvent.click(apiMenu.getByText("GPT 5 Mini"))
+  expect(getByHook("chat-queued-message")).toHaveTextContent(
+    "This message was written for your agent.",
   )
+  await userEvent.click(getByHook("retry-button"))
+  await waitFor(() => expect(server.requests).toHaveLength(1))
   await userEvent.click(getByHook("chat-stop-button"))
-  await endCancelled(first, turn1)
+  await pause.release()
+  await waitFor(() =>
+    expect(queryByHook("chat-stop-button")).not.toBeInTheDocument(),
+  )
   expect(getByHook("chat-input-textarea")).toHaveValue("")
   expect(getByHook("chat-queued-message")).toHaveTextContent(
     "Queued message held. Choose Edit to restore it, or remove it.",
   )
 
-  syncSelectedModelFromOtherTab(LOCAL_AGENT_MODEL)
+  act(() => {
+    ack(second, true)
+    reportReady(second)
+  })
+  await userEvent.click(getByHook("chat-model-picker"))
+  const agentMenu = within(getByHook("chat-model-picker-menu"))
+  await userEvent.click(agentMenu.getAllByText("Mock local agent").at(-1)!)
+  await userEvent.click(agentMenu.getByText("Default model"))
+  expect(getByHook("chat-model-picker")).toHaveTextContent("Mock local agent")
   await act(async () => {
     await Promise.resolve()
   })
 
-  // Then the stopped message does not auto-dispatch as Turn 2 on returning to local agent
+  // Then the stopped message is not sent to the agent until the user edits it
   expect(first.prompts()).toHaveLength(1)
+  expect(second.prompts()).toHaveLength(0)
   expect(queryByHook("chat-stop-button")).not.toBeInTheDocument()
   expect(getByHook("chat-input-textarea")).toHaveValue("")
   expect(getByHook("chat-queued-message-text")).toHaveTextContent(
@@ -2728,7 +2739,7 @@ it("keeps a queued local-agent message held after Stop during a cross-tab API mo
     "Queued message held. Choose Edit to restore it, or remove it.",
   )
   expect(queryByHook("chat-queued-send-now")).not.toBeInTheDocument()
-  expect(fetch).not.toHaveBeenCalled()
+  expect(server.requests).toHaveLength(1)
 
   await userEvent.click(screen.getByRole("button", { name: "Edit" }))
   expect(queryByHook("chat-queued-message")).not.toBeInTheDocument()
@@ -2736,4 +2747,5 @@ it("keeps a queued local-agent message held after Stop during a cross-tab API mo
     "Break down by department.",
   )
   expect(first.prompts()).toHaveLength(1)
+  expect(second.prompts()).toHaveLength(0)
 })

@@ -928,50 +928,65 @@ it("lays out context badge and image attachments in flex-column flow above the t
   expect(textareaStyle.borderTopWidth).toBe("0px")
 })
 
-it("requires explicit confirmation before sending an agent-queued message to a fallback API model", async () => {
-  // Given a plain-text message queued while the local agent was selected
-  configure(null, LOCAL_AGENT_MODEL)
-  const view = renderInput(null)
-  await userEvent.type(
-    getHook("chat-input-textarea"),
-    "Analyze internal salaries{Enter}",
-  )
-  expect(view.submitted()).toMatchObject({
-    text: "Analyze internal salaries",
-    queuedForLocalAgent: true,
-  })
+it.each([
+  {
+    name: "goes offline",
+    channelAfter: () => null,
+    reason: "Your agent is offline.",
+  },
+  {
+    name: "stays connected",
+    channelAfter: (agent: LocalAgentChannel) => agent,
+    reason: "This message was written for your agent.",
+  },
+])(
+  "requires explicit confirmation before sending an agent-queued message to an API model when the agent $name",
+  async ({ channelAfter, reason }) => {
+    // Given a plain-text message queued while the local agent was selected
+    const agent = fakeChannel("agent", undefined, { sessionId: "session-a" })
+    configure(null, LOCAL_AGENT_MODEL)
+    const view = renderInput(agent)
+    await userEvent.type(
+      getHook("chat-input-textarea"),
+      "Analyze internal salaries{Enter}",
+    )
+    expect(view.submitted()).toMatchObject({
+      text: "Analyze internal salaries",
+      queuedForLocalAgent: true,
+    })
 
-  // When the agent goes offline and an API model becomes the fallback
-  configure(null, "openai:gpt-5-mini", {
-    aiAssistantSettings: {
-      providers: {
-        openai: {
-          apiKey: "mock",
-          enabledModels: ["openai:gpt-5-mini"],
-          grantSchemaAccess: false,
+    // When an API model takes the agent's place
+    configure(null, "openai:gpt-5-mini", {
+      aiAssistantSettings: {
+        providers: {
+          openai: {
+            apiKey: "mock",
+            enabledModels: ["openai:gpt-5-mini"],
+            grantSchemaAccess: false,
+          },
         },
       },
-    },
-  })
-  view.rerender(null)
+    })
+    view.rerender(channelAfter(agent))
 
-  // Then the queued message names the fallback destination and waits for confirmation
-  expect(getHook("chat-queued-message")).toHaveTextContent(
-    "Your agent is offline. Send with GPT 5 Mini via API, edit, or remove this message.",
-  )
-  const confirm = screen.getByRole("button", {
-    name: "Send with GPT 5 Mini via API",
-  })
-  expect(confirm).toBeEnabled()
-  expect(confirm).not.toHaveTextContent("↵")
+    // Then the queued message says why it is held, names the destination and waits for confirmation
+    expect(getHook("chat-queued-message")).toHaveTextContent(
+      `${reason} Send with GPT 5 Mini via API, edit, or remove this message.`,
+    )
+    const confirm = screen.getByRole("button", {
+      name: "Send with GPT 5 Mini via API",
+    })
+    expect(confirm).toBeEnabled()
+    expect(confirm).not.toHaveTextContent("↵")
 
-  // And confirming clears the local-agent lock so the message can dispatch via API
-  await userEvent.click(confirm)
-  expect(view.submitted()).toMatchObject({
-    text: "Analyze internal salaries",
-    queuedForLocalAgent: false,
-  })
-})
+    // And confirming clears the local-agent lock so the message can dispatch via API
+    await userEvent.click(confirm)
+    expect(view.submitted()).toMatchObject({
+      text: "Analyze internal salaries",
+      queuedForLocalAgent: false,
+    })
+  },
+)
 
 const baseEntry = (overrides: Partial<QueuedEntry> = {}): QueuedEntry => ({
   text: "Check latest trades",
@@ -1043,7 +1058,7 @@ it.each([
     context: { currentModel: "openai:gpt-5-mini", localAgentSessionId: null },
     expected: {
       hasDurableHold: false,
-      agentOfflineFallback: true,
+      agentNotSelected: true,
       isHeld: true,
       blocksDispatch: true,
       canConfirm: true,
