@@ -44,9 +44,12 @@ const AGENT_OUTBOUND_TYPES: Record<AgentOutboundMessage["type"], true> = {
 const isAgentOutboundMessage = (msg: AnyMessage): msg is AgentOutboundMessage =>
   typeof msg.type === "string" && Object.hasOwn(AGENT_OUTBOUND_TYPES, msg.type)
 
+export const CONNECTED_ELSEWHERE_ERROR =
+  "Your agent is connected to another browser tab. Disconnect it there, then try again."
+
 const terminalCloseMessage = (code: number, reason: string): string => {
   if (code === WS_CLOSE_CODES.superseded) {
-    return "Your agent is connected to another browser tab. Disconnect it there, or open a new link in this tab."
+    return CONNECTED_ELSEWHERE_ERROR
   }
   if (code === WS_CLOSE_CODES.token_invalid) {
     return "This link no longer works, probably because your agent restarted. Open the new link it shows."

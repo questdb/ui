@@ -25,6 +25,7 @@ import { getLocalAgentChannel } from "../../../src/utils/localAgent/localAgentCh
 import { MAX_RECONNECT_ATTEMPTS } from "../../../src/utils/mcp/MCPBridgeClient"
 import { readPendingPair } from "../../../src/utils/mcp/mcpBridgeStorage"
 import { EXPECTED_MCP_VERSION } from "../../../src/utils/mcp/protocolVersion"
+import { WS_CLOSE_CODES } from "../../../src/utils/mcp/types"
 import { NEVER_SAID, wordingOf } from "../../../src/test/wording"
 import {
   registerWorkspace,
@@ -553,6 +554,56 @@ describe("post-handshake agent consent contract", () => {
     expect(getLocalAgentChannel()).toBeNull()
     expect(readPendingPair()).toBeNull()
   })
+
+  it.each([
+    { answer: "the approved workspace", cwd: "/tmp/first", asks: false },
+    { answer: "another workspace", cwd: "/tmp/second", asks: true },
+  ])(
+    "retries a duplicated tab's refused connection instead of starting the agent again ($answer)",
+    async ({ cwd, asks }) => {
+      // Given a copy of a tab with an approved chat agent, which the bridge
+      // refuses while the original tab is connected
+      const agent = { id: "claude", label: "Claude Code", cwd: "/tmp/first" }
+      await openLink("&mcp-agent=Claude%20Code&mcp-agent-cwd=/tmp/first")
+      await acceptWith({ agent })
+      cleanup()
+      openConsole("/")
+      await waitFor(() =>
+        expect(win.__mcpFakeWS.framesOfType("hello")).toHaveLength(1),
+      )
+      const refused = win.__mcpFakeWS as unknown as {
+        _dispatch: (type: string, event: object) => void
+      }
+      act(() =>
+        refused._dispatch("close", {
+          code: WS_CLOSE_CODES.superseded,
+          reason: "another_browser_connected",
+        }),
+      )
+      await userEvent.click(getHook("mcp-status-pill"))
+
+      // Then no surface offers the command that starts a second agent
+      const popover = await findHook("agent-popover")
+      expect(popover).toHaveTextContent("connected to another browser tab")
+      expect(screen.queryAllByRole("code")).toHaveLength(0)
+
+      // When the original tab has closed and the user tries again
+      await userEvent.click(
+        within(popover).getByRole("button", { name: "Try again" }),
+      )
+      await waitFor(() =>
+        expect(win.__mcpFakeSockets[1]?.framesOfType("hello")).toHaveLength(1),
+      )
+      act(() => win.__mcpFakeWS.helloAck({ agent: { ...agent, cwd } }))
+
+      // Then only the approved agent and workspace connect without asking
+      expect(getLocalAgentChannel()?.info).toEqual(asks ? undefined : agent)
+      expect(Boolean(readPendingPair()?.consented)).toBe(!asks)
+      expect(queryHook("mcp-pair-consent-workspace")?.textContent).toBe(
+        asks ? cwd : undefined,
+      )
+    },
+  )
 
   it.each([
     {

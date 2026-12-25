@@ -1,4 +1,5 @@
 import React, { forwardRef, useEffect, useState } from "react"
+import styled from "styled-components"
 import { ChatsCircleIcon, WarningIcon } from "@phosphor-icons/react"
 import { Button } from "../../../components"
 import { AgentLogo } from "../../../components/AgentLogo"
@@ -7,6 +8,7 @@ import {
   useLocalAgent,
   useLocalAgentChannel,
 } from "../../../utils/localAgent/LocalAgentContext"
+import { CONNECTED_ELSEWHERE_ERROR } from "../../../utils/mcp/MCPBridgeClient"
 import {
   normalizePermissions,
   type Permissions,
@@ -59,6 +61,11 @@ type Props = {
   agentInfo: PendingPairAgent
 }
 
+const RetryButton = styled(Button)`
+  align-self: flex-start;
+  margin-top: 0.4rem;
+`
+
 export const AgentRestartInstructions = ({
   agentInfo,
   onCopy,
@@ -68,6 +75,7 @@ export const AgentRestartInstructions = ({
   onCopy?: () => void
   labelAs?: React.ElementType
 }) => {
+  const { lastError, url, token, connect } = useMCPBridge()
   // Pairing identifies the agent and workspace, not how it was launched.
   const [channel, setChannel] = useState<CommandChannel>("npx")
   const names = chatAgentNames(agentInfo.label)
@@ -78,6 +86,20 @@ export const AgentRestartInstructions = ({
     agentInfo.cwd,
     channel,
   )
+  // The agent still runs, so starting it again would add a second one.
+  if (lastError === CONNECTED_ELSEWHERE_ERROR && url && token) {
+    return (
+      <>
+        <span>{lastError}</span>
+        <RetryButton
+          variant="secondary"
+          onClick={() => connect(url, token, agentInfo)}
+        >
+          Try again
+        </RetryButton>
+      </>
+    )
+  }
   if (!restart) {
     return (
       <span>
@@ -209,6 +231,7 @@ export const ChatAgentPopover = forwardRef<HTMLDivElement, Props>(
         {status !== "connecting" &&
           status !== "reconnecting" &&
           versionMismatch !== "major" &&
+          lastError !== CONNECTED_ELSEWHERE_ERROR &&
           (lastError || (status === "disconnected" && retryAttempt > 0)) && (
             <StatusRow
               $tone="danger"

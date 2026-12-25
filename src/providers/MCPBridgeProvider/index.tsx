@@ -132,7 +132,13 @@ export type MCPBridgeContextValue = {
   versionMismatch: BridgeVersionMismatch | null
   url: string | null
   token: string | null
-  connect: (url: string, token: string) => void
+  // `approvedAgent` is only for a retry: the agent and workspace the user
+  // already approved for this address. Without it, a chat agent needs consent.
+  connect: (
+    url: string,
+    token: string,
+    approvedAgent?: PendingPairAgent,
+  ) => void
   disconnect: () => void
   permissions: Permissions
   setPermissions: (next: Permissions) => void
@@ -708,28 +714,32 @@ export const MCPBridgeProvider: React.FC<{ children: React.ReactNode }> = ({
     captureUserActionDigest,
   ])
 
-  const connect = useCallback((nextUrl: string, nextToken: string) => {
-    nextContractRef.current = { mode: "mcp" }
-    opensAgentChatOnPairRef.current = false
-    attemptSawActiveRef.current = false
-    setPendingReconsent(null)
-    setPendingConsent(null)
-    setConsentInFlight(false)
-    setConsentSucceeded(false)
-    setRetryAttempt(0)
-    setLastError(null)
-    setVersionMismatch(null)
-    setConnectAttempt((n) => n + 1)
-    setUrl(nextUrl)
-    setToken(nextToken)
-    setPairedAgent(null)
-    setMcpClientName(null)
-    writePendingPair({
-      url: nextUrl,
-      token: nextToken,
-      receivedAt: Date.now(),
-    })
-  }, [])
+  const connect = useCallback<MCPBridgeContextValue["connect"]>(
+    (nextUrl, nextToken, approvedAgent) => {
+      nextContractRef.current = contractFromAgent(approvedAgent)
+      opensAgentChatOnPairRef.current = false
+      attemptSawActiveRef.current = false
+      setPendingReconsent(null)
+      setPendingConsent(null)
+      setConsentInFlight(false)
+      setConsentSucceeded(false)
+      setRetryAttempt(0)
+      setLastError(null)
+      setVersionMismatch(null)
+      setConnectAttempt((n) => n + 1)
+      setUrl(nextUrl)
+      setToken(nextToken)
+      setPairedAgent(approvedAgent ?? null)
+      setMcpClientName(null)
+      writePendingPair({
+        url: nextUrl,
+        token: nextToken,
+        receivedAt: Date.now(),
+        agent: approvedAgent,
+      })
+    },
+    [],
+  )
 
   const setPermissions = useCallback((nextRaw: Permissions) => {
     const next = normalizePermissions(nextRaw)
