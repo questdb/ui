@@ -1,5 +1,4 @@
 import { projectHistory } from "./historyAccess"
-import { READ_CONTEXT_WITHHELD } from "../tools/agentReadPolicy"
 import { onAiAssistantSettingsChanged } from "../localStorage"
 import type { QuestionRecord } from "../localAgent/questionTranscript"
 import { readLiveAiAssistantSettings } from "./settings"
@@ -11,6 +10,7 @@ import {
   ValidateQueryResult,
   getTableKind,
 } from "../questdb/types"
+import { DEFAULT_DENIED, type Permissions } from "../tools/permissions"
 import { mapQueryRawToResult, type RunQueryRawResult } from "../tools/runQuery"
 import type { ProviderId } from "./index"
 import type { AiAssistantSettings } from "../../providers/LocalStorageProvider/types"
@@ -452,6 +452,10 @@ export type AIOperation =
   | "schema_explain"
   | "health_issue"
 
+// Why an answer ends when the user takes back what its prompt used.
+const SCHEMA_ACCESS_OFF = "Schema access was turned off. Retry the request."
+const READ_OFF = "Read permission was turned off. Retry the request."
+
 export const continueConversation = async ({
   userMessage,
   conversationHistory,
@@ -496,23 +500,31 @@ export const continueConversation = async ({
   // If the caller built a privileged prompt and a grant changed while it was
   // preparing the turn, discard the prompt before any provider request.
   if (canRead === true && !turnRead) {
-    return { type: "aborted", message: READ_CONTEXT_WITHHELD }
+    return { type: "aborted", message: READ_OFF }
   }
   if (canAccessSchema && !turnSchema) {
-    return {
-      type: "aborted",
-      message: "Schema access changed. Retry the request.",
-    }
+    return { type: "aborted", message: SCHEMA_ACCESS_OFF }
   }
   const aborter = new AbortController()
   const abortSignal = aborter.signal
   const abortFromCaller = () => aborter.abort(callerSignal?.reason)
   if (callerSignal?.aborted) abortFromCaller()
   callerSignal?.addEventListener("abort", abortFromCaller, { once: true })
+  const abortWithout = (grants: Permissions) => {
+    if (turnSchema && !grants.grantSchemaAccess)
+      aborter.abort(SCHEMA_ACCESS_OFF)
+    else if (turnRead && !grants.read) aborter.abort(READ_OFF)
+  }
+  // Without the user's Stop, only abortWithout ends the answer.
+  const aborted = () => ({
+    type: "aborted" as const,
+    message: callerSignal?.aborted
+      ? AIOperationStatus.Aborted
+      : String(abortSignal.reason),
+  })
   const resolvePermissions = () => {
     const live = readLiveAiPermissions(configured, settings.provider)
-    if (turnRead && !live.read) aborter.abort(READ_CONTEXT_WITHHELD)
-    if (turnSchema && !live.grantSchemaAccess) aborter.abort()
+    abortWithout(live)
     return {
       grantSchemaAccess: turnSchema && live.grantSchemaAccess,
       read: turnRead && live.read,
@@ -520,19 +532,13 @@ export const continueConversation = async ({
     }
   }
   const stopListening = onAiAssistantSettingsChanged(() => {
-    if ((turnRead || turnSchema) && !readLiveAiAssistantSettings())
-      aborter.abort()
+    if (!readLiveAiAssistantSettings()) abortWithout(DEFAULT_DENIED)
     resolvePermissions()
   })
   try {
     await handleRateLimit()
     resolvePermissions()
-    if (abortSignal?.aborted) {
-      return {
-        type: "aborted",
-        message: "Operation was cancelled",
-      }
-    }
+    if (abortSignal.aborted) return aborted()
 
     let provider: ReturnType<typeof createProvider>
     try {
@@ -555,7 +561,7 @@ export const continueConversation = async ({
       notebookFreshness,
     }
 
-    return await tryWithRetries(
+    const answer = await tryWithRetries(
       async () => {
         const aiPerms = resolvePermissions()
         const grantSchemaAccess =
@@ -594,12 +600,7 @@ export const continueConversation = async ({
           )
 
           resolvePermissions()
-          if (abortSignal.aborted) {
-            return {
-              type: "aborted" as const,
-              message: "Operation was cancelled",
-            }
-          }
+          if (abortSignal.aborted) return aborted()
 
           if ("error" in compactionResult) {
             setStatus(null)
@@ -627,11 +628,7 @@ export const continueConversation = async ({
         }
 
         resolvePermissions()
-        if (abortSignal.aborted)
-          return {
-            type: "aborted" as const,
-            message: "Operation was cancelled",
-          }
+        if (abortSignal.aborted) return aborted()
         const tools = toolsForPermission(aiPerms, "ai")
 
         streaming?.onBeforeStream?.()
@@ -654,11 +651,7 @@ export const continueConversation = async ({
         })
 
         resolvePermissions()
-        if (abortSignal.aborted)
-          return {
-            type: "aborted" as const,
-            message: "Operation was cancelled",
-          }
+        if (abortSignal.aborted) return aborted()
         if (isAiAssistantError(result)) {
           return result
         }
@@ -676,6 +669,8 @@ export const continueConversation = async ({
       () =>
         !flowToolContext.notebookMutated && !flowToolContext.sqlWriteExecuted,
     )
+    // A provider reports an abort without its reason.
+    return abortSignal.aborted ? aborted() : answer
   } finally {
     stopListening()
     callerSignal?.removeEventListener("abort", abortFromCaller)

@@ -504,10 +504,10 @@ function buildFlowSpecificUserMessage(
 }
 
 function formatErrorMessage(error: AiAssistantAPIError): string {
-  if (error.type === "aborted") {
-    return AIOperationStatus.Aborted
-  }
-  return error.message || "An unexpected error occurred"
+  if (error.message) return error.message
+  return error.type === "aborted"
+    ? AIOperationStatus.Aborted
+    : "An unexpected error occurred"
 }
 
 type ProcessResultConfig = {

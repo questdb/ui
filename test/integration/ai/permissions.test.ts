@@ -551,7 +551,10 @@ it("stops the provider follow-up when Read is turned off during a tool call", as
   finish(
     Response.json({ error: "Example private runtime detail", position: 4 }),
   )
-  expect((await flow).success).toBe(false)
+  expect(await flow).toEqual({
+    success: false,
+    error: "Read permission was turned off. Retry the request.",
+  })
   expect(requests).toHaveLength(1)
   expect(messages.some(({ role }) => role === "tool")).toBe(false)
 })
