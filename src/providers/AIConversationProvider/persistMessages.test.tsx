@@ -263,20 +263,26 @@ describe("markHistorySeen", () => {
     },
   )
 
-  it("marks the turn in the open chat, which saves it with the chat", async () => {
-    // Given chat A open with its turn
+  it("saves the mark in the open chat at once, and the next turn only when it ends", async () => {
+    // Given chat A open with its turn, and the next one running
     store.messages.set("A", [message("a1"), anchor])
     await openChats("A")
+    act(() => actions.addMessage(message("a3")))
 
-    // When the agent session accepts the turn
+    // When the agent session accepts the first turn, and the next one ends
     await act(() => actions.markHistorySeen("A", "a2", "session-a"))
+    const saves = () =>
+      store.saveMessages.mock.calls.map((call) => call.slice(0, 2))
+    const atOnce = saves()
+    await act(() => actions.persistMessages("A"))
 
     // Then
-    expect(store.saveMessages).not.toHaveBeenCalled()
-    await act(() => actions.persistMessages("A"))
-    expect(
-      store.saveMessages.mock.calls.map((call) => call.slice(0, 2)),
-    ).toEqual([["A", [message("a1"), marked]]])
+    const withMark = ["A", [message("a1"), marked]]
+    expect(atOnce).toEqual([withMark])
+    expect(saves()).toEqual([
+      withMark,
+      ["A", [message("a1"), marked, message("a3")]],
+    ])
   })
 
   it("leaves a chat alone whose saved transcript no longer has the turn", async () => {

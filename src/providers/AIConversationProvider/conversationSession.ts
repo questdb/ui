@@ -298,18 +298,30 @@ export class ConversationSession {
     })
   }
 
+  // Saves at once that the agent received a message: on the saved transcript,
+  // without the running turn, which is saved only when it ends.
+  commitMark(mark: (messages: ConversationMessage[]) => ConversationMessage[]) {
+    const shown = this.messages
+    this.edit(mark, { metadataOnly: true })
+    const marked = this.messages
+    return this.commit(false, undefined, (saved) =>
+      saved === shown ? marked : mark(saved),
+    )
+  }
+
   commit(
     updateTimestamp: boolean,
     decision?: SuggestionDecision,
+    mark?: (messages: ConversationMessage[]) => ConversationMessage[],
   ): Promise<CommitResult> {
     return this.enqueue(async (): Promise<CommitResult> => {
       if (this.deleted) return "deleted"
-      const local = this.messages
       const basedOn = this.base
-      const pendingSQL = this._pendingCurrentSQL
+      const local = mark ? mark(basedOn) : this.messages
+      const pendingSQL = mark ? undefined : this._pendingCurrentSQL
       try {
         await this.saveLocalAgentAccess()
-        if (local === basedOn && !local.length && !pendingSQL)
+        if (local === basedOn && (mark || !local.length) && !pendingSQL)
           return "unchanged"
         // Stage the decision inside the save queue. Neither a concurrent flush
         // nor a failed save can publish the note without its SQL, or vice versa.

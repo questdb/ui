@@ -78,8 +78,9 @@ export type ConversationMessage = Message & {
   // Set on a regular chat turn's answer once the bridge accepted the turn:
   // the session has seen the history before it.
   localAgentSessionId?: string
-  // Set on a quick action's or command's answer once the bridge accepted it.
-  // Neither carries earlier history, so it does not mark that as seen.
+  // Set on a quick action's or command's answer once the bridge accepted it,
+  // and on a replaced message's once a later turn carried it. It does not mark
+  // earlier history as seen.
   localAgentDelivered?: boolean
   displayType?: UserMessageDisplayType
   displayUserMessage?: string

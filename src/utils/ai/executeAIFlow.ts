@@ -225,7 +225,8 @@ export type AIFlowCallbacks = {
     anchorMessageId: string,
     localAgentSessionId: string,
   ) => void
-  // Marks that the agent received this quick action or command.
+  // Marks that the agent received this quick action or command, or this
+  // replaced message, which a later turn carried.
   markDelivered?: (
     conversationId: ConversationId,
     anchorMessageId: string,
@@ -1459,14 +1460,24 @@ export async function executeAIFlow(
               // the prompt, even if the turn is then stopped or fails. The
               // bridge refuses a prompt while a stopped turn still runs, and
               // may run a stopped turn after the user left the chat.
+              const carried = carriesHistory
+                ? handOver.filter((prior) => canReplayMessage(prior, access))
+                : []
               localAgentChannel?.recordReceived(conversationId, [
                 ...received,
-                ...(carriesHistory
-                  ? handOver.filter((prior) => canReplayMessage(prior, access))
-                  : []),
+                ...carried,
                 message,
                 { id: anchorMessageId },
               ])
+              // This turn is saved only once it ends. Until then the messages
+              // it carried need a mark of their own.
+              for (const prior of carried) {
+                if (
+                  prior.role === "assistant" &&
+                  prior.addressedToLocalAgentSessionId === localAgentSessionId
+                )
+                  callbacks.markDelivered?.(conversationId, prior.id)
+              }
               if (carriesHistory && localAgentSessionId !== undefined) {
                 callbacks.markHistorySeen?.(
                   conversationId,

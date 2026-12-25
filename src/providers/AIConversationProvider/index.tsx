@@ -149,13 +149,12 @@ type AIConversationContextType = {
     conversationId: ConversationId,
     anchorMessageId: string,
     localAgentSessionId: string,
-    persistIfIdle?: boolean,
   ) => Promise<void>
-  // The agent received this quick action, in either case above.
+  // The agent received this quick action or replaced message, in either case
+  // above.
   markDelivered: (
     conversationId: ConversationId,
     anchorMessageId: string,
-    persistIfIdle?: boolean,
   ) => Promise<void>
   updateMessagesWithCompaction: (compaction: ConversationCompaction) => void
   updateConversationName: (
@@ -757,7 +756,6 @@ export const AIConversationProvider: React.FC<{
         ConversationMessage,
         "localAgentSessionId" | "localAgentDelivered"
       >,
-      persistIfIdle = false,
     ) => {
       const mark = (messages: ConversationMessage[]) => {
         const index = messages.findIndex(
@@ -773,16 +771,7 @@ export const AIConversationProvider: React.FC<{
       }
       const session = sessionRef.current
       if (session?.id === conversationId) {
-        const before = session.messages
-        session.edit(mark, { metadataOnly: true })
-        if (
-          persistIfIdle &&
-          session.messages !== before &&
-          !session.busy &&
-          openingConversationIdRef.current === null
-        ) {
-          void session.commit(false)
-        }
+        void session.commitMark(mark)
         return
       }
       try {
@@ -803,19 +792,12 @@ export const AIConversationProvider: React.FC<{
       id: ConversationId,
       anchorMessageId: string,
       localAgentSessionId: string,
-      persistIfIdle?: boolean,
-    ) =>
-      markAnswer(id, anchorMessageId, { localAgentSessionId }, persistIfIdle),
+    ) => markAnswer(id, anchorMessageId, { localAgentSessionId }),
     [markAnswer],
   )
   const markDelivered = useCallback(
-    (id: ConversationId, anchorMessageId: string, persistIfIdle?: boolean) =>
-      markAnswer(
-        id,
-        anchorMessageId,
-        { localAgentDelivered: true },
-        persistIfIdle,
-      ),
+    (id: ConversationId, anchorMessageId: string) =>
+      markAnswer(id, anchorMessageId, { localAgentDelivered: true }),
     [markAnswer],
   )
 

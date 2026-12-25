@@ -138,21 +138,8 @@ export const useConversationTurn = () => {
           },
           // Acceptance can arrive after Stop. It is addressed by chat and
           // anchor id, unlike the live updates above.
-          markHistorySeen: (
-            conversationId,
-            anchorMessageId,
-            localAgentSessionId,
-          ) => {
-            void markHistorySeen(
-              conversationId,
-              anchorMessageId,
-              localAgentSessionId,
-              !turn.owns(),
-            )
-          },
-          markDelivered: (conversationId, anchorMessageId) => {
-            void markDelivered(conversationId, anchorMessageId, !turn.owns())
-          },
+          markHistorySeen,
+          markDelivered,
           setStatus,
           setIsStreaming: (streaming) => {
             if (abortSignal === getOperationSignal()) setIsStreaming(streaming)

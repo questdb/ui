@@ -37,6 +37,7 @@ import {
   registerLocalAgentChannel,
   unregisterLocalAgentChannel,
 } from "../../../src/utils/localAgent/localAgentChannel"
+import { priorConversationFor } from "../../../src/utils/localAgent/priorConversation"
 import type {
   AgentInboundMessage,
   AgentOutboundMessage,
@@ -107,6 +108,7 @@ const mockAgent = (
   return {
     sent,
     deliver,
+    sessionId: channel.sessionId,
     tool: (id: string) => channel.captureToolRequest(client, id),
     dispose: () => {
       unregisterLocalAgentChannel(channel)
@@ -826,6 +828,81 @@ it("sends nothing from an existing chat until the agent's access is stored, and 
     agent.dispose()
   }
 })
+
+it.each([
+  { replaced: "the agent already has", dispatched: true },
+  { replaced: "goes along with the next one", dispatched: false },
+])(
+  "saves that a replaced message arrived before the next answer ends, when it $replaced",
+  async ({ dispatched }) => {
+    // Given a message the user replaces before the agent's first update
+    const agent = mockAgent()
+    try {
+      renderChat("openai", undefined, localAgentSettings)
+      await openChat()
+      await sendMessage("Delete the old cells")
+      const replaced = await waitForAgentPrompt(agent.sent)
+      const { v, conversationId } = replaced
+      await sendMessage("Keep them, list the tables")
+      await userEvent.click(getByHook("chat-queued-send-now"))
+      await waitFor(() =>
+        expect(agent.sent).toContainEqual(
+          expect.objectContaining({ type: "agent_cancel" }),
+        ),
+      )
+
+      // When the agent ends that turn and starts on the next message
+      act(() =>
+        agent.deliver({
+          v,
+          conversationId,
+          turnId: replaced.turnId,
+          type: "agent_turn_end",
+          result: {
+            outcome: "completed",
+            stopReason: "cancelled",
+            usage: null,
+            ...(!dispatched && { dispatched }),
+          },
+        }),
+      )
+      const prompts = () =>
+        agent.sent.filter((frame) => frame.type === "agent_prompt")
+      await waitFor(() => expect(prompts()).toHaveLength(2))
+      const next = prompts()[1]
+      expect(JSON.stringify(next)).toContain("Keep them")
+      expect(JSON.stringify(next).includes("Delete the old cells")).toBe(
+        !dispatched,
+      )
+      act(() =>
+        agent.deliver({
+          v,
+          conversationId,
+          turnId: next.turnId,
+          type: "agent_update",
+          update: { kind: "thought_chunk", text: "Listing." },
+        }),
+      )
+
+      // Then a page reloaded now has the message, and does not send it again
+      await waitFor(async () => {
+        const saved = await aiConversationStore.getMessages(conversationId)
+        expect(saved.map(({ content }) => content)).toEqual([
+          expect.stringContaining("Delete the old cells"),
+          null,
+        ])
+        expect(
+          priorConversationFor(saved, agent.sessionId, {
+            canRead: true,
+            canAccessSchema: true,
+          }),
+        ).toBeNull()
+      })
+    } finally {
+      agent.dispose()
+    }
+  },
+)
 
 it("withholds canonical SQL from a privileged suggest_query turn when handing over to a restricted agent", async () => {
   // Given a blank chat where a privileged API turn suggests SQL without acceptance
