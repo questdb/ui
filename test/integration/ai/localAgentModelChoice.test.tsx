@@ -878,6 +878,49 @@ it("shows each chat the model and effort of its own agent session", async () => 
   )
 })
 
+it.each(["the user stops it", "it fails", "the agent exits"])(
+  "names an answer without output after the model its session ran on when %s",
+  async (end) => {
+    // Given a new chat sent while the agent reports Opus for new chats
+    await openChatWithAgent(AGENT_CONFIG, {
+      ...gpt5Selected(),
+      selectedModel: LOCAL_AGENT_MODEL,
+    })
+    await sendMessage("First question")
+    await waitFor(() =>
+      expect(win.__mcpFakeWS.framesOfType("agent_prompt")).toHaveLength(1),
+    )
+    const [{ conversationId, turnId }] =
+      win.__mcpFakeWS.framesOfType("agent_prompt")
+
+    // When its session opens on Sonnet, and the answer ends without output
+    reportConfig(AGENT_CONFIG, [], {
+      [String(conversationId)]: withModel(AGENT_CONFIG, "sonnet"),
+    })
+    if (end === "the agent exits") reportConfig(AGENT_CONFIG, [], {})
+    if (end === "the user stops it") {
+      await userEvent.click(getByHook("chat-stop-button"))
+    } else {
+      act(() =>
+        win.__mcpFakeWS.receive({
+          v,
+          conversationId,
+          turnId,
+          type: "agent_turn_end",
+          result: { outcome: "failed", error: "The agent stopped." },
+        }),
+      )
+    }
+
+    // Then
+    await waitFor(() =>
+      expect(getByHook("chat-response-metadata")).toHaveTextContent(
+        "Sonnet · Claude Code",
+      ),
+    )
+  },
+)
+
 const ExplainSchema = () => {
   const { handleExplainSchema } = useAIQuickActions()
   return (

@@ -834,15 +834,13 @@ export async function executeAIFlow(
 
   // Create turn anchor — first assistant message of this turn
   const anchorMessageId = crypto.randomUUID()
-  const agentLabel = () =>
-    localAgentDisplayNameFor(
-      localAgentChannel,
-      config.aiAssistantSettings,
-      conversationId,
-      config.conversationHistory ?? [],
-    )
   const modelLabel = usesLocalAgent
-    ? agentLabel()
+    ? localAgentDisplayNameFor(
+        localAgentChannel,
+        config.aiAssistantSettings,
+        conversationId,
+        config.conversationHistory ?? [],
+      )
     : (getAllModelOptions(config.aiAssistantSettings).find(
         (m) => m.value === settings.model,
       )?.label ?? settings.model)
@@ -1286,7 +1284,20 @@ export async function executeAIFlow(
     },
   }
 
+  // The agent reports the chat's session once it is open and set up, before it
+  // runs the message. That names the answer however it ends: the name it was
+  // sent with is a guess, and a report after the agent exits has no session.
+  const stopNaming = localAgentChannel?.subscribe(() => {
+    const agent = localAgentChannel.getSnapshot()
+    const own = agent.conversationConfigs?.[conversationId]
+    if (own)
+      callbacks.updateMessage(conversationId, anchorMessageId, {
+        model: localAgentDisplayName(agent, null, own),
+      })
+  })
+
   const finishTranscript = () => {
+    stopNaming?.()
     if (rafId) {
       cancelAnimationFrame(rafId)
       rafId = 0
@@ -1470,12 +1481,6 @@ export async function executeAIFlow(
             streaming: streamingCallback,
             onPromptAccepted: () => {
               capturedDigest?.finish(true)
-              // The chat's session is open now, so its own model is known, also
-              // for an answer that is stopped or fails before it completes.
-              if (ownsLiveFlow())
-                callbacks.updateMessage(conversationId, anchorMessageId, {
-                  model: agentLabel(),
-                })
               // The agent has read this turn's history once the bridge runs
               // the prompt, even if the turn is then stopped or fails. The
               // bridge refuses a prompt while a stopped turn still runs, and
