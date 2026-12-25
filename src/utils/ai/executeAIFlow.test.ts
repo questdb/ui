@@ -178,6 +178,108 @@ describe("buildUserMessage — notebook prefix injection", () => {
   })
 })
 
+describe("buildUserMessage — the chat's query for an API model", () => {
+  const restricted = {
+    readAccess: "restricted",
+    schemaAccess: "restricted",
+  } as const
+  const granted = { readAccess: "granted", schemaAccess: "granted" } as const
+  const turn = (
+    question: Partial<ConversationMessage>,
+    answer: Partial<ConversationMessage> = {},
+  ): ConversationMessage[] => [
+    {
+      id: "q",
+      role: "user",
+      content: "Hi",
+      timestamp: 1,
+      ...restricted,
+      ...question,
+    },
+    {
+      id: "a",
+      role: "assistant",
+      content: "Hello.",
+      timestamp: 2,
+      ...restricted,
+      ...answer,
+    },
+  ]
+  const quoted = (sql: string) => `Fix this:\n\`\`\`sql\n${sql}\n\`\`\``
+
+  it.each([
+    {
+      state: "follows an agent's command",
+      history: turn({ content: "/review", agentCommand: true }),
+      sends: true,
+    },
+    {
+      state: "follows a message with the query",
+      history: turn({ content: quoted("SELECT 1;") }),
+      sends: false,
+    },
+    {
+      state: "follows a message with the query that has no answer",
+      history: turn({ content: quoted("SELECT 1") }).slice(0, 1),
+      sends: false,
+    },
+    {
+      state: "follows a message with a longer query",
+      history: turn({ content: quoted("SELECT 10") }),
+      sends: true,
+    },
+    {
+      state: "follows a message with the query that needs Read",
+      history: turn({ content: quoted("SELECT 1"), ...granted }, granted),
+      sends: true,
+    },
+    {
+      state: "follows its own suggestion of the query",
+      history: turn({}, { sql: "SELECT 1;" }),
+      sends: false,
+    },
+    {
+      state: "follows a rejected suggestion of the query",
+      history: turn({}, { sql: "SELECT 1;", isRejected: true }),
+      sends: true,
+    },
+    {
+      state: "follows a summary of the message with the query",
+      history: [
+        ...turn({ content: quoted("SELECT 1"), isCompacted: true }),
+        ...turn({ content: "They said hi.", hideFromUI: true }),
+      ],
+      sends: true,
+    },
+    {
+      state: "has a query that needs Read",
+      history: turn({}),
+      access: granted,
+      sends: false,
+    },
+  ])("$state: sent $sends", ({ history, access = restricted, sends }) => {
+    // Given a chat about a query, and a model without Read
+    // When the user sends it a message
+    const message = buildUserMessage(
+      createChatFlowConfig({
+        ...baseChatConfig,
+        userMessage: "Make it faster",
+        currentSQL: "SELECT 1\n",
+        currentSQLAccess: access,
+        conversationHistory: history,
+        isFirstMessage: history.length === 1,
+      }),
+      false,
+      false,
+    )
+
+    // Then the prompt has the query only if no message it reads has it
+    expect(message.content.includes("SELECT 1")).toBe(sends)
+    expect(message.displayUserMessage).toBe("Make it faster")
+    expect(message.displayType).toBeUndefined()
+  })
+})
+
 const handOver = (...turns: string[]) =>
   [
     "<earlier_conversation>",

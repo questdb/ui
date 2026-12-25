@@ -1,6 +1,12 @@
 import { READ_DETAILS_WITHHELD } from "../tools/agentReadPolicy"
 import { hasLiveAiRead } from "./settings"
-import { canReplayMessage, withheldAgentChatNotice } from "./historyAccess"
+import {
+  canReplayMessage,
+  projectHistory,
+  withheldAgentChatNotice,
+  type HistoryAccess,
+} from "./historyAccess"
+import { normalizeQueryText } from "../../scenes/Editor/Monaco/utils"
 import type { UserActionDigestCapture } from "../../providers/AIConversationProvider/userActionDigest"
 import type { AgentConfig, AgentPromptImage } from "../localAgent/protocol"
 import type { Client } from "../questdb/client"
@@ -400,6 +406,28 @@ export function buildUserMessage(
   }
 }
 
+// Whether a message the API model reads back already has the query. Every
+// prompt and note that quotes it does so in a fence; a suggestion the model
+// made itself is in its tool call, formatted differently.
+const modelHasQuery = (
+  history: ConversationMessage[],
+  access: HistoryAccess,
+  sql: string,
+): boolean => {
+  const query = normalizeQueryText(sql)
+  return projectHistory(
+    history.filter((message) => !message.isCompacted),
+    access,
+  ).messages.some(
+    ({ content, isRejected, sql: ownSQL = "" }) =>
+      (!isRejected && normalizeQueryText(ownSQL) === query) ||
+      Array.from(
+        content?.matchAll(/```sql\n([\s\S]*?)```/g) ?? [],
+        ([, quoted]) => normalizeQueryText(quoted),
+      ).includes(query),
+  )
+}
+
 function buildFlowSpecificUserMessage(
   config: AIFlowConfig,
   canRead: boolean,
@@ -407,8 +435,14 @@ function buildFlowSpecificUserMessage(
 ): AIFlowUserMessage {
   switch (config.type) {
     case "chat": {
-      const { userMessage, currentSQL, currentSQLAccess, isFirstMessage } =
-        config
+      const {
+        userMessage,
+        conversationHistory,
+        currentSQL,
+        currentSQLAccess,
+        isFirstMessage,
+      } = config
+      const access = { canRead, canAccessSchema }
       // On a chat's first turn (no assistant messages yet), unstamped
       // currentSQL is the user's own starting editor query; only withhold it
       // when provenance explicitly records granted access exceeding this turn's.
@@ -417,15 +451,25 @@ function buildFlowSpecificUserMessage(
         (isFirstMessage &&
           currentSQLAccess.readAccess !== "granted" &&
           currentSQLAccess.schemaAccess !== "granted") ||
-        canReplayCurrentSQL(currentSQLAccess, { canRead, canAccessSchema })
+        canReplayCurrentSQL(currentSQLAccess, access)
           ? currentSQL
           : undefined
 
-      if (isFirstMessage && allowedCurrentSQL && allowedCurrentSQL.trim()) {
+      // A later prompt to an agent has the query in front of it
+      // (priorConversationFor).
+      if (
+        allowedCurrentSQL?.trim() &&
+        (isLocalAgentModel(config.settings.model)
+          ? isFirstMessage
+          : !modelHasQuery(conversationHistory, access, allowedCurrentSQL))
+      ) {
         return {
           content: `Current SQL query:\n\`\`\`sql\n${allowedCurrentSQL}\n\`\`\`\n\nUser request: ${userMessage}`,
-          displayType: "ask_request",
-          sql: allowedCurrentSQL.trim(),
+          // The chat shows the query with its first message only.
+          ...(isFirstMessage && {
+            displayType: "ask_request",
+            sql: allowedCurrentSQL.trim(),
+          }),
           displayUserMessage: userMessage,
         }
       }

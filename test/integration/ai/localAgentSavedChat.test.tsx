@@ -1167,6 +1167,63 @@ it("gives the agent an answer that Read withheld when Read is on after a reload"
   ])
 })
 
+it("sends an API model the chat's query once after an agent's command", async () => {
+  // Given a chat about a query that has only a command to an agent
+  const sql = "SELECT price FROM trades"
+  const agentTurn = {
+    addressedToLocalAgentSessionId: "agent",
+    readAccess: "restricted",
+    schemaAccess: "restricted",
+  } as const
+  await seedChat("Trades", {
+    currentSQL: sql,
+    currentSQLReadAccess: "restricted",
+    currentSQLSchemaAccess: "restricted",
+    messages: [
+      {
+        id: "q",
+        role: "user",
+        content: "/review",
+        displayUserMessage: "/review",
+        agentCommand: true,
+        timestamp: 1,
+        ...agentTurn,
+      },
+      {
+        id: "a",
+        role: "assistant",
+        content: "Looks fine.",
+        timestamp: 2,
+        ...agentTurn,
+      },
+    ],
+  })
+  const server = chatServer("openai", [
+    fixtures.createFinalResponse("openai", "First answer."),
+    fixtures.createFinalResponse("openai", "Second answer."),
+  ])
+  renderChat("openai")
+  await openChat()
+  await screen.findByText("Looks fine.")
+
+  // When the user goes on with an API model
+  await sendMessage("Make it faster")
+  await screen.findByText("First answer.")
+  await waitFor(() => expect(getByHook("chat-window-history")).toBeEnabled())
+  vi.setSystemTime(Date.now() + 3000)
+  await sendMessage("Now sort it")
+  await screen.findByText("Second answer.")
+  await waitFor(() => expect(getByHook("chat-window-history")).toBeEnabled())
+
+  // Then each request has the query once, and the chat shows only the messages
+  expect(
+    server.requests.map(({ body }) => occurrences(JSON.stringify(body), sql)),
+  ).toEqual([1, 1])
+  expect(
+    getAllByHook("chat-message-user").map((bubble) => bubble.textContent),
+  ).toEqual(["/review", "Make it faster", "Now sort it"])
+})
+
 it("withholds canonical SQL from a privileged suggest_query turn when handing over to a restricted agent", async () => {
   // Given a blank chat where a privileged API turn suggests SQL without acceptance
   const secretSql = "SELECT 'LIVE_SUGGEST_QUERY_SECRET_777' FROM vault"
