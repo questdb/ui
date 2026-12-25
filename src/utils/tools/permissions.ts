@@ -45,6 +45,9 @@ export const GRANT_PERMISSION_HINT =
   "Ask the user to grant it in the QuestDB Web Console (for an agent: click the agent status at the bottom of the screen, then Permissions; " +
   "for an API model: AI Assistant settings → the model's provider → Permissions)."
 
+export const grantStartsNextTurn = (permission: PermissionName): string =>
+  `The '${permission}' permission is granted, but it starts with the user's next message.`
+
 export const denyReasonForSchemaTool = (tool: string): string =>
   `PERMISSION_DENIED: tool '${tool}' requires the 'grantSchemaAccess' permission.`
 

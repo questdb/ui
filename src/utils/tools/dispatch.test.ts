@@ -509,6 +509,56 @@ describe("agent Read projection", () => {
     })
   })
 
+  it.each([
+    [
+      "result",
+      "validate_query",
+      { query: "SELECT unit FROM measurements" },
+      () => Promise.resolve({ valid: false, error: "Hidden", position: 4 }),
+      (content: string) =>
+        (JSON.parse(content) as { read_withheld: string }).read_withheld,
+      READ_DETAILS_WITHHELD,
+    ],
+    [
+      "failure",
+      "get_table_details",
+      { table_name: "measurements" },
+      () => Promise.reject(new Error("Hidden")),
+      (content: string) => content,
+      `Tool execution failed. ${READ_DETAILS_WITHHELD}`,
+    ],
+  ])(
+    "says in a %s that withholds details when a Read grant starts",
+    async (_, tool, input, reply, noticeOf, withheld) => {
+      // Given a turn without Read, and a tool whose details need it
+      const held = { grantSchemaAccess: true, read: false, write: false }
+      const call = async (nextTurn: Permissions["nextTurn"]) => {
+        const { content } = await dispatchTool(
+          tool,
+          input,
+          {
+            validateQuery: reply,
+            getTableDetails: reply,
+          } as unknown as Parameters<typeof dispatchTool>[2],
+          noop,
+          { ...held, nextTurn },
+          dqlValidator,
+        )
+        return noticeOf(content)
+      }
+
+      // When it runs before and after the user grants Read
+      const before = await call(held)
+      const after = await call({ ...held, read: true })
+
+      // Then only the later one says that the grant starts with the next message
+      expect(before).toBe(withheld)
+      expect(after).toBe(
+        `${withheld} The 'read' permission is granted, but it starts with the user's next message.`,
+      )
+    },
+  )
+
   it("rechecks Read before attaching an asynchronous result", async () => {
     let read = true
     let finish!: (value: {
