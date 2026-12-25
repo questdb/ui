@@ -236,10 +236,9 @@ const undeliveredText = (
     displayType && displayType !== "ask_request"
       ? content?.replace(CONTEXT_PREFIX, "")
       : (displayUserMessage ?? content)
-  if (agentCommand) return `(sent the command ${text}, which did not run)`
   return [
     attachedImagesNote(message, images),
-    text,
+    agentCommand ? `(sent the command ${text}, which did not run)` : text,
     // A quick action's prompt already holds its query.
     displayUserMessage !== undefined &&
       message.sql?.trim() &&

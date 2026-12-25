@@ -614,7 +614,11 @@ it.each<{
   {
     name: "a command and a quick action, that did not run",
     run: async (agent, chat) => {
-      const command = chatTurn(chat, "/review style", { agentCommand: true })
+      agent.reportImages(true)
+      const command = chatTurn(chat, "/review style", {
+        agentCommand: true,
+        images: images("mockup"),
+      })
       await answered(agent, chat, command, STOPPED_BEFORE)
       await answered(
         agent,
@@ -634,7 +638,8 @@ it.each<{
     },
     lines: [
       UNDELIVERED,
-      "User: (sent the command /review style, which did not run)",
+      "User: [The user attached an image here: image 1 of this prompt.]",
+      "(sent the command /review style, which did not run)",
       "User: Fix this SQL query that has an error:",
       "",
       "```sql\nSELECT pric FROM trades\n```",
@@ -643,6 +648,7 @@ it.each<{
       "",
       "Propose the fixed query with the suggest_query tool, so that the user can accept or reject it.",
     ],
+    withImages: ["mockup"],
   },
   {
     name: "saved without its answer by a reload",
