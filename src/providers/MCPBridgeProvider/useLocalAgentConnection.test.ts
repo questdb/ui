@@ -304,13 +304,9 @@ const dispatchCtxFor = (freshness: NotebookFreshness, conversationId = "c1") =>
     },
   )
 
-const startDeferredRead = (
-  freshness: NotebookFreshness,
-  bufferId: number,
-  conversationId = "c1",
-) => {
+const startDeferredRead = (freshness: NotebookFreshness, bufferId: number) => {
   const readAtGeneration = freshness.generation()
-  const deferred = dispatchCtxFor(freshness, conversationId)
+  const deferred = dispatchCtxFor(freshness)
   deferred.ctx.freshness.recordRead(bufferId, 0, readAtGeneration)
   return deferred
 }

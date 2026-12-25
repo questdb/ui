@@ -366,7 +366,7 @@ describe("QuestionCard", () => {
     expect(reviewTab).toHaveAttribute("aria-selected", "true")
     expect(reviewTab).toHaveFocus()
 
-    // Then Review renders inside a <ul> list instead of an invalid <dl>
+    // Then Review renders inside a <ul> list, not a <dl>
     const reviewList = screen.getByRole("list")
     expect(reviewList.tagName).toBe("UL")
     expect(panel.querySelector("dl")).toBeNull()

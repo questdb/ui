@@ -131,7 +131,7 @@ const isUnchangedSQLSuggestion = (message: ConversationMessage): boolean =>
   normalizeQueryText(message.sql ?? "") ===
     normalizeQueryText(message.previousSQL)
 
-export const newestNonRejectedSQLMessage = (
+const newestNonRejectedSQLMessage = (
   messages: ConversationMessage[],
 ): ConversationMessage | undefined => {
   for (let i = messages.length - 1; i >= 0; i--) {
