@@ -363,11 +363,13 @@ describe("chat recovery", () => {
     { askedWithRead: true, retriedWithRead: true },
     { askedWithRead: true, retriedWithRead: false },
     { askedWithRead: false, retriedWithRead: true },
+    { askedWithRead: false, retriedWithRead: false },
   ])(
     "asks about the same health issue on Retry (Read: $askedWithRead, then $retriedWithRead)",
     async ({ askedWithRead, retriedWithRead }) => {
       // Given a table's chat, a tab closed since its last answer, a failed
-      // question about a health issue, and Read that then changes or stays
+      // question about a health issue, Read that then changes or stays, and a
+      // table dropped meanwhile unless the question needs its details
       await seedChat("trades_lv", {
         tableId: 1,
         messages: [
@@ -413,6 +415,8 @@ describe("chat recovery", () => {
       expect(card).toHaveLength(2)
       expect(card[1]).toContain("Pending rows increasing")
       asked.unmount()
+      if (askedWithRead || !retriedWithRead)
+        server.other = () => Response.json(raw([], table("trades_lv")))
       renderChat("anthropic", undefined, settings(retriedWithRead))
       await openChat()
       await waitFor(() => expect(getByHook("retry-button")).toBeEnabled())

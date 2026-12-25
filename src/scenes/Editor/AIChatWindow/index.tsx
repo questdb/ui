@@ -1219,17 +1219,21 @@ const AIChatWindow: React.FC = () => {
           if (!issue) return
           const { tableName, issueMessage: message, severity } = issue
           const saved = readHealthIssueDetails(userMessage.content ?? "")
-          // A question asked without Read has no details to send again.
-          const details = saved ? null : await quest.getTableDetails(tableName)
+          // Without Read, the question holds no details and needs none.
+          const canRead = () =>
+            hasLiveReadForModel(aiAssistantSettings, currentModel)
+          const details =
+            saved || !canRead() ? null : await quest.getTableDetails(tableName)
           if (!stillOwnsRetry()) return
           const row =
             details?.type === QuestDB.Type.DQL ? details.data[0] : undefined
-          if (!saved && !row) {
+          const hasDetails = Boolean(saved || row)
+          if (!hasDetails && canRead()) {
             toast.error(`Cannot fetch details for table '${tableName}'`)
             return
           }
           const { currentValue, ...rest } = saved ?? {
-            tableDetails: QuestDB.stringifyWithBigInts(row, 2),
+            tableDetails: row ? QuestDB.stringifyWithBigInts(row, 2) : "",
             monitoringDocs: "Documentation unavailable",
           }
           // The turn decides what Read lets it send. No prompt uses the id or
@@ -1239,6 +1243,8 @@ const AIChatWindow: React.FC = () => {
             tableName,
             issue: { id: "", field: "", message, severity, currentValue },
             ...rest,
+            // Read can be granted before the turn starts.
+            canDispatch: () => hasDetails || !canRead(),
           })
           break
         }
@@ -1272,7 +1278,11 @@ const AIChatWindow: React.FC = () => {
         if (message.role !== "user") replacedIds.add(message.id)
       }
       void runTurn(
-        { ...config, canDispatch: () => !!stillOwnsRetry() },
+        {
+          ...config,
+          canDispatch: () =>
+            !!stillOwnsRetry() && config.canDispatch?.() !== false,
+        },
         {
           replaceOnRetry: replacedIds,
           onUserMessageAccepted: () => {
