@@ -77,7 +77,7 @@ describe("priorConversationFor", () => {
 
     // Then
     expect(prior).toContain(
-      "User: (ran the previous agent's command /compact)\nAssistant: Compacted the session.",
+      "User: (sent the previous agent's command /compact)\nAssistant: Compacted the session.",
     )
   })
 

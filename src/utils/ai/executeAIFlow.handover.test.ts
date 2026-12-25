@@ -15,6 +15,7 @@ import { LOCAL_AGENT_MODEL } from "../localAgent/localAgentModel"
 import { priorConversationFor } from "../localAgent/priorConversation"
 import { toApiMessages } from "./contextCompaction"
 import type { ConversationMessage } from "../../providers/AIConversationProvider/types"
+import { STEERED_ABORT_REASON } from "../../providers/AIStatusProvider"
 import { READ_DETAILS_WITHHELD } from "../tools/agentReadPolicy"
 import {
   type AIFlowCallbacks,
@@ -393,6 +394,65 @@ it("gives a new agent session the earlier chat with a quick action, and only onc
   )
   expect(promptText(agent)).not.toContain("Cobalt")
 })
+
+it.each([
+  { message: "did not get", replacedAt: "setup", handedOver: true },
+  { message: "was never sent", replacedAt: "waiting", handedOver: true },
+  { message: "already has", replacedAt: "running", handedOver: false },
+])(
+  "hands the agent a message it $message, replaced by the next one, exactly once",
+  async ({ replacedAt, handedOver }) => {
+    // Given a chat with the agent, and in one case a turn that is stopping
+    const agent = connectAgent()
+    const chat = chatOf([])
+    await answered(agent, chat, chatTurn(chat, "Hello", {}), COMPLETED)
+    const send = (request: string) => {
+      const abort = new AbortController()
+      const config = chatTurn(chat, request, { signal: abort.signal })
+      return { abort, flow: executeAIFlow(config, chat.callbacks) }
+    }
+    const stopping = replacedAt === "waiting" ? send("List all tables") : null
+    stopping?.abort.abort()
+
+    // When the user replaces a message, and the agent then ends the turn that
+    // was sent to it
+    const replaced = send("Only use the trades table")
+    const sentBefore = agent.lastPrompt()
+    replaced.abort.abort(STEERED_ABORT_REASON)
+    const next = send("Group by symbol")
+    agent.end(sentBefore, {
+      ...CANCELLED,
+      ...(handedOver && { dispatched: false }),
+    })
+    await vi.waitFor(() => expect(agent.lastPrompt()).not.toBe(sentBefore))
+
+    // Then the next prompt has the replaced message only if the agent lacks it
+    expect(promptText(agent)).toBe(
+      handedOver
+        ? [
+            "<earlier_conversation>",
+            "Earlier messages in this chat that did not reach you, oldest first:",
+            "User: Only use the trades table",
+            "</earlier_conversation>",
+            "",
+            "Group by symbol",
+          ].join("\n")
+        : "Group by symbol",
+    )
+    agent.end(agent.lastPrompt(), COMPLETED)
+    await Promise.all([stopping?.flow, replaced.flow, next.flow])
+
+    // And a later one repeats it only to a session that lost the chat
+    const later = await answeredByNewSession(
+      agent,
+      chat,
+      chatTurn(chat, "Chart it", {}),
+    )
+    expect(later.prompt).toEqual([{ type: "text", text: "Chart it" }])
+    expect(promptText(agent)).toContain("User: Only use the trades table")
+    expect(promptText(agent)).not.toContain("List all tables")
+  },
+)
 
 // Every reader of a chat's history after an agent's reply: an API model, and
 // another agent's hand-over.

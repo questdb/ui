@@ -73,14 +73,13 @@ export type ConversationMessage = Message & {
   // Legacy agent type marker; it does not identify a session.
   localAgentId?: string
   // The agent session a turn was addressed to, set on its request and answer
-  // when the turn starts. The turn is never handed to that session as earlier
-  // history, whether or not the bridge accepted it.
+  // when the turn starts. It does not show that the session received the turn.
   addressedToLocalAgentSessionId?: string
   // Set on a regular chat turn's answer once the bridge accepted the turn:
   // the session has seen the history before it.
   localAgentSessionId?: string
-  // Set on a quick action's answer once the bridge accepted it. A quick action
-  // carries no earlier history, so it does not mark that as seen.
+  // Set on a quick action's or command's answer once the bridge accepted it.
+  // Neither carries earlier history, so it does not mark that as seen.
   localAgentDelivered?: boolean
   displayType?: UserMessageDisplayType
   displayUserMessage?: string

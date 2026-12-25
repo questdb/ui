@@ -105,7 +105,7 @@ const visibleText = (
     // Another agent's command means nothing to this one; say what it was.
     if (message.agentCommand) {
       return {
-        text: `(ran the previous agent's command ${text})`,
+        text: `(sent the previous agent's command ${text})`,
         withheld: false,
       }
     }
@@ -159,22 +159,48 @@ const visibleText = (
   return { text: null, withheld: false }
 }
 
-// Whether the agent session received the turn this answer belongs to, and so
-// must get it back if the bridge has lost the session.
-export const wasDeliveredTo = (
-  sessionId: string,
-  answer: ConversationMessage | undefined,
-): boolean =>
-  answer?.localAgentSessionId === sessionId ||
-  (answer?.localAgentDelivered === true &&
-    answer.addressedToLocalAgentSessionId === sessionId)
-
-// A transcript covers everything since the session last saw the history,
-// except the turns addressed to the session: they are its own conversation,
-// and one the bridge refused is not sent again. A session is the agent's in
+// The messages the agent session has received, and those its next prompt hands
+// over. A turn the bridge accepted is received, with the history it carried.
+// The channel's record of that (`recorded`) ends with the page: after it, a
+// chat turn's saved mark stands for everything before the turn. A turn that
+// never arrived is handed over if a newer message replaced it, but not if it
+// was stopped or refused: that one offers Retry. A session is the agent's in
 // one workspace (LocalAgentChannel.sessionId); a bridge that lost it asks for
-// the restore transcript. Legacy markers never match and cannot suppress
+// what it received too. Legacy markers never match and cannot suppress
 // history.
+export const splitHistoryFor = (
+  history: ConversationMessage[],
+  sessionId: string,
+  recorded?: ReadonlySet<string>,
+  restoreSession = false,
+) => {
+  const received: ConversationMessage[] = []
+  const lastSeenTurn = recorded
+    ? -1
+    : history.findLastIndex(
+        (message) =>
+          message.role === "assistant" &&
+          message.localAgentSessionId === sessionId,
+      )
+  const handOver = history.filter((message, index) => {
+    const answer = message.role === "user" ? history[index + 1] : message
+    const accepted =
+      answer?.localAgentSessionId === sessionId ||
+      (answer?.localAgentDelivered === true &&
+        answer.addressedToLocalAgentSessionId === sessionId)
+    const isHistory =
+      message.addressedToLocalAgentSessionId !== sessionId ||
+      answer?.interrupted === "replaced"
+    const isReceived =
+      accepted ||
+      recorded?.has(message.id) ||
+      (isHistory && index <= lastSeenTurn)
+    if (isReceived) received.push(message)
+    return !message.isCompacted && (isReceived ? restoreSession : isHistory)
+  })
+  return { received, handOver }
+}
+
 // Apply the same permission filter as for a model, including summaries.
 export const priorConversationFor = (
   history: ConversationMessage[],
@@ -182,30 +208,15 @@ export const priorConversationFor = (
   access: HistoryAccess,
   currentSQL?: CanonicalSQL,
   restoreSession = false,
-  delivered?: ReadonlySet<string>,
+  recorded?: ReadonlySet<string>,
 ): string | null => {
-  const lastSeenTurn = history.findLastIndex(
-    (message) =>
-      message.role === "assistant" && message.localAgentSessionId === sessionId,
+  const { handOver } = splitHistoryFor(
+    history,
+    sessionId,
+    recorded,
+    restoreSession,
   )
-  const notSeen = history
-    .slice(restoreSession || delivered ? 0 : lastSeenTurn + 1)
-    .filter((message, index) => {
-      if (
-        message.isCompacted ||
-        (!restoreSession && delivered?.has(message.id))
-      )
-        return false
-      if (message.addressedToLocalAgentSessionId !== sessionId) return true
-      // Rebuild only delivered turns. A refused user prompt and its
-      // assistant anchor must not become instructions after a restart.
-      if (!restoreSession) return false
-      return wasDeliveredTo(
-        sessionId,
-        message.role === "user" ? history[index + 1] : message,
-      )
-    })
-  const { messages: unseen, withheld } = projectHistory(notSeen, access)
+  const { messages: unseen, withheld } = projectHistory(handOver, access)
   const lines: string[] = []
   // Compaction already keeps the old turns out of the live context. Carry
   // their summary separately so a busy recent tail cannot crowd it out.
@@ -276,7 +287,13 @@ export const priorConversationFor = (
           // A restored session reads back its own turns, not another's.
           restoreSession
             ? "Your earlier conversation in this chat, oldest first:"
-            : "The user talked to another assistant in this chat before switching to you. Earlier messages, oldest first:",
+            : unseen.every(
+                  (message) =>
+                    message.hideFromUI ||
+                    message.addressedToLocalAgentSessionId === sessionId,
+                )
+              ? "Earlier messages in this chat that did not reach you, oldest first:"
+              : "The user talked to another assistant in this chat before switching to you. Earlier messages, oldest first:",
           ...lines,
           ...(current ? [current] : []),
           "</earlier_conversation>",

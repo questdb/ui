@@ -209,19 +209,19 @@ const agentSessionMarkerOf = ({ id, cwd }: AgentInfo): string =>
 export class LocalAgentChannel {
   readonly sessionId: string
   private turns = new Map<string, PendingTurn>()
-  // A merge can insert an unseen turn before an accepted answer. The
-  // channel, not a transcript position, knows which history it received.
-  private delivered = new Map<string, Set<string>>()
+  // The messages the agent received, by chat. A merge can insert an unseen
+  // turn before an accepted answer, so a transcript position is not enough.
+  private received = new Map<string, Set<string>>()
 
-  deliveredHistory(conversationId: string): ReadonlySet<string> | undefined {
-    return this.delivered.get(conversationId)
+  receivedMessages(conversationId: string): ReadonlySet<string> | undefined {
+    return this.received.get(conversationId)
   }
 
-  recordHistory(conversationId: string, messages: readonly { id: string }[]) {
-    let ids = this.delivered.get(conversationId)
+  recordReceived(conversationId: string, messages: readonly { id: string }[]) {
+    let ids = this.received.get(conversationId)
     if (!ids) {
       ids = new Set()
-      this.delivered.set(conversationId, ids)
+      this.received.set(conversationId, ids)
     }
     for (const message of messages) ids.add(message.id)
   }
@@ -320,32 +320,28 @@ export class LocalAgentChannel {
     if (this.disposed) {
       return Promise.resolve(connectionLost(this.options.info.label))
     }
-    const previous = this.turns.get(conversationId)
-    if (previous) {
+    if (this.turns.has(conversationId)) {
       // A message sent right after Stop waits for the agent to end the
       // stopped turn: the agent answers one prompt at a time per session.
-      // The bridge may be reconnecting by then; the message waits for it.
-      if (!previous.stopping) return Promise.resolve(TURN_IN_PROGRESS)
-      return raceWithAbort(previous.stopping, signal).then(() => {
-        if (signal?.aborted) return CANCELLED
-        return this.transportReady(signal).then(() =>
-          this.prompt({
-            conversationId,
-            text,
-            continuesSession,
-            canRead,
-            canAccessSchema,
-            images,
-            notebookRead,
-            signal,
-            onSent,
-            onAccepted,
-            onUpdate,
-            onToolStatus,
-            onSuggestedQuery,
-          }),
-        )
-      })
+      const ended = this.stoppedTurnEnded(conversationId, signal)
+      if (!ended) return Promise.resolve(TURN_IN_PROGRESS)
+      return ended.then(() =>
+        this.prompt({
+          conversationId,
+          text,
+          continuesSession,
+          canRead,
+          canAccessSchema,
+          images,
+          notebookRead,
+          signal,
+          onSent,
+          onAccepted,
+          onUpdate,
+          onToolStatus,
+          onSuggestedQuery,
+        }),
+      )
     }
     // The prompt may already contain diagnostics or privileged history.
     if (canRead && !this.canRead) {
@@ -443,6 +439,20 @@ export class LocalAgentChannel {
       if (signal?.aborted) cancel()
       else signal?.addEventListener("abort", cancel, { once: true })
     })
+  }
+
+  // Whether the agent received a stopped turn is known once it has ended. The
+  // bridge may be reconnecting by then, so the next prompt waits for that too.
+  // Undefined when no turn is ending.
+  stoppedTurnEnded(
+    conversationId: string,
+    signal: AbortSignal | undefined,
+  ): Promise<void> | undefined {
+    const stopping = this.turns.get(conversationId)?.stopping
+    if (!stopping) return undefined
+    return raceWithAbort(stopping, signal).then(() =>
+      this.transportReady(signal),
+    )
   }
 
   // Resolves once a prompt can be written, the user stops it, or the channel

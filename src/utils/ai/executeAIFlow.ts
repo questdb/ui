@@ -67,7 +67,7 @@ import { localAgentPreferencesOf } from "../localAgent/localAgentSettings"
 import {
   canReplayCurrentSQL,
   priorConversationFor,
-  wasDeliveredTo,
+  splitHistoryFor,
   titleFromMessage,
   type CanonicalSQLAccess,
 } from "../localAgent/priorConversation"
@@ -225,7 +225,7 @@ export type AIFlowCallbacks = {
     anchorMessageId: string,
     localAgentSessionId: string,
   ) => void
-  // Marks that the agent received this quick action.
+  // Marks that the agent received this quick action or command.
   markDelivered?: (
     conversationId: ConversationId,
     anchorMessageId: string,
@@ -771,9 +771,8 @@ export async function executeAIFlow(
   let capturedDigest = captureDigest()
   let userMsg = buildUserMessageWith(capturedDigest)
   const localAgentSessionId = localAgentChannel?.sessionId
-  // The turn is part of the agent session's own conversation from the start,
-  // whether or not the bridge accepts it: it is never handed to the session
-  // as earlier history.
+  // Which session the turn is meant for, not that it arrived: only acceptance
+  // (onPromptAccepted) shows that.
   const addressedTo: Partial<ConversationMessage> =
     localAgentSessionId === undefined
       ? {}
@@ -1338,6 +1337,13 @@ export async function executeAIFlow(
     else abortSignal?.addEventListener("abort", stopTranscript, { once: true })
     // A provider call the user stopped before it started sends nothing.
     if (!usesLocalAgent && !abortSignal?.aborted) capturedDigest?.finish(true)
+    // The hand-over below depends on whether the agent received a turn that
+    // is still stopping.
+    const stoppedTurn = localAgentChannel?.stoppedTurnEnded(
+      conversationId,
+      abortSignal,
+    )
+    if (stoppedTurn) await stoppedTurn
     // An earlier prompt the user stopped may still tell the agent these
     // actions. The channel sends this prompt only once the stopped turn
     // settles, so this prompt tells what is left then: none of it if the
@@ -1370,6 +1376,11 @@ export async function executeAIFlow(
     // A quick action carries them too when it is the first prompt of a session
     // that replaces a lost one.
     let carriesHistory = marksHistorySeen
+    const recorded = localAgentChannel?.receivedMessages(conversationId)
+    const { received, handOver } =
+      localAgentSessionId === undefined
+        ? { received: [], handOver: [] }
+        : splitHistoryFor(earlierTurns, localAgentSessionId, recorded)
     const agentPrompt = (restoreSession = false) => {
       if (localAgentSessionId === undefined) return userMsg.content
       if (restoreSession) carriesHistory = true
@@ -1388,7 +1399,7 @@ export async function executeAIFlow(
         access,
         currentSQL,
         restoreSession,
-        localAgentChannel?.deliveredHistory(conversationId),
+        recorded,
       )
       return prior ? `${prior}\n\n${userMsg.content}` : userMsg.content
     }
@@ -1412,11 +1423,7 @@ export async function executeAIFlow(
             conversationId,
             userMessage: agentPrompt(),
             restorePrompt:
-              localAgentSessionId !== undefined &&
-              !isAgentCommand &&
-              earlierTurns.some((turn) =>
-                wasDeliveredTo(localAgentSessionId, turn),
-              )
+              !isAgentCommand && received.length > 0
                 ? () => agentPrompt(true)
                 : undefined,
             onModelConfirmed: (model) =>
@@ -1433,20 +1440,21 @@ export async function executeAIFlow(
               // the prompt, even if the turn is then stopped or fails. The
               // bridge refuses a prompt while a stopped turn still runs, and
               // may run a stopped turn after the user left the chat.
+              localAgentChannel?.recordReceived(conversationId, [
+                ...received,
+                ...(carriesHistory
+                  ? handOver.filter((prior) => canReplayMessage(prior, access))
+                  : []),
+                message,
+                { id: anchorMessageId },
+              ])
               if (carriesHistory && localAgentSessionId !== undefined) {
-                localAgentChannel?.recordHistory(
-                  conversationId,
-                  earlierTurns.filter(
-                    (prior) =>
-                      canReplayMessage(prior, access) && !prior.isCompacted,
-                  ),
-                )
                 callbacks.markHistorySeen?.(
                   conversationId,
                   anchorMessageId,
                   localAgentSessionId,
                 )
-              } else if (!isAgentCommand) {
+              } else {
                 callbacks.markDelivered?.(conversationId, anchorMessageId)
               }
             },
