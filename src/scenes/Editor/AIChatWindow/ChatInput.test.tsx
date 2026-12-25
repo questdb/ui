@@ -1128,7 +1128,7 @@ it.each<QueueRowCase>([
     "for another agent session, reconnecting",
     forAgent,
     { ...onOtherAgent, agentReady: false },
-    "This message was written for a different agent or workspace. Waiting for Agent B.",
+    "This message was written for a different agent or workspace. Queued message held. Waiting for Agent B.",
     null,
   ],
   [
@@ -1235,8 +1235,16 @@ it.each<QueueRowCase>([
     "after a failed reply, reconnecting",
     failed,
     { ...onAgent, lastReplyFailed: true, agentReady: false },
-    "Previous reply failed. Waiting for Agent A.",
+    "Previous reply failed. Queued message held. Waiting for Agent A.",
     null,
+  ],
+  [
+    "after a failed reply, beside a draft command",
+    failed,
+    { ...onApi, draft: { ...rowFacts.draft, isAgentCommand: true } },
+    "Queued message held. Clear the draft command, then choose Edit to restore the queued message.",
+    "Send now",
+    { canEdit: false },
   ],
   [
     "while a reply follows the failed one",
@@ -1251,6 +1259,20 @@ it.each<QueueRowCase>([
     onApi,
     "Queued message held. Send, edit, or remove it.",
     "Send now",
+  ],
+  [
+    "once a reply followed the failed one, reconnecting",
+    failed,
+    { ...onAgent, agentReady: false },
+    "Queued message held. Waiting for Agent A.",
+    null,
+  ],
+  [
+    "command once a reply followed the failed one, while the agent starts",
+    { ...command, ...failed },
+    { ...onAgent, agent: { ...queuedAgent, state: "starting", commands: [] } },
+    "Command held. Waiting for Agent A.",
+    null,
   ],
   // The user stopped the reply it waited for: only Edit brings it back
   [

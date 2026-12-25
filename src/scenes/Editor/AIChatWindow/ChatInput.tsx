@@ -348,8 +348,11 @@ export const getQueueRow = (
       : null
 
   const note = () => {
-    if (draftConflict) return draftConflict
     const held = `${entry.agentCommand ? "Command" : "Queued message"} held`
+    if (draftConflict)
+      return stopped || needsConfirmation
+        ? `${held}. ${draftConflict}`
+        : draftConflict
     // Without a usable model the composer is disabled, and so is Edit.
     const setUp = !entry.queuedForLocalAgent
       ? "select a model"
@@ -386,7 +389,7 @@ export const getQueueRow = (
       failed && facts.lastReplyFailed ? "previous reply failed" : null
     const reasons = [previousFailed, cause].filter(Boolean).join(" and ")
     const next = waitsForAgent
-      ? `Waiting for ${agent?.info.label ?? "your agent"}.`
+      ? `${needsConfirmation ? `${held}. ` : ""}Waiting for ${agent?.info.label ?? "your agent"}.`
       : isAnswering
         ? needsConfirmation && `${held} while this reply finishes.`
         : cause
