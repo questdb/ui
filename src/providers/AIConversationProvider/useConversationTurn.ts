@@ -3,6 +3,7 @@ import { useAIStatus } from "../AIStatusProvider"
 import { toast } from "../../components/Toast"
 import {
   executeAIFlow,
+  localAgentDispatchError,
   type AIFlowConfig,
   type AIFlowResult,
 } from "../../utils/ai/executeAIFlow"
@@ -163,10 +164,16 @@ export const useConversationTurn = () => {
             await saving
           },
           // Once a new chat's first message is saved, its turn must show it.
-          // Otherwise nothing changed yet, so a Stop meanwhile drops the turn.
+          // Otherwise nothing changed yet, so a Stop or a lost connection
+          // meanwhile drops the turn.
           saveBeforeSend: async (...args) =>
             (await saveBeforeSend(...args)) &&
-            (turn.messages.length === 0 || canDispatch()),
+            (turn.messages.length === 0 ||
+              (canDispatch() &&
+                !localAgentDispatchError(
+                  config.settings.model,
+                  config.localAgentChannel ?? null,
+                ))),
           updateConversationName,
           getLastRoundMessages: () => Promise.resolve(lastRound(turn.messages)),
           bindConversationToNotebook,

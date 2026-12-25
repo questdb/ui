@@ -806,7 +806,7 @@ export async function executeAIFlow(
     !(await callbacks.saveBeforeSend(conversationId, message))
   ) {
     capturedDigest?.finish(false)
-    return { success: false }
+    return dispatchFailure() ?? { success: false }
   }
   // Each provider has its own operation signal; another drawer's activity
   // must not cancel this turn or keep this drawer locked.

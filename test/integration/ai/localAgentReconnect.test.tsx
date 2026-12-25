@@ -2486,54 +2486,66 @@ it("holds a queued follow-up when a connected local-agent turn fails so Turn 1 s
   await screen.findByText("Plotted.")
 })
 
-it("auto-dispatches a queued follow-up after reconnect when WebSocket drops transiently during beginTurn", async () => {
-  // Given a saved local-agent chat whose follow-up pauses inside session.beginTurn
-  const { first, reconnect } = await openNotebookChat()
-  await sendMessage("First saved question.")
-  await waitFor(() => expect(first.prompts()).toHaveLength(1))
-  act(() => answer(first, "First saved answer."))
-  await screen.findByText("First saved answer.")
-  await waitFor(() => expect(getByHook("chat-window-history")).toBeEnabled())
+it.each([
+  ["beginTurn", "openSnapshot"],
+  ["saveBeforeSend", "updateMeta"],
+] as const)(
+  "auto-dispatches a queued follow-up once after reconnect when WebSocket drops transiently during %s",
+  async (_step, storage) => {
+    // Given a saved local-agent chat whose follow-up pauses inside that step of its session
+    writePermissions({ grantSchemaAccess: true, read: true, write: false })
+    const { first, reconnect } = await openNotebookChat()
+    await sendMessage("First saved question.")
+    await waitFor(() => expect(first.prompts()).toHaveLength(1))
+    act(() => answer(first, "First saved answer."))
+    await screen.findByText("First saved answer.")
+    await waitFor(() => expect(getByHook("chat-window-history")).toBeEnabled())
 
-  const openGate = gate()
-  const originalOpenSnapshot =
-    aiConversationStore.openSnapshot.bind(aiConversationStore)
-  const openSpy = vi
-    .spyOn(aiConversationStore, "openSnapshot")
-    .mockImplementationOnce(async (id, current) => {
-      await openGate.promise
-      return originalOpenSnapshot(id, current)
-    })
+    const openGate = gate()
+    const original = aiConversationStore[storage].bind(aiConversationStore) as (
+      ...args: unknown[]
+    ) => Promise<never>
+    const storageSpy = vi
+      .spyOn(aiConversationStore, storage)
+      .mockImplementationOnce(async (...args: unknown[]) => {
+        await openGate.promise
+        return original(...args)
+      })
 
-  const followUp = "Follow-up sent right before disconnect."
-  try {
-    // When the WebSocket enters reconnecting while beginTurn awaits openSnapshot
-    await sendMessage(followUp)
-    await waitFor(() => expect(openSpy).toHaveBeenCalledTimes(1))
-    const second = reconnect()
-    await openGate.release()
+    const followUp = "Follow-up sent right before disconnect."
+    try {
+      // When the WebSocket enters reconnecting during that step
+      await sendMessage(followUp)
+      await waitFor(() => expect(storageSpy).toHaveBeenCalledTimes(1))
+      const second = reconnect()
+      await openGate.release()
 
-    // Then the entry waits for the agent instead of becoming held by Stop
-    await waitFor(() =>
-      expect(getByHook("chat-queued-message")).toHaveTextContent(
-        "Waiting for Mock local agent.",
-      ),
-    )
-    expect(getByHook("chat-queued-message")).not.toHaveTextContent(
-      "Queued message held",
-    )
+      // Then the entry waits for the agent instead of becoming held by Stop
+      await waitFor(() =>
+        expect(getByHook("chat-queued-message")).toHaveTextContent(
+          "Waiting for Mock local agent.",
+        ),
+      )
+      expect(getByHook("chat-queued-message")).not.toHaveTextContent(
+        "Queued message held",
+      )
 
-    // And once the socket reconnects, it auto-dispatches cleanly
-    act(() => ack(second, true))
-    await waitFor(() => expect(second.prompts()).toHaveLength(1))
-    expect(promptText(second.prompts()[0])).toContain(followUp)
-    expect(queryByHook("chat-queued-message")).not.toBeInTheDocument()
-    act(() => answer(second, "Reconnected answer."))
-    await screen.findByText("Reconnected answer.")
-  } finally {
-    await openGate.release()
-  }
-})
+      // And once the socket reconnects, it auto-dispatches cleanly
+      act(() => ack(second, true))
+      await waitFor(() => expect(second.prompts()).toHaveLength(1))
+      expect(promptText(second.prompts()[0])).toContain(followUp)
+      expect(queryByHook("chat-queued-message")).not.toBeInTheDocument()
+      act(() => answer(second, "Reconnected answer."))
+      await screen.findByText("Reconnected answer.")
+      expect([first, second].map((socket) => socket.prompts().length)).toEqual([
+        1, 1,
+      ])
+      expect(screen.getAllByText(followUp)).toHaveLength(1)
+    } finally {
+      await openGate.release()
+    }
+  },
+)
 
 it.each(["context preparation", "beginTurn"] as const)(
   "completes Retry when a late post-Stop delivery mark arrives during %s",
