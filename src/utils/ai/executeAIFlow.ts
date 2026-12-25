@@ -738,23 +738,21 @@ export async function executeAIFlow(
       canRead,
       canAccessSchema,
     )
-  let capturedDigest = captureDigest()
-  let userMsg = buildUserMessageWith(capturedDigest)
 
   if (useLastMessage && callbacks.getLastRoundMessages) {
     const { lastUserMessage, lastAssistantMessage } =
       await callbacks.getLastRoundMessages(conversationId)
 
     const preparedFailure = dispatchFailure()
-    if (preparedFailure) {
-      capturedDigest?.finish(false)
-      return preparedFailure
-    }
+    if (preparedFailure) return preparedFailure
 
+    // The saved question can start with the user's actions before it. They
+    // are not part of what it asks.
     if (
-      lastUserMessage &&
-      typeof lastUserMessage.content === "string" &&
-      lastUserMessage.content === userMsg.content &&
+      typeof lastUserMessage?.content === "string" &&
+      lastUserMessage.content.endsWith(
+        buildUserMessageWith(undefined).content,
+      ) &&
       lastAssistantMessage &&
       !lastAssistantMessage.error &&
       !lastAssistantMessage.interrupted &&
@@ -762,7 +760,6 @@ export async function executeAIFlow(
       canReplayMessage(lastUserMessage, localAgentChannel ?? access) &&
       canReplayMessage(lastAssistantMessage, localAgentChannel ?? access)
     ) {
-      capturedDigest?.finish(false)
       return {
         success: true,
         cached: true,
@@ -771,6 +768,8 @@ export async function executeAIFlow(
     }
   }
 
+  let capturedDigest = captureDigest()
+  let userMsg = buildUserMessageWith(capturedDigest)
   const localAgentSessionId = localAgentChannel?.sessionId
   // The turn is part of the agent session's own conversation from the start,
   // whether or not the bridge accepts it: it is never handed to the session

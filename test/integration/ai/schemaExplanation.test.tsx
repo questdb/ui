@@ -23,6 +23,7 @@ import {
   raw,
   table,
 } from "../../../src/scenes/Schema/TableDetailsDrawer/test/catalogFixtures"
+import { emitUserAction } from "../../../src/utils/notebooks/notebookAIBridge"
 import type { HealthIssue } from "../../../src/scenes/Schema/TableDetailsDrawer/healthCheck"
 
 const finishRetries = async (releaseFirstResponse: () => void) => {
@@ -135,12 +136,18 @@ const TableQuickActions = () => {
   )
 }
 
-it.each(["Explain schema", "Ask AI about the warning"])(
-  "reuses the table's chat and its answer when %s runs again",
-  async (action) => {
+it.each([
+  { action: "Explain schema", tabsClosed: false },
+  { action: "Ask AI about the warning", tabsClosed: false },
+  { action: "Explain schema", tabsClosed: true },
+])(
+  "reuses the table's chat and its answer when $action runs again (tabs closed: $tabsClosed)",
+  async ({ action, tabsClosed }) => {
     // Given the quick action answered once for the table
     const server = chatServer("openai", [
       fixtures.createFinalResponse("openai", "The table answer."),
+      fixtures.createFinalResponse("openai", "You are welcome."),
+      fixtures.createFinalResponse("openai", "The newest answer."),
     ])
     server.other = (request) => {
       const url = new URL(request.url)
@@ -166,25 +173,57 @@ it.each(["Explain schema", "Ask AI about the warning"])(
     await waitFor(() =>
       expect(queryByHook("chat-stop-button")).not.toBeInTheDocument(),
     )
+    // And in one case answered again in the same chat, after a tab was closed
+    if (tabsClosed) {
+      const settled = async (text: string) => {
+        await screen.findByText(text)
+        await waitFor(() =>
+          expect(queryByHook("chat-stop-button")).not.toBeInTheDocument(),
+        )
+      }
+      const closeTab = (bufferId: number) =>
+        act(() =>
+          emitUserAction({
+            kind: "user_archived_tab",
+            bufferId,
+            tabKind: "sql",
+            label: `Query ${bufferId}`,
+          }),
+        )
+      vi.setSystemTime(Date.now() + 3000)
+      await sendMessage("Thanks")
+      await settled("You are welcome.")
+      closeTab(7)
+      vi.setSystemTime(Date.now() + 3000)
+      await run()
+      await settled("The newest answer.")
+      expect(JSON.stringify(server.requests.at(-1)?.body)).toContain(
+        "tabs_closed",
+      )
+      closeTab(8)
+    }
+    const asked = server.requests.length
     const scrollIntoView = vi.fn()
     Element.prototype.scrollIntoView = scrollIntoView
 
     // When the user runs it again on the same table
+    vi.setSystemTime(Date.now() + 3000)
     await run()
 
     // Then the chat scrolls to the earlier question instead of asking again
     await waitFor(() =>
       expect(scrollIntoView.mock.instances).toContain(
-        getByHook("chat-message-user"),
+        getAllByHook("chat-message-user").at(-1),
       ),
     )
     expect(scrollIntoView).toHaveBeenCalledWith({
       behavior: "smooth",
       block: "start",
     })
-    expect(server.requests).toHaveLength(1)
-    expect(getAllByHook("chat-message-user")).toHaveLength(1)
-    expect(getAllByHook("chat-message-assistant")).toHaveLength(1)
+    expect(asked).toBe(tabsClosed ? 3 : 1)
+    expect(server.requests).toHaveLength(asked)
+    expect(getAllByHook("chat-message-user")).toHaveLength(asked)
+    expect(getAllByHook("chat-message-assistant")).toHaveLength(asked)
   },
 )
 
