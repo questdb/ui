@@ -2,7 +2,7 @@ import { READ_DETAILS_WITHHELD } from "../tools/agentReadPolicy"
 import { hasLiveAiRead } from "./settings"
 import { canReplayMessage, withheldAgentChatNotice } from "./historyAccess"
 import type { UserActionDigestCapture } from "../../providers/AIConversationProvider/userActionDigest"
-import type { AgentPromptImage } from "../localAgent/protocol"
+import type { AgentConfig, AgentPromptImage } from "../localAgent/protocol"
 import type { Client } from "../questdb/client"
 import type { Table } from "../questdb/types"
 import type {
@@ -53,12 +53,17 @@ import {
   getLocalAgentChannel,
   isCurrentLocalAgentChannel,
   type LocalAgentChannel,
+  type LocalAgentSnapshot,
   type NotebookRead,
 } from "../localAgent/localAgentChannel"
 import {
+  buildModelGroups,
+  modelOptionLabel,
+} from "../../scenes/Editor/AIChatWindow/ComposerControls/modelOptions"
+import {
   agentConfigFor,
+  effectiveAgentModel,
   isLocalAgentModel,
-  localAgentDisplayName,
 } from "../localAgent/localAgentModel"
 import {
   runLocalAgentTurn,
@@ -85,6 +90,22 @@ export type NotebookFlowContext = {
   // The notebook generation taken before readSeq and the snapshot: an agent
   // edit committed after it voids the snapshot as a read.
   generation?: number
+}
+
+// "Opus 5.5 · Claude Code", with the model named as in the picker, or just the
+// agent name while the model is not known.
+const localAgentDisplayName = (
+  agent: LocalAgentSnapshot | null,
+  preferredModel: string | null,
+  config: AgentConfig | null,
+): string => {
+  if (!agent) return "Agent"
+  const { label } = agent.info
+  const model = effectiveAgentModel(agent, preferredModel, config)
+  if (model === null) return label
+  const [{ options }] = buildModelGroups({ providers: {} }, [], agent, config)
+  const option = options.find(({ selection }) => selection.model === model)
+  return option ? `${modelOptionLabel(option)} · ${label}` : label
 }
 
 const localAgentDisplayNameFor = (

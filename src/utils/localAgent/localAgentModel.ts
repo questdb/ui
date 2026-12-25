@@ -40,17 +40,3 @@ export const effectiveAgentModel = (
     ? preferredModel
     : (config?.model?.current ?? null)
 }
-
-// "Opus 5.5 · Claude Code", or just the agent name while the model is not known.
-export const localAgentDisplayName = (
-  agent: LocalAgentSnapshot | null,
-  preferredModel: string | null,
-  config: AgentConfig | null = agent?.config ?? null,
-): string => {
-  if (!agent) return "Agent"
-  const value = effectiveAgentModel(agent, preferredModel, config)
-  const name = (config ?? agent.config)?.model?.choices.find(
-    (choice) => choice.value === value,
-  )?.name
-  return name ? `${name} · ${agent.info.label}` : agent.info.label
-}

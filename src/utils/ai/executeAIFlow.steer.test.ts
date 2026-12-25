@@ -60,7 +60,33 @@ const connectAgent = () => {
       result: { outcome: "completed", stopReason, usage: null },
     })
   }
-  return { channel, endTurn, endStoppedTurn: () => endTurn(CONVERSATION_ID) }
+  // The chat's session opens on the second of two models with one name.
+  const openSession = () => {
+    const choices = ["anthropic/opus", "bedrock/opus"].map((value) => ({
+      value,
+      name: "Claude",
+      description: null,
+      group: null,
+    }))
+    const config = {
+      model: { id: "model", current: "bedrock/opus", choices },
+      effort: null,
+    }
+    deliver({
+      v: EXPECTED_MCP_VERSION,
+      type: "agent_status",
+      state: "ready",
+      config,
+      error: null,
+      conversationConfigs: { [CONVERSATION_ID]: config },
+    })
+  }
+  return {
+    channel,
+    endTurn,
+    endStoppedTurn: () => endTurn(CONVERSATION_ID),
+    openSession,
+  }
 }
 
 const startFlow = (
@@ -186,11 +212,17 @@ describe("an answer replaced by a new message", () => {
     const { flow, callbacks } = startFlow(abort)
 
     // When
+    agent.openSession()
     abort.abort()
     agent.endStoppedTurn()
     await flow
 
-    // Then
+    // Then the answer keeps the name the picker shows for its model
+    expect(callbacks.updateMessage).toHaveBeenCalledWith(
+      CONVERSATION_ID,
+      expect.anything(),
+      { model: "Claude (bedrock/opus) · Claude Code" },
+    )
     expect(callbacks.setIsStreaming).toHaveBeenCalledWith(false)
     expect(callbacks.updateMessage).toHaveBeenCalledWith(
       CONVERSATION_ID,
