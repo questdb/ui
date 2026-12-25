@@ -87,6 +87,43 @@ const savePermissions = (grants: {
     await Promise.resolve()
   })
 
+// The user resets the provider, or clears all settings in another tab.
+const removeSettings = (what: "provider" | "all") =>
+  act(async () => {
+    const settings = JSON.parse(getValue(StoreKey.AI_ASSISTANT_SETTINGS)) as {
+      providers: { openai?: object }
+    }
+    delete settings.providers.openai
+    const newValue = what === "all" ? "" : JSON.stringify(settings)
+    setValue(StoreKey.AI_ASSISTANT_SETTINGS, newValue)
+    fireEvent(
+      window,
+      new StorageEvent("storage", {
+        key: StoreKey.AI_ASSISTANT_SETTINGS,
+        newValue,
+      }),
+    )
+    await Promise.resolve()
+  })
+
+it.each(["provider", "all"] as const)(
+  "blames no permission when the settings of an answer are removed (%s)",
+  async (what) => {
+    // Given
+    const { hold, server } = await startAnswer(true)
+
+    // When
+    await removeSettings(what)
+
+    // Then
+    await waitFor(() =>
+      expect(getByHook("chat-message-error")).toHaveTextContent(CANCELLED),
+    )
+    expect(server.requests[0].request.signal.aborted).toBe(true)
+    await hold.release()
+  },
+)
+
 it.each([
   {
     change: "Schema access to None",

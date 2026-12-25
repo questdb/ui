@@ -456,6 +456,14 @@ export type AIOperation =
 const SCHEMA_ACCESS_OFF = "Schema access was turned off. Retry the request."
 const READ_OFF = "Read permission was turned off. Retry the request."
 
+// Removed settings, or a removed provider, are not a permission turned off.
+const abortReasonFor = (reason: string, provider: ProviderId): string => {
+  const live = readLiveAiAssistantSettings()
+  return (live?.providers[provider] ?? live?.customProviders?.[provider])
+    ? reason
+    : AIOperationStatus.Aborted
+}
+
 export const continueConversation = async ({
   userMessage,
   conversationHistory,
@@ -500,10 +508,16 @@ export const continueConversation = async ({
   // If the caller built a privileged prompt and a grant changed while it was
   // preparing the turn, discard the prompt before any provider request.
   if (canRead === true && !turnRead) {
-    return { type: "aborted", message: READ_OFF }
+    return {
+      type: "aborted",
+      message: abortReasonFor(READ_OFF, settings.provider),
+    }
   }
   if (canAccessSchema && !turnSchema) {
-    return { type: "aborted", message: SCHEMA_ACCESS_OFF }
+    return {
+      type: "aborted",
+      message: abortReasonFor(SCHEMA_ACCESS_OFF, settings.provider),
+    }
   }
   const aborter = new AbortController()
   const abortSignal = aborter.signal
@@ -511,9 +525,13 @@ export const continueConversation = async ({
   if (callerSignal?.aborted) abortFromCaller()
   callerSignal?.addEventListener("abort", abortFromCaller, { once: true })
   const abortWithout = (grants: Permissions) => {
-    if (turnSchema && !grants.grantSchemaAccess)
-      aborter.abort(SCHEMA_ACCESS_OFF)
-    else if (turnRead && !grants.read) aborter.abort(READ_OFF)
+    const reason =
+      turnSchema && !grants.grantSchemaAccess
+        ? SCHEMA_ACCESS_OFF
+        : turnRead && !grants.read
+          ? READ_OFF
+          : null
+    if (reason) aborter.abort(abortReasonFor(reason, settings.provider))
   }
   // Without the user's Stop, only abortWithout ends the answer.
   const aborted = () => ({
