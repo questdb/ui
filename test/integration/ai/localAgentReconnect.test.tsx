@@ -1600,7 +1600,7 @@ it.each([true, false])(
       ).toEqual([undefined, dispatched ? channel?.sessionId : undefined])
     })
 
-    // Carry unseen history, but never the stopped request itself.
+    // Carry unseen history, and the stopped request if the agent lacks it.
     await openChat(earlier.conversationName)
     await sendMessage("Chart the trades.")
     await waitFor(() => expect(first.prompts()).toHaveLength(2))
@@ -1609,9 +1609,8 @@ it.each([true, false])(
     if (dispatched) expect(text).not.toContain("<earlier_conversation>")
     else
       expect(text).toContain(
-        "User: Which tables hold trades?\nAssistant: The trades table.",
+        "User: Which tables hold trades?\nAssistant: The trades table.\nUser: Count the trades.",
       )
-    expect(text).not.toContain("Count the trades.")
     act(() => answer(first, "Here is a chart query."))
     expect(await screen.findByText("Here is a chart query.")).toBeVisible()
     expect(fetch).not.toHaveBeenCalled()
@@ -1985,7 +1984,7 @@ it.each(["Retry", "a new message"])(
 
     // And once the agent ends the stopped turn, the next prompt carries the
     // deleted cell. The agent never read the refused message: Retry sends it
-    // again, and a new message does not repeat it.
+    // again, and a new message takes it along.
     act(() =>
       first.receive({
         v,
@@ -2000,10 +1999,9 @@ it.each(["Retry", "a new message"])(
     await waitFor(() => expect(first.prompts()).toHaveLength(3))
     const text = promptText(first.prompts()[2])
     expect(text).toContain("sample-cell")
-    expect(text).not.toContain("<earlier_conversation>")
+    expect(text.includes("<earlier_conversation>")).toBe(next !== "Retry")
     expect(text).not.toContain("Show a sample query.")
-    if (next === "Retry") expect(text).toContain("Explain the result.")
-    else expect(text).not.toContain("Explain the result.")
+    expect(text.split("Explain the result.")).toHaveLength(2)
     act(() => answer(first, "Sample explanation."))
     expect(await screen.findByText("Sample explanation.")).toBeVisible()
     expect(fetch).not.toHaveBeenCalled()

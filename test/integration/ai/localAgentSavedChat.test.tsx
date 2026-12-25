@@ -904,6 +904,80 @@ it.each([
   },
 )
 
+it.each([
+  { state: "before the agent got it", received: false },
+  { state: "while the agent answers it", received: true },
+])(
+  "gives the agent a chat's first message once when the page reloads $state",
+  async ({ received }) => {
+    // Given a page that reloads with only the first message of a chat saved
+    const page = mockAgent()
+    const view = renderChat("openai", undefined, localAgentSettings)
+    await openChat()
+    await sendMessage("Use the sample table")
+    const { v, conversationId, turnId } = await waitForAgentPrompt(page.sent)
+    if (received)
+      act(() =>
+        page.deliver({
+          v,
+          conversationId,
+          turnId,
+          type: "agent_update",
+          update: { kind: "thought_chunk", text: "Looking." },
+        }),
+      )
+    const row = await waitFor(async () => {
+      const [question, ...rest] =
+        await aiConversationStore.getMessages(conversationId)
+      expect(rest).toEqual([])
+      expect(question.localAgentDelivered ?? false).toBe(received)
+      return (await db.ai_conversation_messages.get(conversationId))!
+    })
+    view.unmount()
+    page.dispose()
+    await waitFor(async () =>
+      expect(
+        await aiConversationStore.getMessages(conversationId),
+      ).toHaveLength(2),
+    )
+    await db.ai_conversation_messages.put(row)
+
+    // When the user sends the next message
+    const agent = mockAgent()
+    try {
+      renderChat("openai", undefined, localAgentSettings)
+      await openChat()
+      await waitFor(() =>
+        expect(getByHook("chat-message-user")).toHaveTextContent(
+          "Use the sample table",
+        ),
+      )
+      await sendMessage("Which table did I name?")
+      const prompt = await waitForAgentPrompt(agent.sent)
+
+      // Then the agent has the first one exactly once
+      expect(JSON.stringify(prompt).includes("Use the sample table")).toBe(
+        !received,
+      )
+      expect(prompt.continuesSession ?? false).toBe(received)
+      act(() =>
+        agent.deliver({
+          v,
+          conversationId,
+          turnId: prompt.turnId,
+          type: "agent_turn_end",
+          result: { outcome: "completed", stopReason: "end_turn", usage: null },
+        }),
+      )
+      await waitFor(() =>
+        expect(getByHook("chat-window-history")).toBeEnabled(),
+      )
+    } finally {
+      agent.dispose()
+    }
+  },
+)
+
 it("withholds canonical SQL from a privileged suggest_query turn when handing over to a restricted agent", async () => {
   // Given a blank chat where a privileged API turn suggests SQL without acceptance
   const secretSql = "SELECT 'LIVE_SUGGEST_QUERY_SECRET_777' FROM vault"

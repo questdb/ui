@@ -9,6 +9,7 @@ import {
   Overlay,
 } from "../../../components"
 import type { AgentPromptImage } from "../../../utils/localAgent/protocol"
+import { MAX_PROMPT_IMAGES as MAX_IMAGES } from "../../../utils/localAgent/priorConversation"
 
 export const IMAGE_TYPES = [
   "image/png",
@@ -16,7 +17,7 @@ export const IMAGE_TYPES = [
   "image/gif",
   "image/webp",
 ]
-export const MAX_IMAGES = 4
+export { MAX_IMAGES }
 
 export const exceedsImageLimit = (count: number) => count > MAX_IMAGES
 // Base64 grows a file by a third; the bridge takes up to 7 MB of it.

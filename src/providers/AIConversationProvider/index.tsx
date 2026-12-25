@@ -150,11 +150,10 @@ type AIConversationContextType = {
     anchorMessageId: string,
     localAgentSessionId: string,
   ) => Promise<void>
-  // The agent received this quick action or replaced message, in either case
-  // above.
+  // The agent received this message, in either case above.
   markDelivered: (
     conversationId: ConversationId,
-    anchorMessageId: string,
+    messageId: string,
   ) => Promise<void>
   updateMessagesWithCompaction: (compaction: ConversationCompaction) => void
   updateConversationName: (
@@ -748,25 +747,24 @@ export const AIConversationProvider: React.FC<{
     [conversationMetas],
   )
 
-  const markAnswer = useCallback(
+  const markMessage = useCallback(
     async (
       conversationId: ConversationId,
-      anchorMessageId: string,
+      messageId: string,
       marks: Pick<
         ConversationMessage,
         "localAgentSessionId" | "localAgentDelivered"
       >,
     ) => {
       const mark = (messages: ConversationMessage[]) => {
-        const index = messages.findIndex(
-          (message) => message.id === anchorMessageId,
-        )
-        // The chat was deleted, or Retry replaced the turn.
+        const index = messages.findIndex(({ id }) => id === messageId)
+        // The chat was deleted, Retry replaced the turn, or the running turn
+        // is not saved yet.
         if (index < 0) return messages
-        const answer = { ...messages[index], ...marks }
-        if (isEqual(answer, messages[index])) return messages
+        const message = { ...messages[index], ...marks }
+        if (isEqual(message, messages[index])) return messages
         const marked = [...messages]
-        marked[index] = answer
+        marked[index] = message
         return marked
       }
       const session = sessionRef.current
@@ -792,13 +790,13 @@ export const AIConversationProvider: React.FC<{
       id: ConversationId,
       anchorMessageId: string,
       localAgentSessionId: string,
-    ) => markAnswer(id, anchorMessageId, { localAgentSessionId }),
-    [markAnswer],
+    ) => markMessage(id, anchorMessageId, { localAgentSessionId }),
+    [markMessage],
   )
   const markDelivered = useCallback(
-    (id: ConversationId, anchorMessageId: string) =>
-      markAnswer(id, anchorMessageId, { localAgentDelivered: true }),
-    [markAnswer],
+    (id: ConversationId, messageId: string) =>
+      markMessage(id, messageId, { localAgentDelivered: true }),
+    [markMessage],
   )
 
   const updateMessagesWithCompaction = useCallback(

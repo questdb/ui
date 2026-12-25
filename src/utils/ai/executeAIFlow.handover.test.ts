@@ -3,6 +3,7 @@ import type { MCPBridgeClient } from "../mcp/MCPBridgeClient"
 import type {
   AgentInboundMessage,
   AgentOutboundMessage,
+  AgentPromptImage,
   AgentPromptMessage,
   AgentTurnResult,
 } from "../localAgent/protocol"
@@ -48,13 +49,17 @@ const apiTurns: ConversationMessage[] = [
     timestamp: 2,
   },
 ]
+const HANDED_OVER =
+  "The user talked to another assistant in this chat before switching to you. Earlier messages, oldest first:"
+const UNDELIVERED =
+  "Earlier messages in this chat that did not reach you, oldest first:"
+const earlier = (...lines: string[]) =>
+  ["<earlier_conversation>", ...lines, "</earlier_conversation>"].join("\n")
 const apiHandOver = [
-  "<earlier_conversation>",
-  "The user talked to another assistant in this chat before switching to you. Earlier messages, oldest first:",
+  HANDED_OVER,
   "User: Which tables hold trades?",
   "Assistant: The trades table.",
-  "</earlier_conversation>",
-].join("\n")
+]
 
 let channel: LocalAgentChannel | null = null
 
@@ -126,7 +131,16 @@ const connectAgent = (read = true, cwd = "/tmp/workspace") => {
       result,
     })
   }
-  return { channel: agentChannel, bridge, sent, lastPrompt, end }
+  const reportImages = (acceptsImages: boolean) =>
+    deliver({
+      v: "0.6.0",
+      type: "agent_status",
+      state: "ready",
+      config: null,
+      error: null,
+      acceptsImages,
+    })
+  return { channel: agentChannel, bridge, sent, lastPrompt, end, reportImages }
 }
 
 type Agent = ReturnType<typeof connectAgent>
@@ -173,14 +187,23 @@ type Chat = ReturnType<typeof chatOf>
 const chatTurn = (
   chat: Chat,
   request: string,
-  { signal, agentCommand }: { signal?: AbortSignal; agentCommand?: boolean },
+  {
+    signal,
+    ...message
+  }: {
+    signal?: AbortSignal
+    agentCommand?: boolean
+    images?: AgentPromptImage[]
+    currentSQL?: string
+    isFirstMessage?: boolean
+  },
 ): AIFlowConfig =>
   createChatFlowConfig({
     conversationId: CONVERSATION_ID,
     userMessage: request,
-    agentCommand,
     conversationHistory: [...chat.messages],
     isFirstMessage: false,
+    ...message,
     settings: { model: LOCAL_AGENT_MODEL, apiKey: "" },
     localAgentChannel: channel,
     questClient: {} as never,
@@ -241,6 +264,7 @@ it.each<{
   name: string
   run: (agent: Agent, chat: Chat) => Promise<void>
   readHistory: boolean
+  undelivered?: string[]
 }>([
   {
     name: "a turn the bridge accepted",
@@ -264,6 +288,7 @@ it.each<{
     name: "a turn stopped before its first update, which the agent never ends",
     run: (agent, chat) => stopped(agent, chat, "Count trades", "never"),
     readHistory: false,
+    undelivered: ["User: Count trades"],
   },
   {
     name: "a turn the bridge refused while a stopped turn still ran",
@@ -272,6 +297,7 @@ it.each<{
       await answered(agent, chat, chatTurn(chat, "Chart trades", {}), REFUSED)
     },
     readHistory: false,
+    undelivered: ["User: Count trades", "User: Chart trades"],
   },
   {
     name: "a turn whose prompt could not be written",
@@ -280,6 +306,7 @@ it.each<{
       await executeAIFlow(chatTurn(chat, "Count trades", {}), chat.callbacks)
     },
     readHistory: false,
+    undelivered: ["User: Count trades"],
   },
   {
     name: "an agent command",
@@ -299,8 +326,8 @@ it.each<{
     readHistory: false,
   },
 ])(
-  "hands the agent's next prompt the earlier history only until it read it, never its own turn, after $name",
-  async ({ run, readHistory }) => {
+  "hands the agent's next prompt the earlier history only until it read it, and its own turn only if it did not get it, after $name",
+  async ({ run, readHistory, undelivered = [] }) => {
     // Given a chat another model answered, and a turn addressed to the agent
     const agent = connectAgent()
     const chat = chatOf(apiTurns)
@@ -309,14 +336,14 @@ it.each<{
     await run(agent, chat)
 
     // Then the agent's next prompt carries the earlier history while the
-    // agent has not read it, and never the agent's own turns
+    // agent has not read it, and the turns that did not reach the agent
     expect(
       priorConversationFor(
         chat.messages,
         agent.channel.sessionId,
         agent.channel,
       ),
-    ).toBe(readHistory ? null : apiHandOver)
+    ).toBe(readHistory ? null : earlier(...apiHandOver, ...undelivered))
   },
 )
 
@@ -426,18 +453,15 @@ it.each([
     })
     await vi.waitFor(() => expect(agent.lastPrompt()).not.toBe(sentBefore))
 
-    // Then the next prompt has the replaced message only if the agent lacks it
+    // Then the next prompt has the replaced message, and the stopped one
+    // before it, only if the agent lacks them
+    const lacking = earlier(
+      UNDELIVERED,
+      ...(stopping ? ["User: List all tables"] : []),
+      "User: Only use the trades table",
+    )
     expect(promptText(agent)).toBe(
-      handedOver
-        ? [
-            "<earlier_conversation>",
-            "Earlier messages in this chat that did not reach you, oldest first:",
-            "User: Only use the trades table",
-            "</earlier_conversation>",
-            "",
-            "Group by symbol",
-          ].join("\n")
-        : "Group by symbol",
+      handedOver ? `${lacking}\n\nGroup by symbol` : "Group by symbol",
     )
     agent.end(agent.lastPrompt(), COMPLETED)
     await Promise.all([stopping?.flow, replaced.flow, next.flow])
@@ -450,9 +474,228 @@ it.each([
     )
     expect(later.prompt).toEqual([{ type: "text", text: "Chart it" }])
     expect(promptText(agent)).toContain("User: Only use the trades table")
-    expect(promptText(agent)).not.toContain("List all tables")
+    expect(promptText(agent).includes("List all tables")).toBe(!!stopping)
   },
 )
+
+const NOT_STARTED: AgentTurnResult = {
+  outcome: "failed",
+  error: "Open Claude Code in your terminal and sign in, then try again.",
+}
+const STOPPED_BEFORE: AgentTurnResult = { ...CANCELLED, dispatched: false }
+const LONG_TEXT = `${"log line ".repeat(400)}Exclude the TEST venue.`
+const LONG_SQL = `SELECT ${"x".repeat(12_000)}`
+const image = (name: string) => ({ mimeType: "image/png", data: name })
+const images = (...names: string[]) => names.map(image)
+
+// Messages the agent never got, the lines the next message takes along, and
+// the images. `waits` is a message that has to go with a later one.
+it.each<{
+  name: string
+  run: (agent: Agent, chat: Chat) => Promise<unknown>
+  next?: Parameters<typeof chatTurn>[2]
+  lines: string[]
+  withImages?: string[]
+  waits?: string
+}>([
+  {
+    name: "long, with an image, stopped before it arrived",
+    run: (agent, chat) => {
+      agent.reportImages(true)
+      const config = chatTurn(chat, LONG_TEXT, { images: images("chart") })
+      return answered(agent, chat, config, STOPPED_BEFORE)
+    },
+    next: { images: images("own") },
+    lines: [
+      UNDELIVERED,
+      "User: [The user attached an image here: image 1 of this prompt.]",
+      LONG_TEXT,
+    ],
+    withImages: ["chart", "own"],
+  },
+  {
+    name: "with an image the agent no longer reads",
+    run: (agent, chat) => {
+      agent.reportImages(false)
+      const config = chatTurn(chat, "Read it", { images: images("chart") })
+      return answered(agent, chat, config, NOT_STARTED)
+    },
+    lines: [
+      UNDELIVERED,
+      "User: [The user attached an image here. Not included.]",
+      "Read it",
+    ],
+  },
+  {
+    name: "with more images than one prompt takes",
+    run: async (agent, chat) => {
+      agent.reportImages(true)
+      for (const [text, ...names] of [
+        ["Old", "1", "2"],
+        ["New", "3", "4"],
+      ]) {
+        const config = chatTurn(chat, text, { images: images(...names) })
+        await answered(agent, chat, config, NOT_STARTED)
+      }
+    },
+    next: { images: images("own") },
+    lines: [
+      UNDELIVERED,
+      "User: [The user attached 2 images here: image 3 of this prompt. 1 not included.]",
+      "Old",
+      "User: [The user attached 2 images here: image 1, 2 of this prompt.]",
+      "New",
+    ],
+    withImages: ["3", "4", "1", "own"],
+  },
+  {
+    name: "too long to go with another one, and an earlier short one",
+    run: async (agent, chat) => {
+      for (const text of ["Short", "z".repeat(990_000)])
+        await answered(agent, chat, chatTurn(chat, text, {}), NOT_STARTED)
+    },
+    lines: [UNDELIVERED, "1 earlier message is not included.", "User: Short"],
+    waits: "zzz",
+  },
+  {
+    name: "about a very long query",
+    run: (agent, chat) => {
+      const config = chatTurn(chat, "Only the last hour", {
+        currentSQL: LONG_SQL,
+        isFirstMessage: true,
+      })
+      return answered(agent, chat, config, NOT_STARTED)
+    },
+    next: { currentSQL: LONG_SQL },
+    lines: [
+      UNDELIVERED,
+      "User: Only the last hour",
+      "Attached SQL:",
+      LONG_SQL,
+      `Current canonical SQL (use this version, not historical SQL above):\n${LONG_SQL}`,
+    ],
+  },
+  {
+    name: "a command and a quick action, that did not run",
+    run: async (agent, chat) => {
+      const command = chatTurn(chat, "/review style", { agentCommand: true })
+      await answered(agent, chat, command, STOPPED_BEFORE)
+      await answered(
+        agent,
+        chat,
+        { ...schemaExplanation(chat), ...diagnosticActions[0].config() },
+        NOT_STARTED,
+      )
+    },
+    lines: [
+      UNDELIVERED,
+      "User: (sent the command /review style, which did not run)",
+      "User: Fix this SQL query that has an error:",
+      "",
+      "```sql\nSELECT pric FROM trades\n```",
+      "",
+      "Error: Invalid column: pric",
+      "",
+      "Propose the fixed query with the suggest_query tool, so that the user can accept or reject it.",
+    ],
+  },
+  {
+    name: "saved without its answer by a reload",
+    run: async (agent, chat) => {
+      await answered(agent, chat, chatTurn(chat, "First", {}), STOPPED_BEFORE)
+      chat.messages.pop()
+    },
+    lines: [UNDELIVERED, "User: First"],
+  },
+  {
+    name: "followed by an API model's turn, 20 messages back",
+    run: async (agent, chat) => {
+      const config = chatTurn(chat, LONG_TEXT, {})
+      await answered(agent, chat, config, NOT_STARTED)
+      for (let i = 0; i < 10; i++)
+        chat.messages.push(
+          ...apiTurns.map((turn) => ({ ...turn, id: `${turn.id}${i}` })),
+        )
+    },
+    lines: [
+      HANDED_OVER,
+      `User: ${LONG_TEXT}`,
+      ...Array.from({ length: 10 }, () => apiHandOver.slice(1)).flat(),
+    ],
+  },
+  {
+    name: "sent to another agent",
+    run: async (agent, chat) => {
+      const other = connectAgent(true, "/tmp/other")
+      await answered(other, chat, chatTurn(chat, LONG_TEXT, {}), NOT_STARTED)
+      unregisterLocalAgentChannel(other.channel)
+      other.channel.dispose()
+      channel = agent.channel
+      registerLocalAgentChannel(agent.channel)
+    },
+    lines: [HANDED_OVER, `User: ${LONG_TEXT}`],
+  },
+])(
+  "takes a message no agent got along with the next one, whole and once: $name",
+  async ({ run, next = {}, lines, withImages = [], waits }) => {
+    // Given a chat with a message that did not arrive
+    let agent = connectAgent()
+    const chat = chatOf([])
+    await run(agent, chat)
+
+    // When the user sends the next message
+    await answered(agent, chat, chatTurn(chat, "Next", next), COMPLETED)
+
+    // Then it takes the lost one along
+    const [text, ...attached] = agent.lastPrompt().prompt
+    expect(text).toEqual({
+      type: "text",
+      text: `${earlier(...lines)}\n\nNext`,
+    })
+    expect(attached).toEqual(
+      images(...withImages).map((block) => ({ type: "image", ...block })),
+    )
+
+    // And only what did not fit goes with a later one, also after a reload
+    for (const reloaded of [false, true]) {
+      if (reloaded) {
+        unregisterLocalAgentChannel(agent.channel)
+        agent.channel.dispose()
+        agent = connectAgent()
+      }
+      const later = executeAIFlow(chatTurn(chat, "Later", {}), chat.callbacks)
+      expect(promptText(agent)).toBe(
+        waits
+          ? `${earlier(UNDELIVERED, "1 earlier message is not included.")}\n\nLater`
+          : "Later",
+      )
+      agent.end(agent.lastPrompt(), COMPLETED)
+      await later
+    }
+  },
+)
+
+it("keeps a lost message withheld while the agent lacks the access it was written with", async () => {
+  // Given a message written with Read that did not arrive, and Read turned off
+  const agent = connectAgent()
+  const chat = chatOf([])
+  await answered(agent, chat, chatTurn(chat, "Lost", {}), NOT_STARTED)
+  agent.bridge.read = false
+
+  // When the user sends two messages, and turns Read on before the second
+  const sent: string[] = []
+  for (const request of ["Without Read", "With Read"]) {
+    await answered(agent, chat, chatTurn(chat, request, {}), COMPLETED)
+    sent.push(promptText(agent))
+    agent.bridge.read = true
+  }
+
+  // Then only the second takes it along
+  expect(sent).toEqual([
+    "Earlier conversation context was withheld because Read permission is off.\n\nWithout Read",
+    `${earlier(UNDELIVERED, "User: Lost")}\n\nWith Read`,
+  ])
+})
 
 // Every reader of a chat's history after an agent's reply: an API model, and
 // another agent's hand-over.

@@ -355,6 +355,7 @@ describe("an agent prompt the user stops before the agent answers", () => {
       dispatched: false,
       editAfterStop: false,
       told: "cell-A",
+      undelivered: ["First"],
     },
     {
       agent: "ends it after the Stop grace, before the next prompt",
@@ -369,6 +370,7 @@ describe("an agent prompt the user stops before the agent answers", () => {
       dispatched: true,
       editAfterStop: false,
       told: null,
+      undelivered: ["Second"],
     },
     {
       agent: "ends it after the Stop grace and the user resends after an edit",
@@ -376,6 +378,7 @@ describe("an agent prompt the user stops before the agent answers", () => {
       dispatched: true,
       editAfterStop: true,
       told: "cell-B",
+      undelivered: ["Second"],
     },
     {
       agent: "never runs it, ends it after the Stop grace and the user resends",
@@ -383,10 +386,11 @@ describe("an agent prompt the user stops before the agent answers", () => {
       dispatched: false,
       editAfterStop: false,
       told: "cell-A",
+      undelivered: ["First", "Second"],
     },
   ])(
     "tells each action once when the agent $agent",
-    async ({ ends, dispatched, editAfterStop, told }) => {
+    async ({ ends, dispatched, editAfterStop, told, undelivered = [] }) => {
       // Given a cell edit the agent was not told about
       vi.useFakeTimers()
       const agent = connectAgent()
@@ -456,15 +460,23 @@ describe("an agent prompt the user stops before the agent answers", () => {
       agent.end(nextPromptSent, "end_turn")
       await Promise.all([stopped, next])
 
-      // Then the next prompt tells only what the agent was not told, and the
-      // chat keeps the prompt the agent got
+      // Then the next prompt tells only what the agent was not told, with the
+      // messages it did not get, and the chat keeps the prompt the user sent
       const nextPrompt = told
         ? `<user_events since_last_turn="true">\n  edited: [${told}]\n</user_events>\n\nSecond`
         : "Second"
       expect(agent.text(agent.prompts[0]).join("")).toContain(
         "edited: [cell-A]",
       )
-      expect(agent.text(nextPromptSent)).toEqual([nextPrompt])
+      const handedOver = [
+        "<earlier_conversation>",
+        "Earlier messages in this chat that did not reach you, oldest first:",
+        ...undelivered.map((message) => `User: ${message}`),
+        "</earlier_conversation>\n\n",
+      ].join("\n")
+      expect(agent.text(nextPromptSent)).toEqual([
+        undelivered.length ? handedOver + nextPrompt : nextPrompt,
+      ])
       expect(
         messages.findLast((message) => message.displayUserMessage === "Second")
           ?.content,

@@ -41,6 +41,15 @@ const restoredHistory = (...turns: string[]) =>
     "</earlier_conversation>",
   ].join("\n")
 
+// Messages of the user that no agent received.
+const undelivered = (...turns: string[]) =>
+  [
+    "<earlier_conversation>",
+    "Earlier messages in this chat that did not reach you, oldest first:",
+    ...turns,
+    "</earlier_conversation>",
+  ].join("\n")
+
 describe("priorConversationFor", () => {
   it("carries the active compaction summary alongside the recent transcript", () => {
     const history = [
@@ -392,10 +401,6 @@ const apiTurns = [
   message({ role: "user", content: "Which tables hold trades?" }),
   message({ role: "assistant", content: "The trades table." }),
 ]
-const apiHandOver = handOver(
-  "User: Which tables hold trades?",
-  "Assistant: The trades table.",
-)
 
 // A turn addressed to an agent session, and whether the bridge accepted it:
 // only then did the session read the history the turn carried.
@@ -407,7 +412,7 @@ const turnTo = (sessionId: string, request: string, accepted: boolean) => [
   }),
   message({
     role: "assistant",
-    content: `Answered ${request}`,
+    content: accepted ? `Answered ${request}` : null,
     addressedToLocalAgentSessionId: sessionId,
     ...(accepted && { localAgentSessionId: sessionId }),
   }),
@@ -422,7 +427,11 @@ it.each([
   {
     name: "a turn the bridge refused or has not accepted",
     history: [...apiTurns, ...turnTo("session-a", "Count trades", false)],
-    prior: apiHandOver,
+    prior: handOver(
+      "User: Which tables hold trades?",
+      "Assistant: The trades table.",
+      "User: Count trades",
+    ),
   },
   {
     name: "an accepted turn, then one not accepted",
@@ -431,7 +440,7 @@ it.each([
       ...turnTo("session-a", "Count trades", true),
       ...turnTo("session-a", "Chart trades", false),
     ],
-    prior: null,
+    prior: undelivered("User: Chart trades"),
   },
   {
     name: "an accepted turn, another model's turns, then a turn not accepted",
@@ -440,7 +449,11 @@ it.each([
       ...apiTurns,
       ...turnTo("session-a", "Chart trades", false),
     ],
-    prior: apiHandOver,
+    prior: handOver(
+      "User: Which tables hold trades?",
+      "Assistant: The trades table.",
+      "User: Chart trades",
+    ),
   },
   {
     name: "another session's accepted turn",
@@ -453,7 +466,7 @@ it.each([
     ),
   },
 ])(
-  "hands a session neither its own turns nor what it read, after $name",
+  "hands a session only what it has not received, after $name",
   ({ history, prior }) => {
     // Given the chat's history
     // When the session's next prompt is built
@@ -464,7 +477,7 @@ it.each([
   },
 )
 
-it("restores delivered turns within current access, not refused prompts", () => {
+it("restores delivered turns and a refused prompt within current access", () => {
   const history = [
     ...turnTo("session-a", "Count trades", true),
     ...turnTo("session-a", "Unsent request", false),
@@ -473,7 +486,11 @@ it("restores delivered turns within current access, not refused prompts", () => 
     priorConversationFor(history, "session-a", access, undefined, true)
 
   expect(restored(fullAccess)).toBe(
-    restoredHistory("User: Count trades", "Assistant: Answered Count trades"),
+    restoredHistory(
+      "User: Count trades",
+      "Assistant: Answered Count trades",
+      "User: Unsent request",
+    ),
   )
   expect(restored(schemaOnly)).toBe(
     "Earlier conversation context was withheld because Read permission is off.",
@@ -782,6 +799,7 @@ describe("priorConversationFor for an agent without Read", () => {
         content: "Done.",
         readAccess: "granted",
         addressedToLocalAgentSessionId: "agent-session",
+        localAgentSessionId: "agent-session",
       }),
     ]
 

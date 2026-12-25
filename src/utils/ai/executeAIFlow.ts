@@ -67,6 +67,8 @@ import {
 import { localAgentPreferencesOf } from "../localAgent/localAgentSettings"
 import {
   canReplayCurrentSQL,
+  handOverUndelivered,
+  MAX_PROMPT_IMAGES,
   priorConversationFor,
   splitHistoryFor,
   titleFromMessage,
@@ -232,12 +234,9 @@ export type AIFlowCallbacks = {
     anchorMessageId: string,
     localAgentSessionId: string,
   ) => void
-  // Marks that the agent received this quick action or command, or this
-  // replaced message, which a later turn carried.
-  markDelivered?: (
-    conversationId: ConversationId,
-    anchorMessageId: string,
-  ) => void
+  // Marks that the agent received this message, in its own turn or in a later
+  // one that carried it.
+  markDelivered?: (conversationId: ConversationId, messageId: string) => void
   setStatus: (
     status: AIOperationStatus | null,
     args?: StatusArgs,
@@ -1421,22 +1420,33 @@ export async function executeAIFlow(
     // A quick action carries them too when it is the first prompt of a session
     // that replaces a lost one.
     let carriesHistory = marksHistorySeen
-    const recorded = localAgentChannel?.receivedMessages(conversationId)
-    const { received, handOver } =
-      localAgentSessionId === undefined
-        ? { received: [], handOver: [] }
-        : splitHistoryFor(earlierTurns, localAgentSessionId, recorded)
+    const split = splitHistoryFor(
+      earlierTurns,
+      localAgentSessionId ?? "",
+      localAgentChannel?.receivedMessages(conversationId),
+    )
+    const { received, missing, undelivered } = split
+    const chat = config.type === "chat" ? config : undefined
+    const images = chat?.images ?? []
+    // An agent reports whether it reads images only once it is ready.
+    const agent = localAgentChannel?.getSnapshot()
+    const goesAlong = handOverUndelivered(
+      undelivered,
+      access,
+      userMsg.content.length + (chat?.currentSQL?.length ?? 0),
+      agent?.state !== "ready" || agent.acceptsImages
+        ? MAX_PROMPT_IMAGES - images.length
+        : 0,
+    )
     const agentPrompt = (restoreSession = false) => {
-      if (localAgentSessionId === undefined) return userMsg.content
       if (restoreSession) carriesHistory = true
-      if (!carriesHistory) return userMsg.content
+      if (localAgentSessionId === undefined || !carriesHistory)
+        return { userMessage: userMsg.content, images }
       const currentSQL =
-        config.type === "chat" &&
-        !config.isFirstMessage &&
-        config.currentSQL !== undefined
-          ? config.currentSQLAccess
-            ? { sql: config.currentSQL, ...config.currentSQLAccess }
-            : config.currentSQL
+        chat && !chat.isFirstMessage && chat.currentSQL !== undefined
+          ? chat.currentSQLAccess
+            ? { sql: chat.currentSQL, ...chat.currentSQLAccess }
+            : chat.currentSQL
           : undefined
       const prior = priorConversationFor(
         earlierTurns,
@@ -1444,9 +1454,13 @@ export async function executeAIFlow(
         access,
         currentSQL,
         restoreSession,
-        recorded,
+        split,
+        goesAlong,
       )
-      return prior ? `${prior}\n\n${userMsg.content}` : userMsg.content
+      return {
+        userMessage: prior ? `${prior}\n\n${userMsg.content}` : userMsg.content,
+        images: [...goesAlong.images, ...images],
+      }
     }
     const result: GeneratedSQL | LocalAgentTurnError = abortSignal?.aborted
       ? { type: "aborted", message: "" }
@@ -1466,7 +1480,7 @@ export async function executeAIFlow(
             channel: localAgentChannel,
             ...access,
             conversationId,
-            userMessage: agentPrompt(),
+            ...agentPrompt(),
             restorePrompt:
               !isAgentCommand && received.length > 0
                 ? () => agentPrompt(true)
@@ -1475,7 +1489,6 @@ export async function executeAIFlow(
               callbacks.updateMessage(conversationId, anchorMessageId, {
                 model,
               }),
-            images: config.type === "chat" ? config.images : undefined,
             notebookRead: userMsg.notebookRead,
             setStatus: setStatusWithHistory,
             streaming: streamingCallback,
@@ -1486,7 +1499,11 @@ export async function executeAIFlow(
               // bridge refuses a prompt while a stopped turn still runs, and
               // may run a stopped turn after the user left the chat.
               const carried = carriesHistory
-                ? handOver.filter((prior) => canReplayMessage(prior, access))
+                ? missing.filter(
+                    (prior) =>
+                      canReplayMessage(prior, access) &&
+                      goesAlong.texts.get(prior.id) !== null,
+                  )
                 : []
               localAgentChannel?.recordReceived(conversationId, [
                 ...received,
@@ -1494,24 +1511,24 @@ export async function executeAIFlow(
                 message,
                 { id: anchorMessageId },
               ])
-              // This turn is saved only once it ends. Until then the messages
-              // it carried need a mark of their own.
-              for (const prior of carried) {
+              // A reload can come before this turn is saved, or save only its
+              // question: each message that arrived has a mark of its own.
+              for (const { id, role, addressedToLocalAgentSessionId } of [
+                ...carried,
+                message,
+              ]) {
                 if (
-                  prior.role === "assistant" &&
-                  prior.addressedToLocalAgentSessionId === localAgentSessionId
+                  role === "user" &&
+                  addressedToLocalAgentSessionId === localAgentSessionId
                 )
-                  callbacks.markDelivered?.(conversationId, prior.id)
+                  callbacks.markDelivered?.(conversationId, id)
               }
-              if (carriesHistory && localAgentSessionId !== undefined) {
+              if (carriesHistory && localAgentSessionId !== undefined)
                 callbacks.markHistorySeen?.(
                   conversationId,
                   anchorMessageId,
                   localAgentSessionId,
                 )
-              } else {
-                callbacks.markDelivered?.(conversationId, anchorMessageId)
-              }
             },
             abortSignal,
           })

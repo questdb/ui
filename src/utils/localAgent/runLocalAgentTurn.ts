@@ -41,7 +41,7 @@ type LocalAgentTurnParams = {
   channel: LocalAgentChannel | null
   conversationId: string
   userMessage: string
-  restorePrompt?: () => string
+  restorePrompt?: () => { userMessage: string; images?: AgentPromptImage[] }
   onModelConfirmed?: (label: string) => void
   canRead?: boolean
   canAccessSchema?: boolean
@@ -458,7 +458,12 @@ export const runLocalAgentTurn = async ({
     !abortSignal?.aborted &&
     isCurrentLocalAgentChannel(channel)
   ) {
-    result = await channel.prompt({ ...prompt, text: restorePrompt() })
+    const restored = restorePrompt()
+    result = await channel.prompt({
+      ...prompt,
+      text: restored.userMessage,
+      images: restored.images,
+    })
   }
 
   if (promptSentAt !== null) {
