@@ -806,7 +806,11 @@ it("sends nothing from an existing chat until the agent's access is stored, and 
 
     // When the user retries it, then types another message
     await userEvent.click(getByHook("retry-button"))
-    expect(await screen.findByText("Failed to save conversation")).toBeVisible()
+    expect(
+      await screen.findByText(
+        "Browser storage is full. The latest changes in this chat could not be saved.",
+      ),
+    ).toBeVisible()
     expect(getByHook("chat-message-error")).toHaveTextContent("Connection lost")
     await sendMessage("Plot trades")
 

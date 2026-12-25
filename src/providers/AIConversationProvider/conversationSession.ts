@@ -48,6 +48,9 @@ const isStorageFull = (error: unknown) => {
   return name === "QuotaExceededError" || inner?.name === "QuotaExceededError"
 }
 
+const STORAGE_FULL =
+  "Browser storage is full. The latest changes in this chat could not be saved."
+
 export type CommitResult =
   | "saved"
   | "unchanged"
@@ -350,7 +353,9 @@ export class ConversationSession {
           this.edit(withMessage)
           return !this.deleted
         }
-        toast.error("Failed to save conversation")
+        toast.error(
+          isStorageFull(error) ? STORAGE_FULL : "Failed to save conversation",
+        )
         return false
       }
     })
@@ -472,7 +477,7 @@ export class ConversationSession {
           conflict
             ? CHANGED_IN_ANOTHER_TAB
             : isStorageFull(error)
-              ? "Browser storage is full. The latest changes in this chat could not be saved."
+              ? STORAGE_FULL
               : "The latest changes in this chat could not be saved.",
         )
         // After any other failure the unsaved messages stay in the open chat,
