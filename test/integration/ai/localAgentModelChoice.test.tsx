@@ -1,6 +1,6 @@
 // @vitest-environment jsdom
 import React from "react"
-import { act, screen, waitFor } from "@testing-library/react"
+import { act, fireEvent, screen, waitFor } from "@testing-library/react"
 import userEvent from "@testing-library/user-event"
 import { expect, it, vi } from "vitest"
 import {
@@ -27,6 +27,7 @@ import type {
   AgentConfigChoice,
   AgentPromptMessage,
 } from "../../../src/utils/localAgent/protocol"
+import { StoreKey } from "../../../src/utils/localStorage/types"
 import { LOCAL_AGENT_MODEL } from "../../../src/utils/localAgent/localAgentModel"
 import {
   readPermissions,
@@ -516,6 +517,54 @@ const gpt5Selected = (): AiAssistantSettings => ({
     fixtures.getOpenAIConfiguredSettings()["ai.assistant.settings"],
   ) as AiAssistantSettings),
   selectedModel: "openai:gpt-5",
+})
+
+it("stays on the connected agent when another tab picks an API model", async () => {
+  // Given the chat on the agent, with another tab open
+  const server = chatServer("openai", [
+    fixtures.createFinalResponse("openai", "Answer from GPT 5."),
+  ])
+  await openChatWithAgent(AGENT_CONFIG, {
+    ...gpt5Selected(),
+    selectedModel: LOCAL_AGENT_MODEL,
+    localAgent: { apiModel: "openai:gpt-5-mini" },
+  })
+
+  // When the other tab picks an API model and adds a provider
+  const key = StoreKey.AI_ASSISTANT_SETTINGS
+  const otherTab = gpt5Selected()
+  otherTab.providers.anthropic = {
+    apiKey: "test-key",
+    enabledModels: ["anthropic:claude-haiku-4-5"],
+    grantSchemaAccess: false,
+  }
+  localStorage.setItem(key, JSON.stringify(otherTab))
+  fireEvent(window, new StorageEvent("storage", { key }))
+
+  // Then this tab has the provider, and a setting changed here leaves the
+  // other tab's model and this tab's agent selected
+  await runCommand("/effort low")
+  expect(storedSettings()).toEqual({
+    ...otherTab,
+    localAgent: { preferences: { [AGENT.id]: { effort: "low" } } },
+  })
+  const picker = getByHook("chat-model-picker")
+  expect(picker).toHaveAccessibleName("Model: Opus · Claude Code")
+  await userEvent.click(picker)
+  expect(screen.getByText("Anthropic")).toBeVisible()
+  await userEvent.keyboard("{Escape}")
+  await sendMessage("How many trades are there?")
+  await completeAgentTurn("There are 127 trades.")
+  expect(server.requests).toHaveLength(0)
+
+  // When the user picks that API model in this tab
+  await pickFromModelPicker("GPT 5")
+
+  // Then it answers here too
+  expect(picker).toHaveAccessibleName("Model: GPT 5")
+  await sendMessage("And yesterday?")
+  expect(await screen.findByText("Answer from GPT 5.")).toBeVisible()
+  expect(server.requests.map(({ body }) => body.model)).toEqual(["gpt-5"])
 })
 
 it.each([

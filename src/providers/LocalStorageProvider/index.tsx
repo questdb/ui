@@ -59,6 +59,8 @@ import {
 } from "./types"
 import { onReasoningUnsupported } from "../../utils/ai/reasoningFallback"
 import { parseAiAssistantSettings } from "../../utils/ai/settings"
+import { LOCAL_AGENT_MODEL } from "../../utils/localAgent/localAgentModel"
+import { withLocalAgentSelected } from "../../utils/localAgent/localAgentSettings"
 
 export const DEFAULT_AI_ASSISTANT_SETTINGS: AiAssistantSettings = {
   modelValueFormat: AI_MODEL_VALUE_FORMAT,
@@ -211,12 +213,26 @@ export const LocalStorageProvider = ({
       return getAiAssistantSettings()
     })
 
+  // The agent is connected to one tab, so only a choice made in this tab
+  // deselects it here. An API model another tab selects answers while the
+  // agent is offline.
+  const agentSelected = useRef(
+    aiAssistantSettings.selectedModel === LOCAL_AGENT_MODEL,
+  )
+  const settingsInThisTab = useCallback(
+    (stored: AiAssistantSettings) =>
+      agentSelected.current ? withLocalAgentSelected(stored) : stored,
+    [],
+  )
+
   useEffect(
     () =>
-      onAiAssistantSettingsChanged(() =>
-        setAiAssistantSettings(getAiAssistantSettings()),
-      ),
-    [],
+      onAiAssistantSettingsChanged(() => {
+        const settings = settingsInThisTab(getAiAssistantSettings())
+        agentSelected.current = settings.selectedModel === LOCAL_AGENT_MODEL
+        setAiAssistantSettings(settings)
+      }),
+    [settingsInThisTab],
   )
 
   const [aiChatPanelWidth, setAiChatPanelWidth] = useState<number>(
@@ -325,9 +341,12 @@ export const LocalStorageProvider = ({
     (update: AiSettingsUpdate) => {
       const current = getAiAssistantSettings()
       const next = update(current)
-      if (next !== current) updateSettings(StoreKey.AI_ASSISTANT_SETTINGS, next)
+      if (next === current) return
+      agentSelected.current =
+        update(settingsInThisTab(current)).selectedModel === LOCAL_AGENT_MODEL
+      updateSettings(StoreKey.AI_ASSISTANT_SETTINGS, next)
     },
-    [updateSettings],
+    [updateSettings, settingsInThisTab],
   )
 
   useEffect(
