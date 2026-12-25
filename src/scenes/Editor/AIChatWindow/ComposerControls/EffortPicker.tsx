@@ -3,7 +3,7 @@ import styled from "styled-components"
 import * as RadixDropdownMenu from "@radix-ui/react-dropdown-menu"
 import { SelectMenu } from "../../../../components/SelectMenu"
 import { ComposerTrigger } from "./ComposerTrigger"
-import type { EffortControl } from "./modelOptions"
+import { EFFORT_PENDING_TEXT, type EffortControl } from "./modelOptions"
 
 const Prefix = styled.span`
   color: ${({ theme }) => theme.color.contentMuted};
@@ -46,19 +46,21 @@ export const EffortPicker = ({
     handsOff.current = true
     // Only a new request opens it.
   }, [openSignal])
+  const { current: selected, choices } =
+    control === "pending" ? { current: null, choices: [] } : control
   const current =
-    control.choices.find((choice) => choice.value === control.current) ??
-    control.choices[0]
+    choices.find((choice) => choice.value === selected) ?? choices.at(0)
+  const label = current?.label ?? "Pending"
   return (
     <SelectMenu.Root open={open && !disabled} onOpenChange={changeOpen}>
       <RadixDropdownMenu.Trigger asChild>
         <ComposerTrigger
           label={
             <>
-              <Prefix>Effort</Prefix> {current.label}
+              <Prefix>Effort</Prefix> {label}
             </>
           }
-          aria-label={`Effort: ${current.label}`}
+          aria-label={`Effort: ${label}`}
           disabled={disabled}
           data-hook="chat-effort-picker"
         />
@@ -81,14 +83,19 @@ export const EffortPicker = ({
           }}
         >
           <SelectMenu.RadioGroup
-            value={current.value}
+            value={current?.value}
             onValueChange={(value) => {
               if (disabled) return
               handsOff.current = true
               onChange(value)
             }}
           >
-            {control.choices.map((choice) => (
+            {!current && (
+              <SelectMenu.Item value="pending" disabled>
+                {EFFORT_PENDING_TEXT}
+              </SelectMenu.Item>
+            )}
+            {choices.map((choice) => (
               <SelectMenu.Item key={choice.value} value={choice.value}>
                 {choice.label}
               </SelectMenu.Item>

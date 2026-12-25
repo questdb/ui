@@ -43,10 +43,13 @@ export type EffortChoice = {
   label: string
 }
 
-export type EffortControl = {
-  current: string
-  choices: EffortChoice[]
-}
+// Pending until the agent reports the effort levels of the selected model.
+export type EffortControl =
+  | { current: string; choices: EffortChoice[] }
+  | "pending"
+
+export const EFFORT_PENDING_TEXT =
+  "The agent has not reported this model's effort levels yet. Send a message to get them."
 
 const agentOptionKey = (agentId: string, model: string | null) =>
   `agent:${agentId}:${model ?? ""}`
@@ -241,7 +244,12 @@ export const effortControlFor = (
   agentPreferences: ResolvedLocalAgentPreferences,
 ): EffortControl | null => {
   if (currentModel === LOCAL_AGENT_MODEL) {
-    const effort = agent?.config?.effort
+    if (!agent) return null
+    // The reported effort belongs to the reported model only.
+    const { config } = agent
+    const model = effectiveAgentModel(agent, agentPreferences.model)
+    if (!config || model !== (config.model?.current ?? null)) return "pending"
+    const { effort } = config
     if (!effort || effort.choices.length === 0) return null
     const preferred = agentPreferences.effort
     return {

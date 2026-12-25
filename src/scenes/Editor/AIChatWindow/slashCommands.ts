@@ -5,6 +5,7 @@ import type {
   AgentConfig,
 } from "../../../utils/localAgent/protocol"
 import {
+  EFFORT_PENDING_TEXT,
   filterModelGroups,
   type EffortControl,
   type EffortChoice,
@@ -224,6 +225,7 @@ export const resolveEffort = (
   query: string,
 ): Resolved<EffortChoice> => {
   if (!control) return { ok: false, error: "This model has no effort setting." }
+  if (control === "pending") return { ok: false, error: EFFORT_PENDING_TEXT }
   const typed = query.trim().toLowerCase()
   const choices = control.choices
   const found =

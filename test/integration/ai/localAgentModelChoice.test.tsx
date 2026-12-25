@@ -131,6 +131,25 @@ const openChatWithAgent = async (
   await openChat()
 }
 
+// The bridge reports the agent's configuration, as it does once it has applied
+// the preferences the console sent.
+const reportConfig = (config: AgentConfig, commands?: AgentCommand[]) =>
+  act(() =>
+    win.__mcpFakeWS.receive({
+      v,
+      type: "agent_status",
+      state: "ready",
+      config,
+      error: null,
+      commands,
+    }),
+  )
+
+const withModel = (config: AgentConfig, current: string): AgentConfig => ({
+  ...config,
+  model: { ...config.model!, current },
+})
+
 const pickFromModelPicker = async (label: string) => {
   await userEvent.click(getByHook("chat-model-picker"))
   await userEvent.type(
@@ -195,6 +214,9 @@ it.each([
       { model: null, effort: null },
       { model: "sonnet", effort: null },
     ])
+
+    // And its effort shows once the agent reports it for that model
+    reportConfig(withModel(AGENT_CONFIG, "sonnet"))
     expect(getByHook("chat-effort-picker")).toHaveAccessibleName(
       "Effort: Medium",
     )
@@ -223,6 +245,57 @@ it.each([
     ).toBeVisible()
   },
 )
+
+it("shows no effort levels for a new model until the agent reports them", async () => {
+  // Given Ultra chosen for a model that offers it
+  const model = {
+    id: "model",
+    current: "deep",
+    choices: [choice("deep", "Deep"), choice("quick", "Quick")],
+  }
+  const levels = (current: string, ...values: string[]) => ({
+    id: "effort",
+    current,
+    choices: values.map((value) => choice(value, value)),
+  })
+  await openChatWithAgent({ model, effort: levels("low", "low", "ultra") })
+  await runCommand("/model deep")
+  await runCommand("/effort ultra")
+  const effort = getByHook("chat-effort-picker")
+  expect(effort).toHaveAccessibleName("Effort: Ultra")
+
+  // When the user picks a model without Ultra
+  await runCommand("/model quick")
+
+  // Then neither the picker nor /effort offers the first model's levels, or
+  // confirms or refuses one
+  const unknown =
+    "The agent has not reported this model's effort levels yet. Send a message to get them."
+  expect(effort).toHaveAccessibleName("Effort: Pending")
+  await runCommand("/effort")
+  expect(await screen.findByRole("menu")).toHaveTextContent(unknown)
+  expect(screen.queryByText("Ultra")).not.toBeInTheDocument()
+  await userEvent.keyboard("{Escape}")
+  await runCommand("/effort ultra")
+  expect(getByHook("chat-command-error")).toHaveTextContent(unknown)
+  expect(getAllByHook("chat-command-done").at(-1)).toHaveTextContent(
+    "Model set to Quick",
+  )
+
+  // When the agent reports the new model's configuration
+  reportConfig({
+    model: { ...model, current: "quick" },
+    effort: levels("medium", "low", "medium"),
+  })
+
+  // Then the effort it really runs at shows, with its own levels
+  expect(effort).toHaveAccessibleName("Effort: Medium")
+  await userEvent.clear(getByHook("chat-input-textarea"))
+  await runCommand("/effort ultra")
+  expect(getAllByHook("chat-command-error").at(-1)).toHaveTextContent(
+    "No effort level “ultra”. Choose Low or Medium.",
+  )
+})
 
 it.each([
   ["Recommended", "Models", "Auto (Recommended)", "Auto (Models)"],
@@ -311,17 +384,9 @@ const PI_COMMANDS = [
 
 const openChatWithAgentCommands = async () => {
   await openChatWithAgent(PI_CONFIG)
-  act(() =>
-    win.__mcpFakeWS.receive({
-      v,
-      type: "agent_status",
-      state: "ready",
-      config: PI_CONFIG,
-      error: null,
-      commands: PI_COMMANDS,
-    }),
-  )
+  reportConfig(PI_CONFIG, PI_COMMANDS)
   await runCommand("/model sonnet")
+  reportConfig(withModel(PI_CONFIG, "sonnet"), PI_COMMANDS)
 }
 
 // Another agent connects in place of the first, listing the given commands.
@@ -708,6 +773,7 @@ it("keeps the submitted agent model and effort through the first notebook save",
   await seedChat("Sample chat", { notebookBufferId, messages: [] })
   await openChatWithAgent(AGENT_CONFIG)
   await runCommand("/model sonnet")
+  reportConfig(withModel(AGENT_CONFIG, "sonnet"))
   await runCommand("/effort low")
   const model = screen.getByRole("button", {
     name: "Model: Sonnet · Claude Code",
