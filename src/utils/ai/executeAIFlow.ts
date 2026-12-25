@@ -917,6 +917,7 @@ export async function executeAIFlow(
   let streamingAssistantMessageId = anchorMessageId
   let accumulatedReasoning = ""
   let reasoningTimestamp = 0
+  let lastThoughtAt = 0
   let accumulatedToolCalls: ToolCall[] = []
   let accumulatedText = ""
   // Where the streamed text ends in the message's content, which also holds
@@ -1081,6 +1082,11 @@ export async function executeAIFlow(
     onQuestionRecord: (record, getTranscript) => {
       if (!ownsLiveFlow()) return
       getQuestionTranscript = getTranscript
+      // Thinking ends when the agent asks, not when the user answers, unless
+      // the agent thought on meanwhile.
+      const step = dropTransientTail(latestOperationHistory).at(-1)
+      if (step?.type === AIOperationStatus.Thinking && record.askedAt)
+        step.endedAt ??= Math.max(record.askedAt, lastThoughtAt)
       appendTranscriptBlock({ kind: "question", record })
       hasPendingStreamingUpdate = true
       scheduleUpdate()
@@ -1152,7 +1158,8 @@ export async function executeAIFlow(
     },
     onThinkingChunk: (chunk: string) => {
       if (!ownsLiveFlow()) return
-      if (reasoningTimestamp === 0) reasoningTimestamp = Date.now()
+      lastThoughtAt = Date.now()
+      if (reasoningTimestamp === 0) reasoningTimestamp = lastThoughtAt
       // Unlike text, a thought does not go on before a question or notice.
       const step = streamingStep(
         AIOperationStatus.Thinking,

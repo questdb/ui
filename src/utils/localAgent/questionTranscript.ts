@@ -7,6 +7,8 @@ export type QuestionRecord = {
   skipped: boolean
   // A page the agent asked the user to open, not a question.
   link?: boolean
+  // When the agent asked. Chats saved by earlier builds lack it.
+  askedAt?: number
 }
 
 // Just the host: a sign-in address carries state and codes that should not

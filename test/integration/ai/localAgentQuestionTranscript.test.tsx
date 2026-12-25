@@ -215,6 +215,7 @@ it.each([
       const record = {
         questions: [{ question, answer }],
         skipped: false,
+        askedAt: expect.any(Number) as number,
         ...(link && { link: true }),
       }
       const recordText = link
@@ -272,16 +273,22 @@ it("keeps thinking after an answered question, and keeps the reply whole while a
       },
       { kind: "thought_chunk", text: "A sample needs a style." },
     )
-    act(() =>
-      deliver({
-        v,
-        conversationId,
-        type: "agent_question",
-        requestId: "request-1",
-        message: "Which display style?",
-        fields: [choice],
-      }),
-    )
+    // Asked after two seconds, once more by a bridge that reconnects, and
+    // answered after a minute
+    for (const wait of [2_000, 20_000]) {
+      vi.setSystemTime(Date.now() + wait)
+      act(() =>
+        deliver({
+          v,
+          conversationId,
+          type: "agent_question",
+          requestId: "request-1",
+          message: "Which display style?",
+          fields: [choice],
+        }),
+      )
+    }
+    vi.setSystemTime(Date.now() + 40_000)
     await userEvent.click(getByHook("chat-question-option"))
 
     // When it goes on thinking
@@ -299,6 +306,10 @@ it("keeps thinking after an answered question, and keeps the reply whole while a
       ).toEqual(["done", "running"]),
     )
     expect(screen.getByText("Compact it is.")).toBeVisible()
+    // And the first one does not count the wait for the user
+    expect(
+      document.querySelector('[data-hook="assistant-mode-thinking"]'),
+    ).toHaveTextContent("Thinking(2s)")
 
     // When the command ends in the middle of the query the agent writes
     const reply = (text: string): AgentUpdate => ({

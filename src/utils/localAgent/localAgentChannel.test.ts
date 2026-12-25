@@ -1146,6 +1146,7 @@ describe("LocalAgentChannel questions", () => {
       onUpdate,
       onToolStatus: vi.fn(),
     })
+    const now = vi.spyOn(Date, "now").mockReturnValue(1_000)
     deliver({
       ...question("q1"),
       fields: [
@@ -1163,7 +1164,9 @@ describe("LocalAgentChannel questions", () => {
     })
 
     // When
+    now.mockReturnValue(61_000)
     channel.answerQuestion("q1", { database: "questdb" })
+    now.mockRestore()
 
     // Then
     expect(onUpdate).toHaveBeenCalledWith({
@@ -1171,6 +1174,7 @@ describe("LocalAgentChannel questions", () => {
       record: {
         questions: [{ question: "Which database?", answer: "QuestDB" }],
         skipped: false,
+        askedAt: 1_000,
       },
     })
   })

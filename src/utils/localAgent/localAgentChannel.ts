@@ -184,7 +184,9 @@ type PendingTurn = {
   canAccessSchema: boolean
   accept: () => void
   onUpdate: LocalAgentPrompt["onUpdate"]
-  // Keep request IDs only for this turn, never in the saved records.
+  // When each question first arrived. Like the answers, it is kept by request
+  // ID only for this turn; the saved records never hold the ID.
+  askedAt: Map<string, number>
   sentAnswers: Map<string, QuestionRecord>
   onToolStatus: StatusCallback
   onSuggestedQuery: LocalAgentPrompt["onSuggestedQuery"]
@@ -415,6 +417,7 @@ export class LocalAgentChannel {
         canAccessSchema,
         accept,
         onUpdate,
+        askedAt: new Map(),
         sentAnswers: new Map(),
         onToolStatus,
         onSuggestedQuery,
@@ -573,7 +576,10 @@ export class LocalAgentChannel {
     })
     const turn = this.turns.get(question.conversationId)
     if (turn) {
-      const record = buildQuestionRecord(question, answers)
+      const record = {
+        ...buildQuestionRecord(question, answers),
+        askedAt: turn.askedAt.get(requestId),
+      }
       turn.sentAnswers.set(requestId, record)
       turn.onUpdate({ kind: "question_record", record })
     }
@@ -772,6 +778,8 @@ export class LocalAgentChannel {
         // Questions have no wire turn ID. A stopped turn can no longer ask.
         const turn = this.liveTurnOf(msg.conversationId)
         if (!turn) return
+        if (!turn.askedAt.has(msg.requestId))
+          turn.askedAt.set(msg.requestId, Date.now())
         // A reissued request is still pending at the bridge. Retract the
         // attempted answer now, even if the user stops instead of retrying.
         const record = turn.sentAnswers.get(msg.requestId)
