@@ -10,6 +10,7 @@ import { ConsoleEvent } from "../../modules/ConsoleEventTracker/events"
 import type {
   AgentInboundMessage,
   AgentOutboundMessage,
+  AgentResume,
 } from "../localAgent/protocol"
 import {
   WS_CLOSE_CODES,
@@ -164,6 +165,7 @@ export class MCPBridgeClient {
     this.emit("retryAttempt", next)
   }
   private onVisibilityChange: (() => void) | null = null
+  private getAgentResume: () => AgentResume | undefined = () => undefined
 
   constructor(opts: MCPBridgeClientOptions) {
     this.opts = opts
@@ -175,6 +177,11 @@ export class MCPBridgeClient {
   // runtime informing rides the dispatcher dirty notice.
   setPermissions(next: Permissions): void {
     this.permissions = next
+  }
+
+  // Read for each hello: what the console has of the agent's turns.
+  setAgentResume(getAgentResume: () => AgentResume | undefined): void {
+    this.getAgentResume = getAgentResume
   }
 
   get status(): MCPBridgeClientStatus {
@@ -364,6 +371,7 @@ export class MCPBridgeClient {
       consoleOrigin: this.opts.consoleOrigin,
       tools: this.opts.tools,
       permissions: this.permissions,
+      agentResume: this.getAgentResume(),
     }
     // Stay in `connecting`/`reconnecting` until the bridge acks, but do not
     // leave pending turns waiting forever on an open, silent socket.

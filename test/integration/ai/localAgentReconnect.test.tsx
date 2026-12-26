@@ -2153,12 +2153,19 @@ it.each([
     lowered: { ...GRANTED, write: false },
     error: null,
   },
+  {
+    waitsFor: "the stopped answer",
+    lowered: { ...GRANTED, read: false, write: false },
+    isCut: true,
+    error:
+      "Read permission changed. Retry to send without the earlier context.",
+  },
 ])(
-  "takes back a message that waits for $waitsFor when the user turns off what it may contain: $lowered",
-  async ({ waitsFor, lowered, error }) => {
+  "takes back a message that waits for $waitsFor when the user turns off what it may contain: $lowered (during a cut: $isCut)",
+  async ({ waitsFor, lowered, isCut = false, error }) => {
     // Given a message that the agent does not have yet
     writePermissions(GRANTED)
-    const { first, setPermissions } = await openLocalChat({
+    const { first, setPermissions, reconnect } = await openLocalChat({
       starting: waitsFor === "the agent to start",
     })
     const sent: AgentPromptMessage[] = []
@@ -2175,28 +2182,48 @@ it.each([
     const waiting = await send("Explain the result.")
 
     // When
+    if (isCut) act(() => first.close(1006))
     setPermissions(lowered)
+    const bridge = isCut ? reconnect() : first
 
     // Then only a message that may contain more than it is allowed to is taken
-    // back, and the chat says so
-    const cancels = first.frames.filter(
+    // back, and the chat says so. After a cut, the bridge learns it before it
+    // can give the message to the agent
+    if (isCut) {
+      expect(bridge.frames).toEqual([
+        expect.objectContaining({
+          type: "hello",
+          agentResume: {
+            lastSeq: 0,
+            turns: [sent[0], waiting].map(({ conversationId, turnId }) => ({
+              conversationId,
+              turnId,
+              cancelled: true,
+            })),
+          },
+        }),
+      ])
+      act(() => ack(bridge, true))
+    }
+    const cancels = bridge.frames.filter(
       (frame) =>
         frame.type === "agent_cancel" &&
         (frame as { turnId?: string }).turnId === waiting.turnId,
     )
     expect(cancels).toHaveLength(error ? 1 : 0)
     if (error) {
-      await endCancelled(first, waiting, false)
+      await endCancelled(bridge, waiting, false)
       await waitFor(() => expect(chatErrors().at(-1)).toBe(`${error}Retry`))
 
       // And Retry sends it again
+      const before = bridge.prompts().length
       await userEvent.click(getByHook("retry-button"))
-      await waitFor(() => expect(first.prompts()).toHaveLength(sent.length + 1))
-      expect(promptText(first.prompts().at(-1))).toContain(
+      await waitFor(() => expect(bridge.prompts()).toHaveLength(before + 1))
+      expect(promptText(bridge.prompts().at(-1))).toContain(
         "Explain the result.",
       )
     }
-    act(() => answer(first, "Sample explanation."))
+    act(() => answer(bridge, "Sample explanation."))
     expect(await screen.findByText("Sample explanation.")).toBeVisible()
     expect(fetch).not.toHaveBeenCalled()
   },

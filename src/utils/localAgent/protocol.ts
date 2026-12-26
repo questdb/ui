@@ -99,7 +99,21 @@ export type AgentInboundMessage =
   | AgentSettingsMessage
   | AgentRestartMessage
 
+// What a console that comes back has, in its `hello`. The bridge sends it what
+// it missed. Without this, the bridge cannot tell which replies are complete.
+export type AgentResume = {
+  // The `seq` of the last frame the console handled, 0 before the first.
+  lastSeq: number
+  // The turns whose end the console has not got. The bridge stops a cancelled
+  // one, and ends one it does not know as not received.
+  turns: { conversationId: string; turnId: string; cancelled?: true }[]
+}
+
 // ---- Bridge → console -------------------------------------------------------
+
+// The status and open questions are sent again on every reconnect. All other
+// frames carry a number that grows with each one, see AgentResume.
+type AgentFrameNumber = { seq?: number }
 
 export type AgentToolCallStatus =
   | "pending"
@@ -160,7 +174,7 @@ export type AgentUpdate =
 
 export type AgentNoticeSeverity = "info" | "warning" | "error"
 
-export type AgentUpdateMessage = {
+export type AgentUpdateMessage = AgentFrameNumber & {
   v: string
   type: "agent_update"
   conversationId: string
@@ -191,7 +205,7 @@ export type AgentTurnResult =
       needsHistory?: true
     }
 
-export type AgentTurnEndMessage = {
+export type AgentTurnEndMessage = AgentFrameNumber & {
   v: string
   type: "agent_turn_end"
   conversationId: string
@@ -317,7 +331,7 @@ export type AgentQuestionMessage = {
 }
 
 // The agent no longer waits for the answer, e.g. because the turn ended.
-export type AgentQuestionClosedMessage = {
+export type AgentQuestionClosedMessage = AgentFrameNumber & {
   v: string
   type: "agent_question_closed"
   requestId: string

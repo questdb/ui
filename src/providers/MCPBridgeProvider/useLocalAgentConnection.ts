@@ -77,6 +77,7 @@ export const useLocalAgentConnection = ({
         cwd: string
         turns: Map<string, string>
       } | null = null
+      client.setAgentResume(() => current?.resumeState())
 
       const release = () => {
         resetFreshness()

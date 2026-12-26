@@ -6,6 +6,7 @@ import { textOf, type HelloAckMessage } from "../../utils/mcp/types"
 import type {
   AgentInboundMessage,
   AgentOutboundMessage,
+  AgentResume,
 } from "../../utils/localAgent/protocol"
 import { EXPECTED_MCP_VERSION } from "../../utils/mcp/protocolVersion"
 import type { ModelToolsClient } from "../../utils/ai/aiAssistant"
@@ -45,7 +46,11 @@ const attachBridge = () => {
   const sent: AgentInboundMessage[] = []
   const listeners = new Map<string, (payload: unknown) => void>()
   let online = false
+  let agentResume: () => AgentResume | undefined = () => undefined
   const client = {
+    setAgentResume(get: typeof agentResume) {
+      agentResume = get
+    },
     on(event: string, handler: (payload: unknown) => void) {
       listeners.set(event, handler)
       return () => listeners.delete(event)
@@ -106,6 +111,7 @@ const attachBridge = () => {
         listeners.get("agentMessage")?.(frame)
       }),
     client,
+    agentResume: () => agentResume(),
   }
 }
 
@@ -127,6 +133,41 @@ it("resends the latest preferences when the same bridge reconnects", () => {
       type: "agent_settings",
       model: "model-b",
     })
+  } finally {
+    bridge.detach()
+  }
+})
+
+it("tells the bridge what the console has only while a chat shows its turns", () => {
+  const bridge = attachBridge()
+  try {
+    // Given a running turn
+    void bridge.result.current.channel?.prompt({
+      conversationId: "c1",
+      text: "Summarize a sample",
+      notebookRead: null,
+      onUpdate: vi.fn(),
+      onToolStatus: vi.fn(),
+    })
+    const running = {
+      lastSeq: 0,
+      turns: [expect.objectContaining({ conversationId: "c1" })],
+    }
+    expect(bridge.agentResume()).toEqual(running)
+
+    // When the connection comes back, then comes back as a new one
+    bridge.pause()
+    bridge.reconnect(undefined, true)
+    const resumed = bridge.agentResume()
+    bridge.pause()
+    bridge.reconnect(undefined, false)
+    const replaced = bridge.agentResume()
+    bridge.giveUp()
+
+    // Then
+    expect(resumed).toEqual(running)
+    expect(replaced).toEqual({ lastSeq: 0, turns: [] })
+    expect(bridge.agentResume()).toBeUndefined()
   } finally {
     bridge.detach()
   }

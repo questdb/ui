@@ -505,6 +505,43 @@ it.each([
   },
 )
 
+it("tells the bridge the last frame it handled, and which turns have no end yet", async () => {
+  // Given a turn that ended, one that runs, and a stopped one with the next
+  // message behind it
+  const bridge = connect()
+  const { channel, sent, deliver } = bridge
+  expect(channel.resumeState()).toEqual({ lastSeq: 0, turns: [] })
+  const ended = startTurn(channel, undefined, "c0")
+  const running = startTurn(channel, undefined, "c2")
+  const [first, second] = sent
+  if (first?.type !== "agent_prompt" || second?.type !== "agent_prompt")
+    throw new Error("Expected two prompts")
+  const { stoppedTurnId, nextTurnId } = await sendWhileStopping(bridge)
+
+  // When frames arrive with a number, without one, and for no known turn
+  const numbered = (
+    seq: number,
+    msg: AgentOutboundMessage,
+    conversationId = "c1",
+  ) => deliver({ ...msg, seq, conversationId } as AgentOutboundMessage)
+  numbered(4, turnEnd(first.turnId), "c0")
+  await ended.turn
+  numbered(5, thought("unknown"))
+  deliver(question("q"))
+
+  // Then
+  expect(channel.resumeState()).toEqual({
+    lastSeq: 5,
+    turns: [
+      { conversationId: "c1", turnId: stoppedTurnId, cancelled: true },
+      { conversationId: "c2", turnId: second.turnId },
+      { conversationId: "c1", turnId: nextTurnId },
+    ],
+  })
+  channel.dispose()
+  await running.turn
+})
+
 it("keeps asking the bridge on reconnect to stop a message the next one waits behind", async () => {
   // Given a stopped message whose question is still open
   const { channel, sent, deliver } = connect()

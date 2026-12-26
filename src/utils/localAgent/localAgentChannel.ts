@@ -13,6 +13,7 @@ import type {
   AgentInfo,
   AgentOutboundMessage,
   AgentQuestionMessage,
+  AgentResume,
   AgentState,
   AgentTurnResult,
   AgentUpdate,
@@ -241,6 +242,8 @@ export class LocalAgentChannel {
   // and the user can stop that one too.
   private stoppedTurns = new Map<string, Set<string>>()
   private disposed = false
+  // The number of the last frame handled, for resumeState.
+  private lastSeq = 0
   // Prompts that wait for the bridge to reconnect; dispose ends the wait.
   private transportWaits = new Set<() => void>()
   private preferences: LocalAgentPreferencesWire | null = null
@@ -537,9 +540,26 @@ export class LocalAgentChannel {
     }
   }
 
+  // What the bridge has to know when it comes back: it can have written frames
+  // to a connection that was already lost, and so can this console.
+  resumeState(): AgentResume {
+    const turns = Array.from(
+      this.unfinishedTurns(),
+      ([turnId, conversationId]) => ({
+        conversationId,
+        turnId,
+        ...(this.stoppedTurns.get(conversationId)?.has(turnId) && {
+          cancelled: true as const,
+        }),
+      }),
+    )
+    return { lastSeq: this.lastSeq, turns }
+  }
+
   resume(): void {
     if (this.disposed) return
     if (this.preferences) this.sendPreferences(this.preferences)
+    // Also a Stop that was pressed after the hello left.
     for (const [conversationId, stopped] of this.stoppedTurns) {
       for (const turnId of stopped) this.sendCancel(conversationId, turnId)
     }
@@ -698,6 +718,7 @@ export class LocalAgentChannel {
 
   private handleMessage(msg: AgentOutboundMessage): void {
     if (this.disposed) return
+    if ("seq" in msg && typeof msg.seq === "number") this.lastSeq = msg.seq
     switch (msg.type) {
       case "agent_status": {
         const previousState = this.snapshot.state

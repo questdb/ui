@@ -8,6 +8,7 @@ import type {
   AgentInboundMessage,
   AgentInfo,
   AgentOutboundMessage,
+  AgentResume,
 } from "../localAgent/protocol"
 
 export type ToolSchema = {
@@ -53,6 +54,8 @@ export type HelloMessage = {
   // Always present — bridge requires it; provider seeds from localStorage
   // (DEFAULT_GRANTED for new pairs) so a hello never lacks them.
   permissions: Permissions
+  // Chat mode, on a reconnect.
+  agentResume?: AgentResume
 }
 
 // bridge → browser, ack of hello with session metadata.

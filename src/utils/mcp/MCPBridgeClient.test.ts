@@ -319,6 +319,34 @@ describe("MCPBridgeClient", () => {
     expect(reconnectUrl).toContain("lastSessionId=session-A")
   })
 
+  it("tells the bridge on each reconnect what it has of the agent's turns, and nothing without an agent", () => {
+    // Given
+    vi.useFakeTimers()
+    const { client, socket } = makeClient()
+    let lastSeq: number | null = null
+    client.setAgentResume(() =>
+      lastSeq === null ? undefined : { lastSeq, turns: [] },
+    )
+    client.connect()
+    const hellos: HelloMessage[] = []
+
+    // When it connects without an agent, and then twice with one
+    for (const next of [null, 7, 9]) {
+      lastSeq = next
+      handshake(client, socket())
+      hellos.push(JSON.parse(socket().sent[0]) as HelloMessage)
+      socket().dropFromServer()
+      vi.advanceTimersByTime(5000)
+    }
+
+    // Then
+    expect(hellos[0]).not.toHaveProperty("agentResume")
+    expect(hellos.slice(1).map(({ agentResume }) => agentResume)).toEqual([
+      { lastSeq: 7, turns: [] },
+      { lastSeq: 9, turns: [] },
+    ])
+  })
+
   it("disconnect() closes the WS without sending a close frame", () => {
     const { client, socket } = makeClient()
     client.connect()
