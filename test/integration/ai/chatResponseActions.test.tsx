@@ -12,7 +12,7 @@ import {
   seedChat,
 } from "./support/chatHarness"
 import { describe, expect, it, vi } from "vitest"
-import { waitFor, within } from "@testing-library/react"
+import { screen, waitFor, within } from "@testing-library/react"
 import userEvent from "@testing-library/user-event"
 import { aiConversationStore } from "../../../src/store/aiConversations"
 import { makeBuffer } from "../../../src/store/buffers"
@@ -60,6 +60,44 @@ describe("a finished answer", () => {
       /\d+\/\d+/,
     )
     expect(queryByHook("chat-context-usage")).not.toBeInTheDocument()
+  })
+
+  it("is copied with the name of a picture instead of its data", async () => {
+    // Given a saved answer in two parts, with a picture in the first
+    await seedChat("Trades", {
+      messages: [
+        { id: "q", role: "user", content: "Plot trades", timestamp: 1 },
+        {
+          id: "a1",
+          role: "assistant",
+          content:
+            "Prices fell.\n\n![Price chart](data:image/png;base64,iVBORw0KGgo=)\n\nSee [docs](https://questdb.com/docs).",
+          timestamp: 2,
+        },
+        {
+          id: "a2",
+          role: "assistant",
+          content: "The drop was at 14:00.",
+          timestamp: 3,
+        },
+      ],
+    })
+    renderChat()
+    await openChat()
+    copyToClipboard.mockClear()
+
+    // When
+    await userEvent.click(
+      await screen.findByRole("button", { name: "Copy response" }),
+    )
+
+    // Then
+    expect(screen.getByRole("img", { name: "Price chart" })).toBeVisible()
+    expect(copyToClipboard.mock.calls).toEqual([
+      [
+        "Prices fell.\n\n[image: Price chart]\n\nSee [docs](https://questdb.com/docs).\n\nThe drop was at 14:00.",
+      ],
+    ])
   })
 
   it.each(["Alpha", "Beta"] as const)(

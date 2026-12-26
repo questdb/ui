@@ -17,6 +17,7 @@ import {
   buildInterleavedTimeline,
   withResponseTexts,
 } from "../../../utils/ai/turnView"
+import { withoutInlineImages } from "../../../utils/ai/inlineImages"
 import {
   WORKING_AFTER_MS,
   WorkingIndicator,
@@ -157,12 +158,13 @@ export const AssistantMessageContent = memo<AssistantMessageContentProps>(
       status === AIOperationStatus.GeneratingResponse &&
       !showWorking
 
-    // Copies the answer as Markdown, once it has finished.
+    // Copies the answer as Markdown, once it has finished. The data of a
+    // picture would bury the text wherever it is pasted.
     const responseActions =
       hasContent && !isMessageStreaming && !isLiveOperation ? (
         <ResponseActions>
           <CopyButton
-            text={fallbackContent}
+            text={withoutInlineImages(fallbackContent)}
             iconOnly
             size="sm"
             variant="ghost"
