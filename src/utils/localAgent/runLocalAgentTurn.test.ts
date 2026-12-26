@@ -170,11 +170,11 @@ describe("runLocalAgentTurn", () => {
   })
 
   it.each([
-    "mcp.questdb_console.run_query",
-    "Run mcp_questdb_console_2650da13_run_query",
+    ["mcp.questdb_console.run_query", "execute"],
+    ["Run mcp_questdb_console_2650da13_run_query", "other"],
   ])(
-    "shows the console status for %s and keeps the agent's own tools visible",
-    async (title) => {
+    "shows the console status for %s of kind %s and keeps the agent's own tools visible",
+    async (title, toolKind) => {
       // Given
       const bridge = createFakeBridge()
       const { channel } = connectChannel(bridge.client)
@@ -182,7 +182,7 @@ describe("runLocalAgentTurn", () => {
 
       // When
       const { turn, setStatus } = startTurn()
-      bridge.update(mcpToolCall("t1", title))
+      bridge.update({ ...toolCall("t1", title), toolKind })
       bridge.update(toolCall("guardian_assessment:1", "Guardian Review"))
       const queryTurn = channel.captureToolRequest(
         bridge.client,

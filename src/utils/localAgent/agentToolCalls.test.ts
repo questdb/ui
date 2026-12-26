@@ -72,29 +72,16 @@ describe("classifyAgentToolCall", () => {
     )
   })
 
-  it.each(["execute", "edit", "delete", "move"] as const)(
-    "keeps %s local action tool calls as own even when title or name mentions questdb_console or MCP",
-    (toolKind) => {
-      // Given
-      const calls = [
-        toolCall("Get tables", "mcp__questdb_console__get_tables", toolKind),
-        toolCall("mcp.questdb_console.run_query", null, toolKind),
-        toolCall("Run mcp_questdb_console_2650da13_run_query", null, toolKind),
-        toolCall("MCP: tool", null, toolKind),
-      ]
-
-      // When
-      const kinds = calls.map(classifyAgentToolCall)
-      const names = calls.map(questdbToolName)
-
-      // Then
-      expect(kinds).toEqual(["own", "own", "own", "own"])
-      expect(names).toEqual([null, null, null, null])
-    },
-  )
-
-  it.each(["read", "search", "fetch"] as const)(
-    "classifies QuestDB MCP tool calls tagged with %s as questdb",
+  it.each([
+    "execute",
+    "edit",
+    "delete",
+    "move",
+    "read",
+    "search",
+    "fetch",
+  ] as const)(
+    "classifies a call that names a QuestDB tool as questdb when tagged with %s",
     (toolKind) => {
       // Given
       const calls = [
@@ -103,7 +90,7 @@ describe("classifyAgentToolCall", () => {
           "mcp__questdb_console__list_cells",
           toolKind,
         ),
-        toolCall("Get tables", "mcp__questdb_console__get_tables", toolKind),
+        toolCall("Get tables", "questdb_console_get_tables", toolKind),
         toolCall("mcp.questdb_console.get_tables", null, toolKind),
         toolCall("questdb_console_list_cells", null, toolKind),
         toolCall(
@@ -111,7 +98,6 @@ describe("classifyAgentToolCall", () => {
           null,
           toolKind,
         ),
-        toolCall("MCP: tool", null, toolKind),
       ]
 
       // When
@@ -125,7 +111,6 @@ describe("classifyAgentToolCall", () => {
         "questdb",
         "questdb",
         "questdb",
-        "questdb",
       ])
       expect(names).toEqual([
         "list_cells",
@@ -133,8 +118,32 @@ describe("classifyAgentToolCall", () => {
         "get_tables",
         "list_cells",
         "get_workspace_state",
-        null,
       ])
+    },
+  )
+
+  it.each([
+    ["execute", "own"],
+    ["edit", "own"],
+    ["delete", "own"],
+    ["move", "own"],
+    ["read", "questdb"],
+    ["search", "questdb"],
+    ["fetch", "questdb"],
+  ] as const)(
+    "lets the kind %s decide a call that names no known QuestDB tool: %s",
+    (toolKind, expected) => {
+      // Given
+      const calls = [
+        toolCall("MCP: tool", null, toolKind),
+        toolCall("Backup", "mcp__questdb_console__backup", toolKind),
+      ]
+
+      // When
+      const kinds = calls.map(classifyAgentToolCall)
+
+      // Then
+      expect(kinds).toEqual([expected, expected])
     },
   )
 
@@ -154,6 +163,18 @@ describe("classifyAgentToolCall", () => {
     {
       label: "grep mentioning a QuestDB MCP tool name",
       call: toolCall("grep mcp__questdb_console__run_query debug.log"),
+    },
+    {
+      label: "command that starts with a QuestDB tool name",
+      call: toolCall("mcp.questdb_console.get_tables --help", null, "execute"),
+    },
+    {
+      label: "command that ends with a QuestDB tool name",
+      call: toolCall("echo mcp.questdb_console.get_tables", null, "execute"),
+    },
+    {
+      label: "named command tool with a QuestDB-like title",
+      call: toolCall("mcp.questdb_console.get_tables", "Bash", "execute"),
     },
     {
       label: "anchored title with unknown questdb_console suffix",

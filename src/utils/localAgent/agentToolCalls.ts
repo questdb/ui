@@ -8,11 +8,10 @@ type AgentToolCall = Extract<AgentUpdate, { kind: "tool_call" }>
 // own: the agent's own tools, like commands and file edits.
 export type AgentToolCallKind = "questdb" | "review" | "lookup" | "own"
 
-// ACP mutating/exec local action kinds (commands and file edits/moves/deletes).
-// Read/search/fetch are intentionally excluded because ACP adapters (e.g. Pi)
-// may tag read-only QuestDB MCP tools with those kinds; non-QuestDB read/
-// search/fetch calls stay "own" via the structured `name` and anchored `title`
-// checks below. Keep aligned with MCP `agentPermissions.ts`.
+// Commands and file changes. The exact name of a known QuestDB tool counts
+// before the kind: Codex reports its QuestDB calls as "execute". The kind
+// decides only for a call that names no such tool. Keep the kinds and this
+// order aligned with MCP `agentPermissions.ts`.
 const LOCAL_ACTION_KINDS = new Set(["execute", "edit", "delete", "move"])
 
 const KNOWN_QUESTDB_TOOLS = new Set(sharedDefinitions.map(({ name }) => name))
@@ -44,11 +43,16 @@ const isLocalActionKind = (toolKind: string | null | undefined): boolean =>
 
 // The console tool a QuestDB tool call runs, like get_tables.
 export const questdbToolName = (toolCall: AgentToolCall): string | null => {
-  if (isLocalActionKind(toolCall.toolKind)) return null
   const name = toolCall.name?.trim() ?? ""
   if (name) {
     const mcpMatch = QUESTDB_MCP_NAME_PATTERN.exec(name)?.[1]
-    if (mcpMatch) return mcpMatch
+    if (
+      mcpMatch &&
+      (KNOWN_QUESTDB_TOOLS.has(mcpMatch) ||
+        !isLocalActionKind(toolCall.toolKind))
+    ) {
+      return mcpMatch
+    }
     const openCodeMatch = OPENCODE_TOOL_NAME_PATTERN.exec(name)?.[1]
     return openCodeMatch && KNOWN_QUESTDB_TOOLS.has(openCodeMatch)
       ? openCodeMatch
@@ -70,11 +74,11 @@ export const classifyAgentToolCall = (
   ) {
     return "lookup"
   }
-  if (isLocalActionKind(toolCall.toolKind)) {
-    return "own"
-  }
   if (questdbToolName(toolCall) !== null) {
     return "questdb"
+  }
+  if (isLocalActionKind(toolCall.toolKind)) {
+    return "own"
   }
   return !toolCall.name?.trim() && CURSOR_MCP_TITLE_PATTERN.test(toolCall.title)
     ? "questdb"
