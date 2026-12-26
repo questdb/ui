@@ -351,7 +351,8 @@ export const MCPBridgeProvider: React.FC<{ children: React.ReactNode }> = ({
   const activeConnectionRef = useRef<ActiveConnection | null>(null)
   // Initial consent contract staged for the next constructed client.
   const nextContractRef = useRef<ConsentContract>({ mode: "mcp" })
-  // Armed by accepting a pairing link; the first confirmed agent hello opens its chat.
+  // Armed by accepting a pairing link or connecting by hand; the first confirmed
+  // agent hello selects the agent and opens its chat.
   const opensAgentChatOnPairRef = useRef(false)
   // Distinguishes the initial "disconnected" (before Connect commits)
   // from the terminal "gave up" disconnected.
@@ -747,6 +748,7 @@ export const MCPBridgeProvider: React.FC<{ children: React.ReactNode }> = ({
   const connect = useCallback((nextUrl: string, nextToken: string) => {
     const pair = { url: nextUrl, token: nextToken, receivedAt: Date.now() }
     openPair(pair)
+    opensAgentChatOnPairRef.current = true
     writePendingPair(pair)
   }, [])
 

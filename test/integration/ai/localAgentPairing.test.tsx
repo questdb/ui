@@ -70,21 +70,14 @@ const saveSettings = (choice: Partial<AiAssistantSettings>) =>
     }),
   )
 
-const openPairingLink = async (
-  linkParams: string,
-  choice: Partial<AiAssistantSettings> = { selectedModel: API_MODEL },
-) => {
+const openConsole = (search: string, choice: Partial<AiAssistantSettings>) => {
   saveSettings(choice)
   const original = window.WebSocket
   installFakeWebSocket(window)
   const transport = window.WebSocket
   window.WebSocket = original
   vi.stubGlobal("WebSocket", transport)
-  history.replaceState(
-    null,
-    "",
-    `/?mcp-pair=1&mcp-ws=${encodeURIComponent(TEST_BRIDGE_URL)}&mcp-token=${TEST_BRIDGE_TOKEN}&${linkParams}`,
-  )
+  history.replaceState(null, "", `/${search}`)
   render(
     <ThemeProvider theme={darkTheme}>
       <TooltipProvider>
@@ -105,17 +98,74 @@ const openPairingLink = async (
       </TooltipProvider>
     </ThemeProvider>,
   )
+}
+
+const openPairingLink = async (
+  linkParams: string,
+  choice: Partial<AiAssistantSettings> = { selectedModel: API_MODEL },
+) => {
+  openConsole(
+    `?mcp-pair=1&mcp-ws=${encodeURIComponent(TEST_BRIDGE_URL)}&mcp-token=${TEST_BRIDGE_TOKEN}&${linkParams}`,
+    choice,
+  )
   await waitFor(() =>
     expect(getByHook("mcp-pair-consent-connect")).toBeVisible(),
   )
 }
 
-const acceptWith = async (ack: Record<string, unknown>) => {
-  await userEvent.click(getByHook("mcp-pair-consent-connect"))
+const enterByHand = async (key = TEST_BRIDGE_TOKEN) => {
+  if (!queryByHook("mcp-pair-popover"))
+    await userEvent.click(getByHook("mcp-status-pill"))
+  if (!queryByHook("mcp-pair-token-input"))
+    await userEvent.click(getByHook("mcp-pair-manual-toggle"))
+  await userEvent.clear(getByHook("mcp-pair-url-input"))
+  await userEvent.type(getByHook("mcp-pair-url-input"), TEST_BRIDGE_URL)
+  await userEvent.clear(getByHook("mcp-pair-token-input"))
+  await userEvent.type(getByHook("mcp-pair-token-input"), key)
+  await userEvent.click(getByHook("mcp-pair-submit"))
+}
+
+// The latest connection says hello, and the server answers it.
+const answerHello = async (ack: Record<string, unknown>) => {
   await waitFor(() =>
     expect(win.__mcpFakeWS.framesOfType("hello")).toHaveLength(1),
   )
   act(() => win.__mcpFakeWS.helloAck(ack))
+}
+
+const closeWith = (code: number, reason = "") =>
+  act(() =>
+    (
+      win.__mcpFakeWS as unknown as {
+        _dispatch: (type: string, event: object) => void
+      }
+    )._dispatch("close", { code, reason }),
+  )
+
+const approve = async () => {
+  await waitFor(() =>
+    expect(getByHook("mcp-pair-consent-workspace")).toBeVisible(),
+  )
+  await userEvent.click(getByHook("mcp-pair-consent-connect"))
+}
+
+const pickApiModel = async () => {
+  await userEvent.click(getByHook("chat-model-picker"))
+  await userEvent.type(
+    screen.getByRole("combobox", { name: "Search models" }),
+    API_MODEL_LABEL,
+  )
+  await userEvent.click(
+    getAllByHook("chat-model-picker-option").find((option) =>
+      option.textContent?.includes(API_MODEL_LABEL),
+    )!,
+  )
+  expect(selectedModel()).toBe(API_MODEL)
+}
+
+const acceptWith = async (ack: Record<string, unknown>) => {
+  await userEvent.click(getByHook("mcp-pair-consent-connect"))
+  await answerHello(ack)
 }
 
 it("opens a blank chat with the agent selected once the agent of an accepted link says hello", async () => {
@@ -141,17 +191,7 @@ it("opens a blank chat with the agent selected once the agent of an accepted lin
   await waitFor(() =>
     expect(queryByHook("mcp-pair-consent-cancel")).not.toBeInTheDocument(),
   )
-  await userEvent.click(getByHook("chat-model-picker"))
-  await userEvent.type(
-    screen.getByRole("combobox", { name: "Search models" }),
-    API_MODEL_LABEL,
-  )
-  await userEvent.click(
-    getAllByHook("chat-model-picker-option").find((option) =>
-      option.textContent?.includes(API_MODEL_LABEL),
-    )!,
-  )
-  expect(selectedModel()).toBe(API_MODEL)
+  await pickApiModel()
   act(() => win.__mcpFakeWS.helloAck({ agent: AGENT, resumed: true }))
 
   // Then only the accepted link chose the agent
@@ -293,3 +333,112 @@ it.each(["decline", "confirm"] as const)(
     expect(selectedModel()).toBe(LOCAL_AGENT_MODEL)
   },
 )
+
+it.each([
+  { attempt: "at once", first: null },
+  { attempt: "after a wrong key", first: 4002 },
+  { attempt: "with Try again after another tab took over", first: 4001 },
+])(
+  "opens a chat with an agent connected by address and key once the user approves it: $attempt",
+  async ({ first }) => {
+    // Given an API model selected, and an address and key entered by hand
+    openConsole("", { selectedModel: API_MODEL })
+    if (first === 4002) {
+      await enterByHand("0".repeat(TEST_BRIDGE_TOKEN.length))
+      closeWith(first)
+      expect(selectedModel()).toBe(API_MODEL)
+    }
+    await enterByHand()
+    if (first === 4001) {
+      closeWith(first)
+      await userEvent.click(getByHook("mcp-pair-submit"))
+    }
+
+    // When the server answers with a chat agent
+    await answerHello({ agent: AGENT })
+
+    // Then nothing changes before the user approves
+    await waitFor(() =>
+      expect(getByHook("mcp-pair-consent-workspace")).toHaveTextContent(
+        AGENT.cwd,
+      ),
+    )
+    expect(queryByHook("ai-chat-window")).not.toBeInTheDocument()
+    expect(selectedModel()).toBe(API_MODEL)
+
+    // And the approval opens the chat with the agent selected
+    await approve()
+    await waitFor(() => expect(getByHook("ai-chat-window")).toBeVisible())
+    expect(getLocalAgentChannel()?.info).toEqual(AGENT)
+    expect(selectedModel()).toBe(LOCAL_AGENT_MODEL)
+  },
+)
+
+it.each(["a declined chat agent", "a terminal agent"])(
+  "keeps the chat closed and the API model selected after connecting %s by address and key",
+  async (server) => {
+    // Given an address and key entered by hand
+    openConsole("", { selectedModel: API_MODEL })
+    await enterByHand()
+
+    // When the user declines the agent, or the server has none to chat with
+    if (server === "a terminal agent") {
+      await answerHello({ mcpClient: { name: "claude-code" } })
+    } else {
+      await answerHello({ agent: AGENT })
+      await waitFor(() =>
+        expect(getByHook("mcp-pair-consent-cancel")).toBeVisible(),
+      )
+      await userEvent.click(getByHook("mcp-pair-consent-cancel"))
+    }
+
+    // Then the user's choice stays
+    expect(getLocalAgentChannel()).toBeNull()
+    expect(queryByHook("ai-chat-window")).not.toBeInTheDocument()
+    expect(selectedModel()).toBe(API_MODEL)
+  },
+)
+
+it("keeps the API model picked after connecting by address and key until the user connects by hand again", async () => {
+  // Given an agent connected by hand, and then the API model picked
+  openConsole("", { selectedModel: API_MODEL })
+  await enterByHand()
+  await answerHello({ agent: AGENT })
+  await approve()
+  await waitFor(() => expect(getByHook("ai-chat-window")).toBeVisible())
+  const dismiss = async () => {
+    await userEvent.click(getByHook("mcp-pair-consent-cancel"))
+    await waitFor(() =>
+      expect(queryByHook("mcp-pair-consent-cancel")).not.toBeInTheDocument(),
+    )
+  }
+  await dismiss()
+  await pickApiModel()
+
+  // When the connection comes back, also in another workspace that the user
+  // approves
+  act(() => win.__mcpFakeWS.helloAck({ agent: AGENT, resumed: true }))
+  expect(selectedModel()).toBe(API_MODEL)
+  act(() =>
+    win.__mcpFakeWS.helloAck({ agent: { ...AGENT, cwd: "/tmp/other" } }),
+  )
+  await approve()
+
+  // Then the API model stays selected
+  expect(getLocalAgentChannel()?.info.cwd).toBe("/tmp/other")
+  expect(selectedModel()).toBe(API_MODEL)
+  await dismiss()
+
+  // When the user disconnects the agent and connects it by hand again
+  await userEvent.click(getByHook("mcp-status-pill"))
+  await userEvent.click(getByHook("agent-popover-disconnect"))
+  await waitFor(() =>
+    expect(queryByHook("mcp-pair-popover")).not.toBeInTheDocument(),
+  )
+  await enterByHand()
+  await answerHello({ agent: AGENT })
+  await approve()
+
+  // Then the agent is selected again
+  await waitFor(() => expect(selectedModel()).toBe(LOCAL_AGENT_MODEL))
+})
