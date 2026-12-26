@@ -75,6 +75,7 @@ import type { PickerRequest } from "./ComposerControls"
 import { ComposerControls } from "./ComposerControls"
 import type { TokenUsageCounts } from "./ComposerControls/TokenUsage"
 import { QueuedMessage } from "./QueuedMessage"
+import { usePointerMoved } from "./usePointerMoved"
 import { getAllModelOptions } from "../../../utils/ai/settings"
 import { ctrlCmd } from "../../../utils/platform"
 import { isImeKeyEvent } from "../../../utils/isImeKeyEvent"
@@ -701,6 +702,7 @@ const ConversationInput = forwardRef<ChatInputHandle, ChatInputProps>(
 
     const commandListId = useId()
     const [highlighted, setHighlighted] = useState(0)
+    const pointerMoved = usePointerMoved()
     // The input at which the user closed the menu; typing reopens it.
     const [dismissedAt, setDismissedAt] = useState<string | null>(null)
     // Why an image could not be attached.
@@ -1285,7 +1287,9 @@ const ConversationInput = forwardRef<ChatInputHandle, ChatInputProps>(
                   id={commandListId}
                   commands={menuCommands}
                   highlighted={activeCommand}
-                  onHighlight={setHighlighted}
+                  onHighlight={(index) => {
+                    if (pointerMoved()) setHighlighted(index)
+                  }}
                   onChoose={chooseCommand}
                 />
               )}

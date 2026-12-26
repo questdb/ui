@@ -26,6 +26,7 @@ import { CircleNotchSpinner } from "../../Monaco/icons"
 import type { LocalAgentSnapshot } from "../../../../utils/localAgent/localAgentChannel"
 import { ComposerTrigger } from "./ComposerTrigger"
 import { ModelIcon } from "./ModelIcon"
+import { usePointerMoved } from "../usePointerMoved"
 import { chatAgentOf } from "../../../../utils/localAgent/chatAgents"
 import {
   filterModelGroups,
@@ -309,6 +310,7 @@ export const ModelPicker = ({
   const handsOff = useRef(false)
   const [query, setQuery] = useState("")
   const [highlighted, setHighlighted] = useState<string | null>(null)
+  const pointerMoved = usePointerMoved()
   const [expanded, setExpanded] = useState<Set<string>>(new Set())
   const listRef = useRef<HTMLDivElement>(null)
   const listId = useId()
@@ -493,7 +495,9 @@ export const ModelPicker = ({
                     }
                     // Keep focus in the search field.
                     onMouseDown={(event) => event.preventDefault()}
-                    onMouseMove={() => setHighlighted(headerKey(group))}
+                    onMouseMove={() => {
+                      if (pointerMoved()) setHighlighted(headerKey(group))
+                    }}
                     onClick={() => toggleGroup(group.key)}
                     data-hook="chat-model-picker-group"
                   >
@@ -518,7 +522,9 @@ export const ModelPicker = ({
                           data-highlighted={
                             option.key === highlighted ? "" : undefined
                           }
-                          onMouseMove={() => setHighlighted(option.key)}
+                          onMouseMove={() => {
+                            if (pointerMoved()) setHighlighted(option.key)
+                          }}
                           onClick={() => choose(option)}
                           data-hook="chat-model-picker-option"
                         >

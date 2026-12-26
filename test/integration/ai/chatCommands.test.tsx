@@ -69,17 +69,22 @@ describe("slash commands", () => {
     renderChat()
     await openChat()
     await typeInChat("/")
+    const rest = { clientX: 40, clientY: 60 }
+    fireEvent.mouseMove(document.body, rest)
     const highlighted = () =>
       screen.getByRole("option", { selected: true }).textContent
     const effort = getAllByHook("chat-command-option")[1]
-    fireEvent.mouseEnter(effort)
+    fireEvent.mouseEnter(effort, rest)
+    fireEvent.mouseMove(effort, rest)
     expect(highlighted()).toMatch(/^\/model/)
 
     // When the user moves the pointer, and then the list scrolls under it
-    fireEvent.mouseMove(effort)
+    const next = { clientX: 40, clientY: 61 }
+    fireEvent.mouseMove(effort, next)
     expect(highlighted()).toMatch(/^\/effort/)
     await userEvent.keyboard("{ArrowUp}")
-    fireEvent.mouseEnter(effort)
+    fireEvent.mouseEnter(effort, next)
+    fireEvent.mouseMove(effort, next)
 
     // Then Enter runs the command the arrow key went to
     await userEvent.keyboard("{Enter}")

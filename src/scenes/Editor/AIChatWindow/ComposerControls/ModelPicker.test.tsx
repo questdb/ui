@@ -272,6 +272,31 @@ describe("ModelPicker", () => {
     })
   })
 
+  it("highlights a row under the pointer only once the pointer moves", async () => {
+    // Given a pointer that rests where the first model appears
+    renderPicker()
+    await userEvent.click(screen.getByRole("button", { name: /Model:/ }))
+    const rest = { clientX: 40, clientY: 60 }
+    fireEvent.mouseMove(document.body, rest)
+    const haiku = screen.getByRole("option", { name: "Claude Haiku" })
+    const header = group("Anthropic")
+
+    // When the list scrolls under it, which WebKit reports as a move
+    fireEvent.mouseMove(haiku, rest)
+    fireEvent.mouseMove(header, rest)
+
+    // Then the selected model stays highlighted
+    const highlighted = () =>
+      document.querySelector("[data-highlighted]")?.textContent
+    expect(highlighted()).toBe("Claude Sonnet")
+
+    // And a pointer that moves highlights the row it is on
+    fireEvent.mouseMove(haiku, { clientX: 40, clientY: 61 })
+    expect(highlighted()).toBe("Claude Haiku")
+    fireEvent.mouseMove(header, { clientX: 40, clientY: 30 })
+    expect(highlighted()).toBe("Anthropic")
+  })
+
   it("does not pick a model on the Enter that confirms an IME candidate", async () => {
     // Given
     const { onSelect } = renderPicker()
