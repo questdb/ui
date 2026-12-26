@@ -1,10 +1,13 @@
 // @vitest-environment jsdom
 import React from "react"
-import { act, fireEvent, waitFor } from "@testing-library/react"
+import { act, fireEvent, waitFor, within } from "@testing-library/react"
 import { expect, it, vi } from "vitest"
 import { getHook, queryHook, renderComponent } from "../../../test/component"
 import type { ConversationMessage } from "../../../providers/AIConversationProvider/types"
-import { AIOperationStatus } from "../../../providers/AIStatusProvider"
+import {
+  AIOperationStatus,
+  type StatusEntry,
+} from "../../../providers/AIStatusProvider"
 import { ChatMessages } from "./ChatMessages"
 
 vi.mock("react-redux", () => ({ useDispatch: vi.fn(), useSelector: () => [] }))
@@ -423,169 +426,244 @@ it("renders CopyableCommand only for structured errorCommand, never from untrust
   }
 })
 
+type StepState = "done" | "open" | "failed"
+
+const step = (
+  type: AIOperationStatus,
+  timestamp: number,
+  entry: Partial<StatusEntry> = {},
+): StatusEntry => ({ type, timestamp, ...entry })
+const processing = step(AIOperationStatus.Processing, 1)
+const answerText = (timestamp: number) =>
+  step(AIOperationStatus.GeneratingResponse, timestamp, {
+    content: "Based on the docs,",
+  })
+const docsLookup = (entry: Partial<StatusEntry> = {}) =>
+  step(AIOperationStatus.InvestigatingDocs, 2, {
+    args: { name: "functions", callId: "docs", ...entry.args },
+    ...(entry.endedAt !== undefined && { endedAt: entry.endedAt }),
+  })
+const finishedDocs = docsLookup({ endedAt: 3 })
+const agentTool = (entry: Partial<StatusEntry> = {}) =>
+  step(AIOperationStatus.UsingAgentTools, 6, {
+    args: { name: "ls", callId: "ls" },
+    ...entry,
+  })
+const question = step(AIOperationStatus.GeneratingResponse, 4, {
+  transcriptBlock: {
+    kind: "question",
+    record: { questions: [{ question: "Which table?" }] },
+  } as StatusEntry["transcriptBlock"],
+})
+
+const sentNow = { interrupted: "replaced", incomplete: true } as const
+const stopped = {
+  interrupted: "cancelled",
+  incomplete: true,
+  error: AIOperationStatus.Aborted,
+} as const
+const lostConnection = { incomplete: true, error: "Connection lost" } as const
+
+// Each step's state and the header's, in the order they are shown.
 it.each<{
   label: string
-  assistant: Partial<ConversationMessage>
-  expectCollapsedHeader: boolean
-  expectCompletedToolDone?: boolean
-  expectQuietIndicator: boolean
-  expectErrorBanner: boolean
+  cut?: Partial<ConversationMessage>
+  steps: StatusEntry[]
+  content?: string
+  mark: "row" | "banner" | "none"
+  states: StepState[]
+  // The reasons shown under the steps.
+  reasons?: string[]
 }>([
   {
-    label: "Send now mid-stream with no tools",
-    assistant: {
-      interrupted: "replaced",
-      incomplete: true,
-      content: "QuestDB stores tables in partitions by",
-      operationHistory: [
-        { type: AIOperationStatus.Processing, timestamp: 1 },
-        {
-          type: AIOperationStatus.GeneratingResponse,
-          timestamp: 2,
-          content: "QuestDB stores tables in partitions by",
-        },
-      ],
-    },
-    expectCollapsedHeader: true,
-    expectQuietIndicator: true,
-    expectErrorBanner: false,
+    label: "Send now before any output",
+    cut: sentNow,
+    steps: [processing],
+    mark: "row",
+    states: ["open"],
   },
   {
-    label: "Send now mid-stream after a completed tool call",
-    assistant: {
-      interrupted: "replaced",
-      incomplete: true,
-      content: "Based on the docs, aggregate functions include",
-      operationHistory: [
-        { type: AIOperationStatus.Processing, timestamp: 1 },
-        {
-          type: AIOperationStatus.InvestigatingDocs,
-          args: { name: "functions" },
-          timestamp: 2,
-          endedAt: 3,
-        },
-        {
-          type: AIOperationStatus.GeneratingResponse,
-          timestamp: 4,
-          content: "Based on the docs, aggregate functions include",
-        },
-      ],
-    },
-    expectCollapsedHeader: true,
-    expectCompletedToolDone: true,
-    expectQuietIndicator: true,
-    expectErrorBanner: false,
+    label: "Send now without recorded steps",
+    cut: sentNow,
+    steps: [],
+    content: "Based on the docs,",
+    mark: "row",
+    states: [],
   },
   {
-    label: "Stop mid-stream",
-    assistant: {
-      interrupted: "cancelled",
-      incomplete: true,
-      error: AIOperationStatus.Aborted,
-      content: "QuestDB stores tables in partitions by",
-      operationHistory: [
-        { type: AIOperationStatus.Processing, timestamp: 1 },
-        {
-          type: AIOperationStatus.GeneratingResponse,
-          timestamp: 2,
-          content: "QuestDB stores tables in partitions by",
-        },
-      ],
-    },
-    expectCollapsedHeader: true,
-    expectQuietIndicator: false,
-    expectErrorBanner: true,
+    label: "Send now in the text",
+    cut: sentNow,
+    steps: [processing, answerText(2)],
+    mark: "row",
+    states: ["done", "done"],
   },
   {
-    label: "Send now mid-stream without preceding operations",
-    assistant: {
-      interrupted: "replaced",
-      incomplete: true,
-      content: "QuestDB stores tables in partitions by",
-      operationHistory: [],
-    },
-    expectCollapsedHeader: false,
-    expectQuietIndicator: true,
-    expectErrorBanner: false,
+    label: "Send now in the text after a finished tool",
+    cut: sentNow,
+    steps: [processing, finishedDocs, answerText(4)],
+    mark: "row",
+    states: ["done", "done", "done"],
+  },
+  {
+    label: "Send now after a finished tool",
+    cut: sentNow,
+    steps: [processing, finishedDocs],
+    mark: "row",
+    states: ["done", "done"],
+  },
+  {
+    label: "Send now after a tool that finished after some text",
+    cut: sentNow,
+    steps: [processing, answerText(2), agentTool({ endedAt: 7 })],
+    mark: "row",
+    states: ["done", "done", "done"],
+  },
+  {
+    label: "Send now after a failed tool",
+    cut: sentNow,
+    steps: [
+      processing,
+      docsLookup({ endedAt: 3, args: { failed: "Not found" } }),
+    ],
+    mark: "row",
+    states: ["done", "failed"],
+    reasons: ["Not found"],
+  },
+  {
+    label: "Send now after a cancelled tool",
+    cut: sentNow,
+    steps: [
+      processing,
+      docsLookup({ endedAt: 3, args: { cancelled: "Cancelled." } }),
+    ],
+    mark: "row",
+    states: ["done", "open"],
+    reasons: ["Cancelled."],
+  },
+  {
+    label: "Send now while a tool runs",
+    cut: sentNow,
+    steps: [processing, docsLookup()],
+    mark: "row",
+    states: ["done", "open"],
+    reasons: ["Not finished"],
+  },
+  {
+    label: "Send now in the text while an earlier tool runs",
+    cut: sentNow,
+    steps: [processing, docsLookup(), answerText(4)],
+    mark: "row",
+    states: ["open", "done", "open"],
+    reasons: ["Not finished"],
+  },
+  {
+    label: "Send now after a finished tool while an earlier one runs",
+    cut: sentNow,
+    steps: [processing, docsLookup(), answerText(4), agentTool({ endedAt: 7 })],
+    mark: "row",
+    states: ["open", "done", "open", "done"],
+    reasons: ["Not finished"],
+  },
+  {
+    label: "Send now in a thought",
+    cut: sentNow,
+    steps: [processing, step(AIOperationStatus.Thinking, 2)],
+    mark: "row",
+    states: ["done", "open"],
+  },
+  {
+    label: "Send now after a question of the agent",
+    cut: sentNow,
+    steps: [processing, finishedDocs, question],
+    mark: "row",
+    states: ["done", "done", "done"],
+  },
+  {
+    label: "Stop in the text",
+    cut: stopped,
+    steps: [processing, answerText(2)],
+    mark: "banner",
+    states: ["done", "done"],
+  },
+  {
+    label: "Stop while a tool runs",
+    cut: stopped,
+    steps: [processing, docsLookup()],
+    mark: "banner",
+    states: ["open", "done", "open"],
+    reasons: ["Not finished"],
+  },
+  {
+    label: "Stop in a chat saved without the interruption",
+    cut: { error: AIOperationStatus.Aborted },
+    steps: [processing, docsLookup()],
+    mark: "banner",
+    states: ["open", "done", "open"],
+    reasons: ["Not finished"],
+  },
+  {
+    label: "a lost connection while a tool runs",
+    cut: lostConnection,
+    steps: [processing, docsLookup()],
+    mark: "banner",
+    states: ["failed", "done", "failed"],
+  },
+  {
+    label: "nothing: the reply finished",
+    steps: [processing, finishedDocs, answerText(4)],
+    mark: "none",
+    states: ["done", "done", "done"],
   },
 ])(
-  "renders interrupted state instead of a completed checkmark for $label",
-  async ({
-    assistant,
-    expectCollapsedHeader,
-    expectCompletedToolDone,
-    expectQuietIndicator,
-    expectErrorBanner,
-  }) => {
-    Object.defineProperty(Element.prototype, "scrollIntoView", {
-      configurable: true,
-      value: vi.fn(),
-    })
-    try {
-      // Given an assistant reply cut off mid-stream
-      renderComponent(
-        <ChatMessages
-          messages={[
-            { id: "u1", role: "user", timestamp: 0, content: "Explain" },
-            {
-              id: "a1",
-              role: "assistant",
-              timestamp: 1,
-              content: "",
-              ...assistant,
-            },
-          ]}
-          onOpenInEditor={vi.fn()}
-          onScrollToMessageComplete={vi.fn()}
-          isOperationInProgress={false}
-          isStreaming={false}
-        />,
-      )
+  "says once that a reply was cut off, apart from how its steps ended: $label",
+  ({ cut, steps, content = "", mark, states, reasons = [] }) => {
+    // Given a reply that ended this way
+    renderComponent(
+      <ChatMessages
+        messages={[
+          { id: "u1", role: "user", timestamp: 0, content: "Explain" },
+          {
+            id: "a1",
+            role: "assistant",
+            timestamp: 1,
+            content,
+            operationHistory: steps,
+            ...cut,
+          },
+        ]}
+        onOpenInEditor={vi.fn()}
+        onScrollToMessageComplete={vi.fn()}
+        isOperationInProgress={false}
+        isStreaming={false}
+      />,
+    )
+    const reply = getHook("chat-message-assistant")
 
-      // Then the collapsed header never shows a completed checkmark
-      if (expectCollapsedHeader) {
-        const header = getHook("assistant-mode-processing-collapsed")
-        expect(header.querySelector("[data-state]")).toHaveAttribute(
-          "data-state",
-          "open",
-        )
-        if (expectCompletedToolDone) {
-          fireEvent.click(header)
-          expect(
-            getHook("assistant-mode-investigating-docs").querySelector(
-              "[data-state]",
-            ),
-          ).toHaveAttribute("data-state", "done")
-        }
-      } else {
-        expect(
-          queryHook("assistant-mode-processing-collapsed"),
-        ).not.toBeInTheDocument()
-      }
+    // Then one mark says that it was cut off: the row, or the error banner
+    expect(within(reply).queryAllByText(/Interrupted/)).toHaveLength(
+      mark === "row" ? 1 : 0,
+    )
+    expect(queryHook("assistant-interrupted") !== null).toBe(mark === "row")
+    expect(queryHook("chat-message-error") !== null).toBe(mark === "banner")
+    expect(
+      within(reply).queryByRole("img", { name: "Interrupted", hidden: true }),
+    ).not.toBeInTheDocument()
 
-      // And a quiet interrupted indicator renders unless an error banner already does
-      if (expectQuietIndicator) {
-        const indicator = getHook("assistant-interrupted")
-        await waitFor(() => expect(indicator).toBeVisible())
-        expect(indicator).toHaveTextContent("Interrupted")
-        expect(indicator.querySelector("[data-state]")).toHaveAttribute(
-          "data-state",
-          "open",
-        )
-      } else {
-        expect(queryHook("assistant-interrupted")).not.toBeInTheDocument()
-      }
-
-      if (expectErrorBanner) {
-        expect(getHook("chat-message-error")).toHaveTextContent(
-          AIOperationStatus.Aborted,
-        )
-      } else {
-        expect(queryHook("chat-message-error")).not.toBeInTheDocument()
-      }
-      expect(queryHook("chat-notice")).not.toBeInTheDocument()
-    } finally {
-      Reflect.deleteProperty(Element.prototype, "scrollIntoView")
-    }
+    // And each step keeps its own outcome, in its icon and in words
+    const icons = Array.from(
+      reply.querySelectorAll('[data-hook^="assistant-mode-"] [data-state]'),
+    )
+    expect(icons.map((icon) => icon.getAttribute("data-state"))).toEqual(states)
+    const shown = within(reply)
+      .queryAllByRole("status", { hidden: true })
+      .filter((element) => element !== queryHook("assistant-interrupted"))
+      .map((element) => element.textContent)
+    expect(shown).toEqual(reasons)
+    if (reasons.includes("Not finished"))
+      expect(
+        reply.querySelector(
+          '[data-hook="assistant-mode-investigating-docs"] [role="img"]',
+        ),
+      ).toHaveAccessibleName("Not finished")
   },
 )

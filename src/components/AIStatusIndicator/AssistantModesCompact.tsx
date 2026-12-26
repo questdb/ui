@@ -26,6 +26,7 @@ import {
   formatDurationMs,
   getIsExpandableSection,
   getSectionDuration,
+  hasEnded,
   isOpenTool,
   SECTION_STATE_LABELS,
   type OperationSection,
@@ -341,7 +342,7 @@ const StateIcon = ({ state }: { state: SectionState }) => {
         <CheckIcon {...label} />
       </ReasoningIcon>
     )
-  if (state === "failed" || state === "cancelled")
+  if (state === "failed" || state === "aborted")
     return (
       <ReasoningIcon data-state="failed">
         <FailedIcon {...label} />
@@ -415,7 +416,9 @@ const StepOutcome = ({
 }) => {
   const cancellation =
     op.args?.cancelled ??
-    (interrupted && isOpenTool(op) ? "Interrupted" : undefined)
+    (interrupted && isOpenTool(op)
+      ? SECTION_STATE_LABELS.unfinished
+      : undefined)
   if (cancellation)
     return <ReasoningTextPart role="status">{cancellation}</ReasoningTextPart>
   if (op.args?.failed === undefined) return null
@@ -816,7 +819,7 @@ export const AssistantModesCompact: React.FC<AssistantModesCompactProps> = ({
       <ModeHeader
         key={section.id}
         $expanded={isExpanded}
-        $abort={section.state === "cancelled"}
+        $abort={section.state === "aborted"}
       >
         <ModeHeaderTop
           $expanded={isExpanded}
@@ -929,8 +932,11 @@ export const AssistantModesCompact: React.FC<AssistantModesCompactProps> = ({
       ? "active"
       : turnFailed
         ? "failed"
-        : interrupted
-          ? "interrupted"
+        : interrupted &&
+            operationSections.some(
+              (section) => !section.operations.every(hasEnded),
+            )
+          ? "unfinished"
           : "completed"
     return (
       <Container ref={containerRef} data-hook="assistant-modes-container">

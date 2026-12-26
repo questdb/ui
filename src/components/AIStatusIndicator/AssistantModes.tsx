@@ -56,13 +56,15 @@ const ReasoningIcon = styled.div`
 
 export type SectionState =
   | "active"
-  // A plan with items left: the agent still works on it, or the answer ended
-  // before it was done.
+  // A plan with items left that the agent still works on.
   | "ongoing"
+  // The answer ended before this step did, or with items of this plan left.
   | "unfinished"
+  // The step that marks a stopped answer.
+  | "aborted"
+  // A step that ended with a reason for its cancellation.
   | "cancelled"
   | "failed"
-  | "interrupted"
   | "completed"
 
 export type OperationSection = {
@@ -75,9 +77,9 @@ export type OperationSection = {
 
 export const SECTION_STATE_LABELS = {
   unfinished: "Not finished",
+  aborted: "Cancelled",
   cancelled: "Cancelled",
   failed: "Failed",
-  interrupted: "Interrupted",
   completed: "Completed",
 }
 
@@ -98,11 +100,11 @@ export const SectionIcon = ({
     "aria-label": SECTION_STATE_LABELS[state],
   }
   switch (state) {
-    case "cancelled":
+    case "aborted":
       return <CloseCircle {...props} color={color.statusDanger} />
     case "failed":
       return <XIcon {...props} color={color.statusDanger} />
-    case "interrupted":
+    case "cancelled":
     case "unfinished":
       return <CircleDashedIcon {...props} color={color.contentMuted} />
     case "completed":
@@ -110,7 +112,7 @@ export const SectionIcon = ({
   }
 }
 
-const hasEnded = (op: StatusEntry) =>
+export const hasEnded = (op: StatusEntry) =>
   op.endedAt !== undefined ||
   op.args?.failed !== undefined ||
   op.args?.cancelled !== undefined
@@ -162,7 +164,7 @@ const getSectionState = (
     failed: boolean
   },
 ): SectionState => {
-  if (type === AIOperationStatus.Aborted) return "cancelled"
+  if (type === AIOperationStatus.Aborted) return "aborted"
   const latest = operations[operations.length - 1]
   const openSteps = operations.filter((op) => !hasEnded(op))
   const isRunning = turn.isLive && !turn.interrupted
@@ -185,11 +187,8 @@ const getSectionState = (
     outcomes.some((args) => args?.failed !== undefined)
   )
     return "failed"
-  if (
-    (turn.interrupted && isUnfinished) ||
-    outcomes.some((args) => args?.cancelled !== undefined)
-  )
-    return "interrupted"
+  if (outcomes.some((args) => args?.cancelled !== undefined)) return "cancelled"
+  if (turn.interrupted && isUnfinished) return "unfinished"
   if (latest.args?.plan?.some((entry) => entry.status !== "completed"))
     return isRunning ? "ongoing" : "unfinished"
   return "completed"
@@ -244,7 +243,7 @@ export const getSectionDuration = (
 ): string | null => {
   if (
     section.state === "active" ||
-    section.state === "cancelled" ||
+    section.state === "aborted" ||
     // A plan is a list, not work that takes time.
     section.type === AIOperationStatus.Planning ||
     // When a tool that never reported its end stopped is unknown.
@@ -319,7 +318,7 @@ export const AssistantModes: React.FC<AssistantModesProps> = ({
         return (
           <ModeHeader
             key={section.id}
-            $abort={section.state === "cancelled"}
+            $abort={section.state === "aborted"}
             data-hook={`assistant-mode-${section.type.toLowerCase().replace(/\s+/g, "-")}`}
           >
             <ReasoningIcon>

@@ -591,7 +591,7 @@ it.each([
   },
 )
 
-it("keeps Retry and marks only the unfinished query as interrupted after Stop and reload", async () => {
+it("keeps Retry and marks only the cut query as not finished after Stop and reload", async () => {
   // Given two queries in one activity group, only the first completed
   const agent = mockAgent()
   try {
@@ -626,10 +626,10 @@ it("keeps Retry and marks only the unfinished query as interrupted after Stop an
       )
       await userEvent.click(group)
       expect(screen.getByText("SELECT 1").parentElement).not.toHaveTextContent(
-        "Interrupted",
+        "Not finished",
       )
       expect(screen.getByText("SELECT 2").parentElement).toHaveTextContent(
-        "Interrupted",
+        "Not finished",
       )
     }
 

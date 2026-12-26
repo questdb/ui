@@ -350,7 +350,7 @@ export const AIStatusIndicator: React.FC = () => {
             <ThoughtStream
               key={section.id}
               $active={section.state === "active"}
-              $abort={section.state === "cancelled"}
+              $abort={section.state === "aborted"}
               $level={index - (operationSections.length - 1)}
             >
               <ThoughtStreamContent>

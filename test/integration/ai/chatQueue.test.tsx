@@ -258,56 +258,93 @@ const openHistoryChat = async (title: string) => {
   )
 }
 
-it("keeps the interruption visible and the unfinished tool unchecked after reopening the chat", async () => {
-  const tool = gate()
-  const server = chatServer("openai", [
-    fixtures.createToolCallResponse("openai", "get_questdb_toc", {}),
-    fixtures.createFinalResponse("openai", "The steered answer."),
-  ])
-  server.other = async () => {
-    await tool.promise
-    return Response.json({
-      functions: ["sum"],
-      operators: [],
-      sql: [],
-      concepts: [],
-      schema: [],
-    })
-  }
-  renderChat()
-  await openChat()
-  try {
-    await sendMessage("Which aggregate functions can I use?")
-    await waitFor(() => expect(server.otherRequests).toHaveLength(1))
-    await sendMessage("Only sum.")
-    vi.setSystemTime(Date.now() + 3000)
-    await userEvent.click(getByHook("chat-queued-send-now"))
-    await waitFor(() =>
-      expect(getAllByHook("chat-message-assistant").at(-1)).toHaveTextContent(
-        "The steered answer.",
-      ),
-    )
-
-    await waitFor(() => expect(getByHook("chat-window-new")).toBeEnabled())
-    const [chat] = await db.ai_conversations.toArray()
-    await userEvent.click(getByHook("chat-window-new"))
-    await waitFor(() =>
-      expect(queryByHook("chat-notice")).not.toBeInTheDocument(),
-    )
-    await openHistoryChat(chat.conversationName)
-    await waitFor(() =>
-      expect(
-        getByHook("assistant-mode-reviewing-docs").querySelector(
-          "[data-state]",
+it.each([
+  { tool: "running", state: "open", icon: "Not finished" },
+  { tool: "finished", state: "done", icon: "Completed" },
+])(
+  "marks a reply as interrupted that Send now cut off with its tool $tool, also after reopening the chat",
+  async ({ tool, state, icon }) => {
+    // Given a reply whose tool runs, or finished before the model went on
+    const toolResult = gate()
+    const cutOff = tool === "running" ? undefined : gate()
+    const server: ReturnType<typeof chatServer> = chatServer("openai", [
+      fixtures.createToolCallResponse("openai", "get_questdb_toc", {}),
+      ...(cutOff
+        ? [
+            async () => {
+              await cutOff.promise
+              return fixtures.createFinalResponse("openai", "Too late.")
+            },
+          ]
+        : []),
+      fixtures.createFinalResponse("openai", "The steered answer."),
+    ])
+    server.other = async () => {
+      if (tool === "running") await toolResult.promise
+      return Response.json({
+        functions: ["sum"],
+        operators: [],
+        sql: [],
+        concepts: [],
+        schema: [],
+      })
+    }
+    renderChat()
+    await openChat()
+    const expectInterrupted = () => {
+      const reply = getAllByHook("chat-message-assistant")[0]
+      const marks = reply.querySelectorAll(
+        '[data-hook="assistant-interrupted"]',
+      )
+      expect(marks).toHaveLength(1)
+      const docs = getByHook("assistant-mode-reviewing-docs")
+      expect(docs.querySelector("[data-state]")).toHaveAttribute(
+        "data-state",
+        state,
+      )
+      expect(docs.querySelector('[role="img"]')).toHaveAccessibleName(icon)
+      expect(queryByHook("chat-message-error")).not.toBeInTheDocument()
+    }
+    try {
+      await sendMessage("Which aggregate functions can I use?")
+      await waitFor(() =>
+        expect(server.otherRequests.length + server.requests.length).toBe(
+          tool === "running" ? 2 : 3,
         ),
-      ).toHaveAttribute("data-state", "open"),
-    )
-    expect(queryByHook("chat-notice")).not.toBeInTheDocument()
-    expect(queryByHook("chat-message-error")).not.toBeInTheDocument()
-  } finally {
-    await tool.release()
-  }
-})
+      )
+
+      // When the user sends another message right away
+      await sendMessage("Only sum.")
+      vi.setSystemTime(Date.now() + 3000)
+      await userEvent.click(getByHook("chat-queued-send-now"))
+      await waitFor(() =>
+        expect(getAllByHook("chat-message-assistant").at(-1)).toHaveTextContent(
+          "The steered answer.",
+        ),
+      )
+
+      // Then the first reply says that it was interrupted
+      expectInterrupted()
+
+      // And so does the saved chat
+      await waitFor(() => expect(getByHook("chat-window-new")).toBeEnabled())
+      const [chat] = await db.ai_conversations.toArray()
+      await userEvent.click(getByHook("chat-window-new"))
+      await waitFor(() =>
+        expect(queryByHook("chat-message-assistant")).not.toBeInTheDocument(),
+      )
+      await openHistoryChat(chat.conversationName)
+      await waitFor(() =>
+        expect(getAllByHook("chat-message-assistant")).toHaveLength(2),
+      )
+      expectInterrupted()
+      expect(queryByHook("chat-notice")).not.toBeInTheDocument()
+    } finally {
+      await toolResult.release()
+      await cutOff?.release()
+    }
+  },
+)
 
 const holdNotebookSnapshot = async () => {
   const bufferId = await db.buffers.add({

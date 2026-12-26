@@ -70,6 +70,7 @@ import {
   type VisibleEntry,
 } from "../../../utils/ai/turnView"
 import { ChatErrorText } from "./ChatErrorText"
+import { InterruptedRow } from "./InterruptedRow"
 import { scrollIntoViewWithin } from "../../../utils/scrollIntoViewWithin"
 
 type QueryRunStatus = "neutral" | "loading" | "success" | "error"
@@ -1425,6 +1426,7 @@ export const ChatMessages: React.FC<ChatMessagesProps> = ({
             )}
           </ErrorContainer>
         )}
+        {message.interrupted && !hasError && <InterruptedRow />}
         {responseMetadata && (
           <ResponseMetadata data-hook="chat-response-metadata">
             {responseMetadata}

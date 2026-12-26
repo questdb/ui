@@ -417,8 +417,8 @@ describe("AssistantModesCompact", () => {
     ).toBeInTheDocument()
   })
 
-  it("renders execute command text as a sibling of its details toggle and labels status icons", async () => {
-    // Given an execute tool step with output and an interrupted collapsed history
+  it("renders execute command text as a sibling of its details toggle and labels its status icon", async () => {
+    // Given an execute tool step with output
     const history: OperationHistory = [
       { type: AIOperationStatus.Processing, timestamp: 1_000 },
       {
@@ -460,7 +460,8 @@ describe("AssistantModesCompact", () => {
     expect(toggle).toHaveAttribute("aria-expanded", "true")
     expect(screen.getByText(/line 1/)).toBeVisible()
 
-    // And an interrupted collapsed header exposes its status icon to assistive tech
+    // And the collapsed header of a reply cut off after the step says that the
+    // step completed
     rerender(
       <AssistantModesCompact
         operationHistory={history}
@@ -476,7 +477,7 @@ describe("AssistantModesCompact", () => {
         document.querySelector(
           '[data-hook="assistant-mode-processing-collapsed"]',
         ) as HTMLElement,
-      ).getByRole("img", { name: "Interrupted" }),
+      ).getByRole("img", { name: "Completed" }),
     ).toBeInTheDocument()
   })
 
@@ -552,11 +553,11 @@ describe("AssistantModesCompact", () => {
     },
     {
       label:
-        "interrupted when a call is cut off after a parallel one succeeded",
+        "cancelled when a call is cancelled after a parallel one succeeded",
       history: [tool("a", 10, 40, cancelled), tool("b", 12, 15)],
       turn: "completed",
       state: "open",
-      icon: "Interrupted",
+      icon: "Cancelled",
       duration: "(30ms)",
     },
     {
