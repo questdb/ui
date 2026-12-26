@@ -26,7 +26,6 @@ import {
   formatDurationMs,
   getIsExpandableSection,
   getSectionDuration,
-  hasEnded,
   isOpenTool,
   SECTION_STATE_LABELS,
   type OperationSection,
@@ -933,9 +932,7 @@ export const AssistantModesCompact: React.FC<AssistantModesCompactProps> = ({
       : turnFailed
         ? "failed"
         : interrupted &&
-            operationSections.some(
-              (section) => !section.operations.every(hasEnded),
-            )
+            operationSections.some(({ state }) => state === "unfinished")
           ? "unfinished"
           : "completed"
     return (

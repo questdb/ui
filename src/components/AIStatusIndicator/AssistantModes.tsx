@@ -112,7 +112,7 @@ export const SectionIcon = ({
   }
 }
 
-export const hasEnded = (op: StatusEntry) =>
+const hasEnded = (op: StatusEntry) =>
   op.endedAt !== undefined ||
   op.args?.failed !== undefined ||
   op.args?.cancelled !== undefined
@@ -174,6 +174,10 @@ const getSectionState = (
   )
     return "active"
 
+  const isUnfinished = openSteps.length > 0
+  if (isUnfinished && turn.failed) return "failed"
+  if (isUnfinished && turn.interrupted) return "unfinished"
+
   // A step that starts after another one ended supersedes it, as a retry
   // does. Parallel steps each keep their outcome.
   const outcomes = operations
@@ -181,14 +185,8 @@ const getSectionState = (
       (op) => op === latest || (op.endedAt ?? op.timestamp) > latest.timestamp,
     )
     .map((op) => op.args)
-  const isUnfinished = openSteps.length > 0
-  if (
-    (turn.failed && isUnfinished) ||
-    outcomes.some((args) => args?.failed !== undefined)
-  )
-    return "failed"
+  if (outcomes.some((args) => args?.failed !== undefined)) return "failed"
   if (outcomes.some((args) => args?.cancelled !== undefined)) return "cancelled"
-  if (turn.interrupted && isUnfinished) return "unfinished"
   if (latest.args?.plan?.some((entry) => entry.status !== "completed"))
     return isRunning ? "ongoing" : "unfinished"
   return "completed"

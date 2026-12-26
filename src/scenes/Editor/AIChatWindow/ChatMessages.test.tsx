@@ -449,6 +449,16 @@ const agentTool = (entry: Partial<StatusEntry> = {}) =>
     args: { name: "ls", callId: "ls" },
     ...entry,
   })
+const openPlan = step(AIOperationStatus.Planning, 2, {
+  args: {
+    callId: "plan",
+    plan: [
+      { content: "Read the schema", status: "completed" },
+      { content: "Write the query", status: "pending" },
+    ],
+  },
+  endedAt: 2,
+})
 const question = step(AIOperationStatus.GeneratingResponse, 4, {
   transcriptBlock: {
     kind: "question",
@@ -563,6 +573,33 @@ it.each<{
     mark: "row",
     states: ["open", "done", "open", "done"],
     reasons: ["Not finished"],
+  },
+  {
+    label: "Send now while a tool runs after a parallel one failed",
+    cut: sentNow,
+    steps: [
+      processing,
+      docsLookup(),
+      docsLookup({ endedAt: 3, args: { callId: "b", failed: "Not found" } }),
+      answerText(4),
+    ],
+    mark: "row",
+    states: ["open", "done", "open"],
+    reasons: ["Not finished", "Not found"],
+  },
+  {
+    label: "Send now in the text after a plan with items left",
+    cut: sentNow,
+    steps: [processing, openPlan, answerText(4)],
+    mark: "row",
+    states: ["open", "done", "open"],
+  },
+  {
+    label: "Stop after a plan with items left",
+    cut: stopped,
+    steps: [processing, openPlan],
+    mark: "banner",
+    states: ["open", "done", "open"],
   },
   {
     label: "Send now in a thought",
