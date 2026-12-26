@@ -126,11 +126,11 @@ export const cellRunFailure = (
 })
 
 // How the step of a cell run ends, for the user: null for a run that
-// succeeded.
+// succeeded, undefined for a cell without a query, like a lone comment.
 export const cellRunOutcome = (
   summary: RunCellSummary,
   canRead: boolean,
-): CellRunOutcome | null => {
+): CellRunOutcome | null | undefined => {
   if (summary.denied !== undefined)
     return {
       failed: toolErrorDetail(
@@ -157,14 +157,17 @@ export const cellRunOutcome = (
     }
   if (!error && summary.interruption !== undefined)
     return { cancelled: UNRECORDED_RUN_STEP[summary.interruption] }
+  if (summary.queryCount === 0 && !summary.unverified) return undefined
   return cellRunFailure(canRead, error)
 }
 
 // One outcome for the step of a call that ran several cells: each reason
-// once, with the number of cells it applies to, failures first.
+// once, with the number of cells it applies to, failures first. A cell without
+// a query does not count.
 export const cellRunsOutcome = (
-  outcomes: (CellRunOutcome | null)[],
+  runs: (CellRunOutcome | null | undefined)[],
 ): CellRunOutcome | null => {
+  const outcomes = runs.filter((outcome) => outcome !== undefined)
   const reasonsOf = (kind: "failed" | "cancelled") => {
     const counts = new Map<string, number>()
     for (const outcome of outcomes) {

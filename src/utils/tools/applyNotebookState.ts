@@ -269,7 +269,7 @@ const runAppliedCells = async (
   const runnable = resolved.filter((r) => r.runnable)
   if (runnable.length === 0) return []
   setStatus(AIOperationStatus.RunningCell)
-  const outcomes: (CellRunOutcome | null)[] = runnable.map(() => null)
+  const outcomes = runnable.map((): CellRunOutcome | null | undefined => null)
   const runs = await Promise.all(
     runnable.map(async (r, index): Promise<RunEntry> => {
       try {

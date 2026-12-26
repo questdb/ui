@@ -546,6 +546,8 @@ describe("dispatchTool — notebook tools (happy path)", () => {
     ok: { success: true, queryCount: 1, results: ["success"] },
     error: { success: false, queryCount: 1, results: ["ERROR: boom"] },
     write: { success: false, queryCount: 0, results: [], skipped: "INSERT" },
+    // Only a comment: the runner finds no query in it.
+    comment: { success: false, queryCount: 0, results: [] },
     unclassified: {
       success: false,
       queryCount: 0,
@@ -571,6 +573,8 @@ describe("dispatchTool — notebook tools (happy path)", () => {
       cells: ["markdown"],
       outcome: { cancelled: "Not run: Markdown cells are not executable." },
     },
+    { tool: "run_cell", cells: ["comment"], outcome: { ended: true } },
+    { tool: "add_cell", cells: ["comment"], outcome: { ended: true } },
     {
       tool: "add_cell",
       cells: ["write"],
@@ -604,6 +608,21 @@ describe("dispatchTool — notebook tools (happy path)", () => {
       tool: "apply_notebook_state",
       cells: ["ok", "write", "write"],
       outcome: { cancelled: `2 of 3 cells: ${NO_AUTO_WRITE}` },
+    },
+    {
+      tool: "apply_notebook_state",
+      cells: ["comment", "comment"],
+      outcome: { ended: true },
+    },
+    {
+      tool: "apply_notebook_state",
+      cells: ["comment", "ok", "ok"],
+      outcome: { ended: true },
+    },
+    {
+      tool: "apply_notebook_state",
+      cells: ["comment", "ok", "error"],
+      outcome: { failed: "1 of 2 cells: ERROR: boom" },
     },
     {
       tool: "apply_notebook_state",
