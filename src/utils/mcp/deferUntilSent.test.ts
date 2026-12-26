@@ -10,6 +10,7 @@ import {
 } from "../notebooks/notebookAIBridge"
 import { createNotebookFreshness } from "../notebooks/notebookFreshness"
 import type { Permissions } from "../tools/permissions"
+import { dispatchTool } from "../tools/dispatch"
 import { mcpTools } from "../tools/tools"
 import { createPermissionsNoticeState, deferUntilSent } from "./deferUntilSent"
 import { dispatchMCPTool } from "./dispatchMCPTool"
@@ -49,7 +50,7 @@ afterEach(() => {
 
 // A call on notebook 1, which the agent has read, made after the user granted
 // write and added a cell the agent was not told about.
-const prepareCall = (name: string) => {
+const prepareCall = (name: string, isOriginalConnection = true) => {
   const freshness = createNotebookFreshness()
   freshness.recordRead(1, getBufferActionSeq(1))
   const recordRead = vi.spyOn(freshness, "recordRead")
@@ -82,7 +83,11 @@ const prepareCall = (name: string) => {
       validateSql: () =>
         Promise.resolve({ query: "", columns: [], timestamp: 0 }),
     },
-    { permissionsNotice, userActions, isOriginalConnection: () => true },
+    {
+      permissionsNotice,
+      userActions,
+      isOriginalConnection: () => isOriginalConnection,
+    },
   )
   const dispatch = async () => {
     const result = await dispatchMCPTool(
@@ -142,6 +147,40 @@ describe.each(mcpTools.map(({ name }) => name))("a %s result", (name) => {
         : new Set(["u1"]),
     )
   })
+})
+
+it("leaves the permission notice for the next result when a sent one is an error", async () => {
+  // Given the user granted write, and the agent's next call fails
+  const call = prepareCall("run_query")
+  vi.mocked(dispatchTool).mockResolvedValueOnce({
+    content: "Invalid column: amount",
+    is_error: true,
+  })
+  const failed = await call.dispatch()
+  call.settle(true)
+
+  // When a later call succeeds
+  const succeeded = await call.dispatch()
+  call.settle(true)
+
+  // Then that one carries the notice, once
+  expect(failed).toMatch(/^Invalid column: amount/)
+  expect(succeeded).toMatch(NOTICE)
+  expect(call.permissionsNotice.capture(WRITE).due).toBe(false)
+})
+
+it("keeps the permission notice due after a result sent over a new connection", async () => {
+  // Given a call whose bridge can have cancelled it while the console was
+  // offline
+  const call = prepareCall("run_query", false)
+
+  // When its result, which carries the notice, is sent after the reconnect
+  const text = await call.dispatch()
+  call.settle(true)
+
+  // Then the next result carries it too
+  expect(text).toMatch(NOTICE)
+  expect(call.permissionsNotice.capture(WRITE).due).toBe(true)
 })
 
 it.each([

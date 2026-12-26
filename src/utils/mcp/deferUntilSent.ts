@@ -56,7 +56,8 @@ export const deferUntilSent = (
     permissionsNotice: ReturnType<PermissionsNoticeState["of"]>
     userActions: UserActionDigestSource
     // After reconnect the bridge can have cancelled the request while offline.
-    // A successful replay write alone cannot vouch for a notebook revision.
+    // A successful replay write alone cannot vouch for a notebook revision or
+    // a permission notice.
     isOriginalConnection: () => boolean
   },
 ): { ctx: DispatchContext; settle: (sent: boolean) => void } => {
@@ -86,7 +87,9 @@ export const deferUntilSent = (
         get: getPermissions,
         consumeDirty: () => {
           const notice = sources.permissionsNotice.capture(getPermissions())
-          pending.push(notice.finish)
+          pending.push((sent) =>
+            notice.finish(sent && sources.isOriginalConnection()),
+          )
           return notice.due
         },
       },

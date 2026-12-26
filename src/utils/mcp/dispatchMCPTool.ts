@@ -43,9 +43,9 @@ import {
 
 export type PermissionsRefs = {
   get: () => Permissions
-  // True when permissions changed since the agent was last told; the wrapper
-  // prepends a notice to this result so the model learns mid-session. The
-  // caller counts it as told only once it sends the result (deferUntilSent).
+  // True when permissions changed since the agent was last told. Call it only
+  // for a result that then carries the notice: the caller counts it as told
+  // once it sends the result (deferUntilSent).
   consumeDirty: () => boolean
 }
 
@@ -185,11 +185,9 @@ export const dispatchMCPTool = async (
     mcpNotebookTelemetry(call.name, call.arguments, result),
   )
   if (before.read && !after.read) return errorPayload(READ_DETAILS_WITHHELD)
-  // Suppress dirty-notice on a denial — the deny reason already names
-  // the missing permission.
-  const dirty = ctx.permissions.consumeDirty()
+  // An error starts with its own reason, so the notice waits for a success.
   const withPermsNotice =
-    dirty && !result.isError
+    !result.isError && ctx.permissions.consumeDirty()
       ? prependPermissionsNotice(
           result,
           buildPermissionsUpdatedBlock(ctx.permissions.get()),

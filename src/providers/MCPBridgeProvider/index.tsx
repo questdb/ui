@@ -228,9 +228,10 @@ export const MCPBridgeProvider: React.FC<{ children: React.ReactNode }> = ({
   )
   const permissionsRef = useRef<Permissions>(permissions)
   const getPermissions = useCallback(() => permissionsRef.current, [])
-  // An agent learns of a permission change from the next tool result sent
-  // that sees it. Reset on disconnect and on every new bridge connection so a
-  // prior connection's baseline never suppresses notices on a fresh handshake.
+  // An agent learns of a permission change from the next successful tool
+  // result sent that sees it. Reset on disconnect and on every new bridge
+  // connection so a prior connection's baseline never suppresses notices on a
+  // fresh handshake.
   const permissionsNoticeRef = useRef(createPermissionsNoticeState(permissions))
   const [retryAttempt, setRetryAttempt] = useState(0)
   const [pendingConsent, setPendingConsent] =
