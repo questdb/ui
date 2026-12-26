@@ -1765,6 +1765,11 @@ it.each(
           await waitFor(() =>
             expect(getByHook("diff-status-rejected")).toBeVisible(),
           )
+          // Reject returns to the message box a moment later. Both tabs share
+          // one page here, so it would take what is typed in the second one.
+          await waitFor(() =>
+            expect(getByHook("chat-input-textarea")).toHaveFocus(),
+          )
         }
         await waitFor(() => expect(getByHook("retry-button")).toBeEnabled())
       }
