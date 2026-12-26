@@ -923,6 +923,8 @@ describe("accepting a suggestion from a chat bound to no tab", () => {
         activeTab === "new tab" ? newTab?.id : script,
       )
       expect(calls).toEqual(editorCalls)
+      const events = (await db.events.toArray()).map(({ name }) => name)
+      expect(events.filter((name) => name === "tab.add")).toHaveLength(1)
     },
   )
 })

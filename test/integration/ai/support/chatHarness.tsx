@@ -22,6 +22,7 @@ import { TooltipProvider } from "../../../../src/components/Tooltip"
 import { ToastContainer, toast } from "../../../../src/components/Toast"
 import rootReducer from "../../../../src/store/reducers"
 import { db } from "../../../../src/store/db"
+import * as eventTracker from "../../../../src/modules/ConsoleEventTracker"
 import { aiConversationStore } from "../../../../src/store/aiConversations"
 import { LocalStorageProvider } from "../../../../src/providers/LocalStorageProvider"
 import { AIStatusProvider } from "../../../../src/providers/AIStatusProvider"
@@ -84,8 +85,10 @@ vi.mock("@monaco-editor/react", async (importOriginal) => {
   }
 })
 
-vi.mock("../../../../src/modules/ConsoleEventTracker", () => ({
-  trackEvent: vi.fn(),
+// Events are written to IndexedDB, as with telemetry on, but never sent.
+vi.mock("../../../../src/modules/ConsoleEventTracker/sendPipeline", () => ({
+  startPipeline: () => undefined,
+  stopPipeline: () => undefined,
 }))
 
 // Vitest 1 otherwise retains Node's native storage instead of jsdom's storage.
@@ -355,6 +358,17 @@ beforeEach(async () => {
   await db.ai_conversations.clear()
   await db.ai_conversation_messages.clear()
   await db.ai_message_images.clear()
+  await db.events.clear()
+  await eventTracker.start({
+    id: "test",
+    version: "",
+    os: "",
+    package: "",
+    enabled: true,
+    instance_name: "",
+    instance_type: "",
+    instance_desc: "",
+  })
   Element.prototype.scrollIntoView = vi.fn()
   vi.stubGlobal(
     "ResizeObserver",
@@ -373,6 +387,7 @@ beforeEach(async () => {
 })
 afterEach(() => {
   cleanup()
+  eventTracker.stop()
   toast.dismiss()
   clock = Math.max(clock, Date.now())
   vi.useRealTimers()

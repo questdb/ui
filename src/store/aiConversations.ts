@@ -614,8 +614,8 @@ export const aiConversationStore = {
         db.ai_conversations,
         db.ai_conversation_messages,
         db.ai_message_images,
-        // An Accept can save the editor buffer or add a tab and its event.
-        ...(apply ? [db.buffers, db.events] : []),
+        // An Accept can save the editor buffer or add a tab.
+        ...(apply ? [db.buffers] : []),
       ],
       async () => {
         // Check before replacing either the transcript or any of its side rows.

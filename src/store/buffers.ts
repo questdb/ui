@@ -24,7 +24,6 @@ import { RefreshRate } from "../scenes/Editor/Metrics/utils"
  ******************************************************************************/
 
 import { db } from "./db"
-import { Dexie } from "dexie"
 import { examplePersonalizationReason } from "../utils/examples/examplePersonalization"
 import { endsRunAllLink } from "../utils/notebooks/runAllNotebook"
 import { trackEvent } from "../modules/ConsoleEventTracker"
@@ -292,14 +291,10 @@ export const bufferStore = {
       },
     )
     if (count && reason) {
-      // An agent may call this inside its document transaction, whose table
-      // scope excludes telemetry. Record independently after the write.
-      void Dexie.ignoreTransaction(() =>
-        trackEvent(ConsoleEvent.NOTEBOOK_EXAMPLE_PERSONALIZE, {
-          templateId,
-          reason,
-        }),
-      )
+      void trackEvent(ConsoleEvent.NOTEBOOK_EXAMPLE_PERSONALIZE, {
+        templateId,
+        reason,
+      })
     }
     return count
   },

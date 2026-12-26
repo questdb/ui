@@ -1,4 +1,3 @@
-import { Dexie } from "dexie"
 import { db } from "./db"
 import { trackEvent } from "../modules/ConsoleEventTracker"
 import { ConsoleEvent } from "../modules/ConsoleEventTracker/events"
@@ -17,10 +16,8 @@ export const markTemplateColumnsCustomized = async (
     return buffer.templateId
   })
   if (templateId === undefined) return
-  void Dexie.ignoreTransaction(() =>
-    trackEvent(ConsoleEvent.NOTEBOOK_EXAMPLE_PERSONALIZE, {
-      templateId,
-      reason: "columns",
-    }),
-  )
+  void trackEvent(ConsoleEvent.NOTEBOOK_EXAMPLE_PERSONALIZE, {
+    templateId,
+    reason: "columns",
+  })
 }

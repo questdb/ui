@@ -132,6 +132,52 @@ describe("trackEvent", () => {
     import.meta.env.MODE = originalMode
   })
 
+  it.each([
+    { scope: "without", tables: () => [db.editor_settings] },
+    { scope: "with", tables: () => [db.editor_settings, db.events] },
+  ])(
+    "writes on its own when called inside a transaction $scope the events table",
+    async ({ tables }) => {
+      // Given
+      const originalMode = import.meta.env.MODE
+      import.meta.env.MODE = "production"
+      await start(mockConfig)
+      await db.editor_settings.clear()
+      const saveAndTrack = async (key: string) => {
+        await db.transaction("rw", db.editor_settings, () =>
+          db.editor_settings.add({ key, value: 1 }),
+        )
+        void trackEvent(key)
+      }
+
+      // When one transaction commits and another one fails, each after an
+      // event and a further write
+      const run = (key: string, fail: boolean) =>
+        db.transaction("rw", tables(), async () => {
+          await db.editor_settings.toArray()
+          await saveAndTrack(key)
+          await db.editor_settings.add({ key: `${key} end`, value: 2 })
+          if (fail) throw new Error("refused")
+        })
+      await run("saved", false)
+      await expect(run("refused", true)).rejects.toThrow("refused")
+
+      // Then only the first one's rows are there, and both events
+      expect((await db.editor_settings.toArray()).map((r) => r.key)).toEqual([
+        "saved",
+        "saved end",
+      ])
+      await vi.waitFor(async () =>
+        expect((await db.events.toArray()).map((e) => e.name)).toEqual([
+          "saved",
+          "refused",
+        ]),
+      )
+
+      import.meta.env.MODE = originalMode
+    },
+  )
+
   it("silently drops on IDB write error", async () => {
     const originalMode = import.meta.env.MODE
     import.meta.env.MODE = "production"
