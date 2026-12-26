@@ -1965,9 +1965,11 @@ it("leaves the note about a rejected suggestion out when Retry replaces its repl
 const openStoppedSuggestion = async (agent: ReturnType<typeof mockAgent>) => {
   const buffer = { id: 42, label: "Query", value: "SELECT 0", position: 0 }
   const applied: string[] = []
+  const closePreviewBuffer = vi.fn(() => Promise.resolve())
   editorAdapter.overrides = {
     buffers: [buffer],
     activeBuffer: buffer,
+    closePreviewBuffer,
     applyAISQLChange: ({ newSQL }) => {
       applied.push(newSQL)
       return { success: true, finalQueryKey: createQueryKey(newSQL, 0) }
@@ -1992,7 +1994,7 @@ const openStoppedSuggestion = async (agent: ReturnType<typeof mockAgent>) => {
   renderChat("openai", undefined, localAgentSettings)
   await openChat()
   await waitFor(() => expect(getAllByHook("retry-button")).toHaveLength(2))
-  return { chat, applied }
+  return { chat, applied, closePreviewBuffer }
 }
 const retryInFirstTab = (agent: ReturnType<typeof mockAgent>) =>
   nextAgentPrompt(agent, () => userEvent.click(getAllByHook("retry-button")[0]))
@@ -2119,6 +2121,20 @@ it("offers no Retry of a stopped reply once its query is accepted", async () => 
     await openChat()
     expect(getByHook("diff-status-accepted")).toBeVisible()
     expect(queryByHook("retry-button")).toBeNull()
+  } finally {
+    agent.dispose()
+  }
+})
+
+it("closes the preview of the suggestion that Retry removes", async () => {
+  const agent = mockAgent({ canRead: true, canAccessSchema: true })
+  try {
+    const { closePreviewBuffer } = await openStoppedSuggestion(agent)
+    expect(closePreviewBuffer).not.toHaveBeenCalled()
+    const retried = await retryInFirstTab(agent)
+    expect(closePreviewBuffer).toHaveBeenCalledOnce()
+    retried.ends()
+    await chatIsIdle()
   } finally {
     agent.dispose()
   }
