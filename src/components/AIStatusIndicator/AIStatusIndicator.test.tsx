@@ -215,6 +215,39 @@ describe("the state of a plan and of the turn", () => {
     expect(icons("Completed")).toBe(0)
     expect(icons("Not finished")).toBe(2)
   })
+
+  it.each([
+    { label: "before any step", steps: [], completed: 0 },
+    {
+      label: "in a thought",
+      steps: [AIOperationStatus.Thinking],
+      completed: 1,
+    },
+    {
+      label: "in the text after a thought",
+      steps: [AIOperationStatus.Thinking, AIOperationStatus.GeneratingResponse],
+      completed: 2,
+    },
+  ])(
+    "does not show the step that Stop cut off as completed: $label",
+    ({ steps, completed }) => {
+      // Given
+      turn.history = [
+        AIOperationStatus.Processing,
+        ...steps,
+        AIOperationStatus.Aborted,
+      ].map((type, index) => ({ type, timestamp: index + 1 }))
+
+      // When
+      const icons = show()
+
+      // Then only the steps before it are completed
+      expect(getHook("ai-status-text")).toHaveTextContent("Cancelled")
+      expect(icons("Completed")).toBe(completed * 2)
+      expect(icons("Not finished")).toBe(2)
+      expect(icons("Cancelled")).toBe(2)
+    },
+  )
 })
 
 it("stays dismissed for the rest of a turn and re-shows when steered into the next turn", async () => {

@@ -122,14 +122,16 @@ export const isOpenTool = (op: StatusEntry) =>
   op.args?.callId !== undefined && !hasEnded(op)
 
 // Only a tool call reports its own end: any other step ends when the next one
-// starts. A notice is no step: the reason a reply stopped early follows the
-// step it cut off. Splitting a history into blocks hides the next step, so
-// apply this first.
+// starts. What says that the reply was cut off is no step and ends none: the
+// entry of a Stop, or the notice with the agent's reason. Splitting a history
+// into blocks hides the next step, so apply this first.
 export const endPrecedingSteps = (
   history: OperationHistory,
 ): OperationHistory => {
   const lastStep = history.findLastIndex(
-    (op) => op.transcriptBlock?.kind !== "notice",
+    (op) =>
+      op.type !== AIOperationStatus.Aborted &&
+      op.transcriptBlock?.kind !== "notice",
   )
   return history.map((op, index) =>
     index >= lastStep || op.endedAt !== undefined || isOpenTool(op)
