@@ -64,6 +64,30 @@ describe("slash commands", () => {
     expect(textarea).not.toHaveAttribute("aria-activedescendant")
   })
 
+  it("highlights a command under the pointer only once the pointer moves", async () => {
+    // Given a pointer that rests where the second command appears
+    renderChat()
+    await openChat()
+    await typeInChat("/")
+    const highlighted = () =>
+      screen.getByRole("option", { selected: true }).textContent
+    const effort = getAllByHook("chat-command-option")[1]
+    fireEvent.mouseEnter(effort)
+    expect(highlighted()).toMatch(/^\/model/)
+
+    // When the user moves the pointer, and then the list scrolls under it
+    fireEvent.mouseMove(effort)
+    expect(highlighted()).toMatch(/^\/effort/)
+    await userEvent.keyboard("{ArrowUp}")
+    fireEvent.mouseEnter(effort)
+
+    // Then Enter runs the command the arrow key went to
+    await userEvent.keyboard("{Enter}")
+    expect(
+      await screen.findByRole("combobox", { name: "Search models" }),
+    ).toBeVisible()
+  })
+
   it("opens the model picker for /model, and picks the model it names", async () => {
     // Given
     renderChat()

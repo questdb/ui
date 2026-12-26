@@ -181,7 +181,8 @@ export const SlashCommandMenu = ({
             $active={index === highlighted}
             // The message box keeps the focus.
             onMouseDown={(event) => event.preventDefault()}
-            onMouseEnter={() => onHighlight(index)}
+            // A list that opens or scrolls under a resting pointer enters it too.
+            onMouseMove={() => onHighlight(index)}
             onClick={() => onChoose(command)}
             data-hook="chat-command-option"
           >
