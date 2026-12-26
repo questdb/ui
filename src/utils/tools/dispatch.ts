@@ -15,7 +15,12 @@ import {
   AIOperationStatus,
   type StatusArgs,
 } from "../../providers/AIStatusProvider"
-import { cutOffOutcome, toolErrorDetail, toolStatusOf } from "./toolStatus"
+import {
+  cellRunOutcome,
+  cutOffOutcome,
+  toolErrorDetail,
+  toolStatusOf,
+} from "./toolStatus"
 import {
   backgroundOf,
   bringCellIntoView,
@@ -176,7 +181,6 @@ import {
   updateCellTransition,
   type ViewParts,
   type NotebookTransitionResult,
-  type RunCellSummary,
 } from "../notebooks/notebookController"
 import {
   loadNotebookResultStatusReader,
@@ -190,18 +194,6 @@ import {
   copyNotebookSnapshots,
   deleteCellSnapshot,
 } from "../../store/notebookResults"
-
-// A run whose result was not recorded because the notebook changed under it
-// was interrupted; it did not fail.
-const UNRECORDED_RUN_STEP: Record<
-  NonNullable<RunCellSummary["interruption"]>,
-  string
-> = {
-  cell_changed: "Result not recorded: the cell's SQL changed.",
-  user_changed: "Result not recorded: the notebook changed.",
-  mounted: "Result not recorded: the notebook was opened.",
-  agent_opened: "Result not recorded: the notebook was opened.",
-}
 
 // Runs a transition on the bound notebook (live or passive) — the one path
 // every mutation takes. The transition validates and throws typed errors
@@ -529,45 +521,9 @@ const dispatchToolInner = async (
       (ctrl) => ctrl.runCell(cellId, signal, sql, gate),
       signal,
     )
-    // The tool returns the structured summary even when a query failed.
-    if (
-      !summary.success &&
-      !signal?.aborted &&
-      summary.denied === undefined &&
-      summary.skipped === undefined
-    ) {
-      const error = summary.results.find((result) =>
-        result.startsWith("ERROR:"),
-      )
-      if (
-        !error &&
-        (summary.cancelled !== undefined ||
-          summary.results.includes("cancelled"))
-      ) {
-        // A discarded result can also have zero queries. Only a verified
-        // pre-launch cancellation tells us that nothing ran.
-        setStatus(AIOperationStatus.RunningCell, {
-          cellId,
-          cancelled:
-            summary.queryCount === 0 && !summary.unverified
-              ? "Cell run cancelled before it started."
-              : "Cell run cancelled.",
-        })
-      } else if (!error && summary.interruption !== undefined) {
-        setStatus(AIOperationStatus.RunningCell, {
-          cellId,
-          cancelled: UNRECORDED_RUN_STEP[summary.interruption],
-        })
-      } else {
-        setStatus(AIOperationStatus.RunningCell, {
-          cellId,
-          failed:
-            resolvePermissions().read && error
-              ? toolErrorDetail(error)
-              : "Cell execution failed.",
-        })
-      }
-    }
+    // The tool returns the structured summary even for a cell that did not run.
+    const outcome = cellRunOutcome(summary, resolvePermissions().read)
+    if (outcome) setStatus(AIOperationStatus.RunningCell, outcome)
     return summary
   }
   const routeNotebookTool = <T>(
@@ -1151,6 +1107,9 @@ const dispatchToolInner = async (
         )
         const value = cell?.value ?? null
         if (cell?.type === "markdown") {
+          setStatus(AIOperationStatus.RunningCell, {
+            cancelled: "Not run: Markdown cells are not executable.",
+          })
           return routeNotebookTool(() =>
             Promise.resolve({
               cellId: cell_id,
@@ -1906,7 +1865,7 @@ export const dispatchTool = async (
       outcome = args
       return
     }
-    // add_cell can move on to run_cell within the same invocation.
+    // A call that adds or writes cells can go on to run them.
     if (shown.current && shown.current.status !== status) {
       setStatus(shown.current.status, { ...shown.current.args, ...outcome })
       outcome = { ended: true }

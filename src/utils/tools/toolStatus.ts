@@ -2,7 +2,9 @@ import {
   AIOperationStatus,
   type StatusArgs,
 } from "../../providers/AIStatusProvider"
+import type { RunCellSummary } from "../notebooks/notebookController"
 import { ownValue } from "../ownValue"
+import { runDenialForAgent } from "./agentReadPolicy"
 
 // The status each tool shows while it runs; dispatchTool sets the same ones
 // with the call's details. Shown as soon as the model starts a call, before
@@ -99,4 +101,85 @@ export const toolErrorDetail = (content: string): string => {
   return detail.length > ERROR_DETAIL_LIMIT
     ? `${detail.slice(0, ERROR_DETAIL_LIMIT - 1)}…`
     : detail
+}
+
+// A run whose result was not recorded because the notebook changed under it
+// was interrupted; it did not fail.
+const UNRECORDED_RUN_STEP: Record<
+  NonNullable<RunCellSummary["interruption"]>,
+  string
+> = {
+  cell_changed: "Result not recorded: the cell's SQL changed.",
+  user_changed: "Result not recorded: the notebook changed.",
+  mounted: "Result not recorded: the notebook was opened.",
+  agent_opened: "Result not recorded: the notebook was opened.",
+}
+
+export type CellRunOutcome = { failed: string } | { cancelled: string }
+
+export const cellRunFailure = (
+  canRead: boolean,
+  detail: string | undefined,
+): CellRunOutcome => ({
+  failed:
+    canRead && detail ? toolErrorDetail(detail) : "Cell execution failed.",
+})
+
+// How the step of a cell run ends, for the user: null for a run that
+// succeeded.
+export const cellRunOutcome = (
+  summary: RunCellSummary,
+  canRead: boolean,
+): CellRunOutcome | null => {
+  if (summary.denied !== undefined)
+    return {
+      failed: toolErrorDetail(
+        runDenialForAgent(canRead, summary.denied, summary.deniedCode),
+      ),
+    }
+  if (summary.skipped !== undefined)
+    return {
+      cancelled: "Not run: write statements are never run automatically.",
+    }
+  if (summary.success) return null
+  const error = summary.results.find((result) => result.startsWith("ERROR:"))
+  if (
+    !error &&
+    (summary.cancelled !== undefined || summary.results.includes("cancelled"))
+  )
+    // A discarded result can also have zero queries. Only a verified
+    // pre-launch cancellation tells us that nothing ran.
+    return {
+      cancelled:
+        summary.queryCount === 0 && !summary.unverified
+          ? "Cell run cancelled before it started."
+          : "Cell run cancelled.",
+    }
+  if (!error && summary.interruption !== undefined)
+    return { cancelled: UNRECORDED_RUN_STEP[summary.interruption] }
+  return cellRunFailure(canRead, error)
+}
+
+// One outcome for the step of a call that ran several cells: each reason
+// once, with the number of cells it applies to, failures first.
+export const cellRunsOutcome = (
+  outcomes: (CellRunOutcome | null)[],
+): CellRunOutcome | null => {
+  const reasonsOf = (kind: "failed" | "cancelled") => {
+    const counts = new Map<string, number>()
+    for (const outcome of outcomes) {
+      if (!outcome || !(kind in outcome)) continue
+      const reason = Object.values(outcome)[0]
+      counts.set(reason, (counts.get(reason) ?? 0) + 1)
+    }
+    return Array.from(counts, ([reason, count]) =>
+      outcomes.length === 1
+        ? reason
+        : `${count} of ${outcomes.length} cells: ${reason}`,
+    ).join("\n")
+  }
+  const failed = toolErrorDetail(reasonsOf("failed"))
+  const cancelled = reasonsOf("cancelled")
+  if (failed) return { failed: cancelled ? `${failed}\n${cancelled}` : failed }
+  return cancelled ? { cancelled } : null
 }

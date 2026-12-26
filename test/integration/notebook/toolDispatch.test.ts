@@ -540,6 +540,150 @@ describe("dispatchTool — notebook tools (happy path)", () => {
     },
   )
 
+  const NOT_CLASSIFIED = "VALIDATION_UNAVAILABLE: could not classify SQL."
+  const NO_AUTO_WRITE = "Not run: write statements are never run automatically."
+  const runSummaries: Record<string, RunCellSummary> = {
+    ok: { success: true, queryCount: 1, results: ["success"] },
+    error: { success: false, queryCount: 1, results: ["ERROR: boom"] },
+    write: { success: false, queryCount: 0, results: [], skipped: "INSERT" },
+    unclassified: {
+      success: false,
+      queryCount: 0,
+      results: [],
+      denied: NOT_CLASSIFIED,
+      deniedCode: "classify_failed",
+    },
+  }
+
+  it.each<{
+    tool: "run_cell" | "add_cell" | "apply_notebook_state"
+    cells: string[]
+    canRead?: boolean
+    outcome: Record<string, unknown>
+  }>([
+    {
+      tool: "run_cell",
+      cells: ["unclassified"],
+      outcome: { failed: NOT_CLASSIFIED },
+    },
+    {
+      tool: "run_cell",
+      cells: ["markdown"],
+      outcome: { cancelled: "Not run: Markdown cells are not executable." },
+    },
+    {
+      tool: "add_cell",
+      cells: ["write"],
+      outcome: { cancelled: NO_AUTO_WRITE },
+    },
+    {
+      tool: "add_cell",
+      cells: ["unclassified"],
+      outcome: { failed: NOT_CLASSIFIED },
+    },
+    {
+      tool: "add_cell",
+      cells: ["unclassified"],
+      canRead: false,
+      outcome: {
+        failed:
+          "QuestDB validation request failed. Check the connection and retry.",
+      },
+    },
+    {
+      tool: "apply_notebook_state",
+      cells: ["ok", "ok", "markdown"],
+      outcome: { ended: true },
+    },
+    {
+      tool: "apply_notebook_state",
+      cells: ["write", "markdown"],
+      outcome: { cancelled: NO_AUTO_WRITE },
+    },
+    {
+      tool: "apply_notebook_state",
+      cells: ["ok", "write", "write"],
+      outcome: { cancelled: `2 of 3 cells: ${NO_AUTO_WRITE}` },
+    },
+    {
+      tool: "apply_notebook_state",
+      cells: ["write", "error", "unclassified", "ok"],
+      outcome: {
+        failed: [
+          "1 of 4 cells: ERROR: boom",
+          `1 of 4 cells: ${NOT_CLASSIFIED}`,
+          `1 of 4 cells: ${NO_AUTO_WRITE}`,
+        ].join("\n"),
+      },
+    },
+    {
+      tool: "apply_notebook_state",
+      cells: ["error"],
+      canRead: false,
+      outcome: { failed: "Cell execution failed." },
+    },
+  ])(
+    "$tool ends the step of its runs with why a cell did not run: $cells",
+    async ({ tool, cells, canRead = true, outcome }) => {
+      // Given cells whose runs end this way
+      const texts = cells.map((kind, index) => `${kind} ${index}`)
+      mountLive(
+        1,
+        texts.map((text, index) =>
+          cell(`c${index}`, text, {
+            type: cells[index] === "markdown" ? "markdown" : "sql",
+          }),
+        ),
+        {
+          runCell: (_id, _signal, sql) =>
+            Promise.resolve(runSummaries[sql?.split(" ")[0] ?? ""]),
+        },
+      )
+      const status = vi.fn(noopStatus)
+
+      // When
+      await dispatchTool(
+        tool,
+        {
+          buffer_id: 1,
+          ...(tool === "run_cell" && { cell_id: "c0" }),
+          ...(tool === "add_cell" && { sql: texts[0], run: true }),
+          ...(tool === "apply_notebook_state" && {
+            cells: texts.map((value, index) => ({ id: `c${index}`, value })),
+          }),
+        },
+        makeClient(),
+        status,
+        { ...ALL_GRANTED, read: canRead },
+        dqlValidator,
+      )
+
+      // Then
+      const [type, args] = status.mock.calls.at(-1)!
+      expect(type).toBe(AIOperationStatus.RunningCell)
+      const { callId: _callId, cellId: _cellId, ...ending } = args!
+      expect(ending).toEqual(outcome)
+    },
+  )
+
+  it("apply_notebook_state shows no run when it runs no cell", async () => {
+    mountLive(1, [cell("c", "Note", { type: "markdown" })])
+    const status = vi.fn(noopStatus)
+
+    await dispatchTool(
+      "apply_notebook_state",
+      { buffer_id: 1, cells: [{ id: "c", value: "Note" }] },
+      makeClient(),
+      status,
+      ALL_GRANTED,
+      dqlValidator,
+    )
+
+    expect(new Set(status.mock.calls.map(([type]) => type))).toEqual(
+      new Set([AIOperationStatus.BuildingNotebook]),
+    )
+  })
+
   it("update_cell writes only the value", async () => {
     // Given a named cell
     const { state } = mountLive(1, [cell("c", "SELECT 1", { name: "keep" })])
