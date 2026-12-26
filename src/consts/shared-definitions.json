@@ -864,7 +864,7 @@
                       }
                     },
                     "required": ["y", "value"],
-                    "description": "Only for type 'heatmap': y = the row column (text or a bucket), value = the column that colours each cell; x is x_column. Set both roles when the result has multiple possible columns."
+                    "description": "Only for type 'heatmap': y = the row column (text or a bucket), value = the column that colours each cell; x is x_column. Set both roles when the result has multiple possible columns. Each cell shows the last result row for its x and y pair. To combine rows, use GROUP BY on both columns and aggregate the value in SQL."
                   },
                   "band": {
                     "type": ["object", "null"],
@@ -2475,7 +2475,7 @@
                                 }
                               },
                               "required": ["y", "value"],
-                              "description": "Only for type 'heatmap': y = the row column (text or a bucket), value = the column that colours each cell; x is x_column. Set both roles when the result has multiple possible columns."
+                              "description": "Only for type 'heatmap': y = the row column (text or a bucket), value = the column that colours each cell; x is x_column. Set both roles when the result has multiple possible columns. Each cell shows the last result row for its x and y pair. To combine rows, use GROUP BY on both columns and aggregate the value in SQL."
                             },
                             "band": {
                               "type": ["object", "null"],
