@@ -1623,7 +1623,11 @@ it.each<{
         if (text) expect(screen.getByText(text)).toBeVisible()
       }
       await showsSuggestion()
-      await chatIsIdle()
+      await waitFor(async () =>
+        expect(await savedTranscript(turn.conversationId)).toContain(
+          "avg(price)",
+        ),
+      )
       mounted.unmount()
       agent.dispose()
       agent = mockAgent({ canRead: true, canAccessSchema: true })
