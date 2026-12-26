@@ -504,7 +504,7 @@ describe("the coding agent tab", () => {
     }
   })
 
-  it("asks for no command while a terminal agent connects", async () => {
+  it("keeps the command to chat while a terminal agent connects", async () => {
     // Given
     modelServer()
     agentBridge.status = "connecting"
@@ -520,9 +520,13 @@ describe("the coding agent tab", () => {
 
     // Then
     expect(tab).toHaveAccessibleName("Claude Code Connecting")
-    expect(getByHook("ai-settings-connect-agent")).toHaveTextContent(
-      /^Claude Code connecting…Connecting to Claude Code\.$/,
-    )
+    const panel = within(getByHook("ai-settings-connect-agent"))
+    expect(
+      panel.getByText(
+        "Connecting to Claude Code. To chat here, start Claude Code with this command.",
+      ),
+    ).toBeVisible()
+    expect(panel.getByRole("code")).toHaveTextContent("--agent claude")
   })
 
   it("says that another browser tab has the agent, and removes it only from this one", async () => {

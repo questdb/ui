@@ -18,8 +18,8 @@ export type AgentStatus = {
   chatStatus: string
   // What the settings and the connect dialog say: how to chat here.
   chatLede: string
-  // What the settings and the connect dialog offer for a chat. An agent that
-  // still runs, or is about to connect, must not be started again.
+  // What the settings and the connect dialog offer for a chat. Null while a
+  // chat agent runs or connects: it must not be started again.
   chatAction: "connect" | "restart" | "retry" | null
 }
 
@@ -174,13 +174,14 @@ export const mcpAgentStatusOf = ({
     chatLede,
     chatAction: "connect",
   })
-  // It works, but a chat needs an agent that the console's command starts.
+  // This agent never chats: a chat needs one that the console's command starts.
+  const howToChat = `To chat here, start ${client?.chatAgent?.label ?? "your agent"} with this command.`
   const notInChat = (description: string) =>
     status(
       `${names.label} connected`,
       "Not in chat",
       description,
-      `${names.subject} is connected from your terminal. To chat here, start ${client?.chatAgent?.label ?? "your agent"} with this command.`,
+      `${names.subject} is connected from your terminal. ${howToChat}`,
     )
   if (versionMismatch === "major") {
     return status(
@@ -198,10 +199,12 @@ export const mcpAgentStatusOf = ({
       )
     case "connecting": {
       const text = `Connecting to ${names.inline}.`
-      return {
-        ...status(`${names.label} connecting…`, "Connecting", text, text),
-        chatAction: null,
-      }
+      return status(
+        `${names.label} connecting…`,
+        "Connecting",
+        text,
+        `${text} ${howToChat}`,
+      )
     }
     case "connected":
       return notInChat(`${names.subject} works from your terminal.`)

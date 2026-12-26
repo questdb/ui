@@ -304,42 +304,56 @@ describe("connecting a coding agent", () => {
     },
   )
 
-  it.each([
-    {
-      mode: "chat",
-      pairedAgent: { id: "claude", label: "Claude Code", cwd: "/tmp" },
-      description: "Connecting to Claude Code on your computer.",
-    },
-    {
-      mode: "terminal",
-      pairedAgent: null,
-      description: "Connecting to Claude Code.",
-    },
-  ])(
-    "asks for no command while the $mode agent connects again",
-    ({ mode, pairedAgent, description }) => {
-      // Given "Try again" is connecting
-      offlineBridge.status = "connecting"
-      offlineBridge.pairedAgent = pairedAgent
-      offlineBridge.mcpClient =
-        mode === "terminal" ? mcpClientOf("claude-code") : null
+  it("asks for no command while the chat agent connects again", () => {
+    // Given "Try again" is connecting
+    offlineBridge.status = "connecting"
+    offlineBridge.pairedAgent = {
+      id: "claude",
+      label: "Claude Code",
+      cwd: "/tmp",
+    }
 
-      // When
-      renderComponent(
-        <ConnectCodingAgentDialog
-          open
-          onOpenChange={vi.fn()}
-          chatAgent={null}
-        />,
-      )
+    // When
+    renderComponent(
+      <ConnectCodingAgentDialog open onOpenChange={vi.fn()} chatAgent={null} />,
+    )
+
+    // Then
+    const dialog = screen.getByRole("alertdialog")
+    expect(dialog).toHaveAccessibleName("Claude Code connecting…")
+    expect(dialog).toHaveAccessibleDescription(
+      "Connecting to Claude Code on your computer.",
+    )
+    expect(within(dialog).queryByRole("code")).not.toBeInTheDocument()
+  })
+
+  it("keeps the command while the user quits the terminal agent to run it", () => {
+    // Given the dialog, open while the agent works from the terminal
+    const client = mcpClientOf("claude-code")
+    offlineBridge.mcpClient = client
+    offlineBridge.status = "connected"
+    const dialog = () => (
+      <ConnectCodingAgentDialog
+        open
+        onOpenChange={vi.fn()}
+        chatAgent={client?.chatAgent ?? null}
+      />
+    )
+    const { rerender } = renderComponent(dialog())
+    const shown = screen.getByRole("alertdialog").textContent
+    expect(screen.getByRole("code").textContent).toBe(
+      connectCommandOf(thisConsole(), "npx", "claude"),
+    )
+
+    for (const status of ["reconnecting", "disconnected"] as const) {
+      // When the connection is lost, and then given up
+      offlineBridge.status = status
+      rerender(dialog())
 
       // Then
-      const dialog = screen.getByRole("alertdialog")
-      expect(dialog).toHaveAccessibleName("Claude Code connecting…")
-      expect(dialog).toHaveAccessibleDescription(description)
-      expect(within(dialog).queryByRole("code")).not.toBeInTheDocument()
-    },
-  )
+      expect(screen.getByRole("alertdialog").textContent).toBe(shown)
+    }
+  })
 
   it("auto-closes when the bridge transitions to connected while open", () => {
     // Given the dialog is open while disconnected

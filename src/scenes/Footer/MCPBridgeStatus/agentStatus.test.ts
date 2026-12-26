@@ -247,7 +247,7 @@ describe("agentStatusOf", () => {
     [
       "Claude Code connecting…",
       "Connecting",
-      null,
+      "connect",
       { ...terminal, status: "connecting" as const },
       null,
     ],
