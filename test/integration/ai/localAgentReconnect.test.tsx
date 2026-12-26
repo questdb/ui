@@ -2696,13 +2696,15 @@ it.each(["context preparation", "beginTurn"] as const)(
     })
 
     const pause = gate()
-    const entered = gate()
+    // Not a gate: its act() would still be open when the lines after
+    // `await entered.promise` start theirs, and React then stops rendering.
+    const entered = Promise.withResolvers<void>()
     if (window === "context preparation") {
       const originalBuild = notebookSnapshot.buildSnapshot
       vi.spyOn(notebookSnapshot, "buildSnapshot").mockImplementationOnce(
         async (...args) => {
           const result = await originalBuild(...args)
-          void entered.release()
+          entered.resolve()
           await pause.promise
           return result
         },
@@ -2713,7 +2715,7 @@ it.each(["context preparation", "beginTurn"] as const)(
       vi.spyOn(aiConversationStore, "openSnapshot").mockImplementationOnce(
         async (...args) => {
           const result = await originalOpen(...args)
-          void entered.release()
+          entered.resolve()
           await pause.promise
           return result
         },
