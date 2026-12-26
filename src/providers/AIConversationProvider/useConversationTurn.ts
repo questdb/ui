@@ -40,7 +40,10 @@ export type TurnRequest =
   | Exclude<AIFlowConfig, { type: "chat" }>
   | Omit<
       Extract<AIFlowConfig, { type: "chat" }>,
-      "conversationHistory" | "isFirstMessage"
+      | "conversationHistory"
+      | "isFirstMessage"
+      | "currentSQL"
+      | "currentSQLAccess"
     >
 
 type TurnOptions = {
@@ -116,15 +119,11 @@ export const useConversationTurn = () => {
               ...config,
               conversationHistory: history,
               isFirstMessage: !history.some((m) => m.role === "assistant"),
-              ...(config.currentSQL
-                ? { currentSQL: config.currentSQL }
-                : {
-                    currentSQL: trimSemicolonForDisplay(meta.currentSQL),
-                    currentSQLAccess: {
-                      readAccess: meta.currentSQLReadAccess,
-                      schemaAccess: meta.currentSQLSchemaAccess,
-                    },
-                  }),
+              currentSQL: trimSemicolonForDisplay(meta.currentSQL),
+              currentSQLAccess: {
+                readAccess: meta.currentSQLReadAccess,
+                schemaAccess: meta.currentSQLSchemaAccess,
+              },
             }
           : { ...config, conversationHistory: history }
 

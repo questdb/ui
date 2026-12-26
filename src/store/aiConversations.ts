@@ -258,12 +258,15 @@ export const resolveCurrentSQLAfterRemoval = (
   ) {
     return undefined
   }
-  // Without an Accept since, an undecided suggestion is still the current
-  // query, and a rejected one left the accepted query as it was.
-  const [left, now] = removed.isRejected
-    ? [removed.previousSQL, getQueryInfoFromKey(meta.queryKey).queryText]
-    : [removed.sql, meta.currentSQL]
-  if (normalizeQueryText(left ?? "") !== normalizeQueryText(now ?? ""))
+  // Without an Accept since, also of this suggestion in another tab, the
+  // accepted query is the same, and an undecided suggestion still the current.
+  const isSame = (before = "", now = "") =>
+    normalizeQueryText(before) === normalizeQueryText(now)
+  const { queryText: acceptedSQL } = getQueryInfoFromKey(meta.queryKey)
+  if (
+    !isSame(removed.previousSQL, acceptedSQL) ||
+    (!removed.isRejected && !isSame(removed.sql, meta.currentSQL))
+  )
     return undefined
   const { currentSQL, currentSQLReadAccess, currentSQLSchemaAccess } =
     removed.replacedCurrentSQL

@@ -1615,6 +1615,12 @@ describe("ConversationSession", () => {
       restored: { currentSQL: "SELECT 3", currentSQLReadAccess: "granted" },
     },
     {
+      state: "one that another tab accepted, not seen here, stays",
+      removed: {},
+      accepted: "SELECT 42",
+      restored: { currentSQL: "SELECT 42;", currentSQLReadAccess: "granted" },
+    },
+    {
       state: "a query accepted after a rejected one stays",
       removed: { isRejected: true },
       accepted: "SELECT 3",

@@ -2135,6 +2135,40 @@ it("offers no Retry of a stopped reply once its query is accepted", async () => 
   }
 })
 
+it.each([{ suggestsToo: true }, { suggestsToo: false }])(
+  "asks a second Retry about the query that another tab accepted during the first one (which suggested one: $suggestsToo)",
+  async ({ suggestsToo }) => {
+    // Given a Retry that fails after another tab accepted the replaced query
+    const agent = mockAgent({ canRead: true, canAccessSchema: true })
+    try {
+      await openStoppedSuggestion(agent)
+      const failed = await retryInFirstTab(agent)
+      if (suggestsToo) suggestQuery(agent, failed.conversationId, PRICES)
+      await userEvent.click(getAllByHook("message-action-accept").at(-1)!)
+      await waitFor(() =>
+        expect(getByHook("diff-status-accepted")).toBeVisible(),
+      )
+      failed.ends({ outcome: "failed", error: "Rate limit." })
+      await screen.findByText("Rate limit.")
+      await waitFor(() => expect(getByHook("retry-button")).toBeEnabled())
+
+      // When the user retries again, and that reply suggests nothing
+      const retried = await retryInFirstTab(agent)
+      retried.ends()
+      await chatIsIdle()
+      const next = await nextAgentPrompt(agent, () => sendMessage("And now?"))
+      next.ends()
+      await chatIsIdle()
+
+      // Then both prompts are about the accepted query
+      expect(retried.text).toContain("Current SQL query:\n```sql\nSELECT 5\n")
+      expect(next.text).toMatch(/Current canonical SQL.*\nSELECT 5\n/)
+    } finally {
+      agent.dispose()
+    }
+  },
+)
+
 it("closes the preview of the suggestion that Retry removes", async () => {
   const agent = mockAgent({ canRead: true, canAccessSchema: true })
   try {

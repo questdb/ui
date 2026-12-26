@@ -1290,7 +1290,6 @@ const AIChatWindow: React.FC = () => {
                 : withheldContextNotice(access)),
             ...(userMessage.images?.length && { images: userMessage.images }),
             ...(userMessage.agentCommand && { agentCommand: true }),
-            currentSQL: userMessage.sql,
           }
         }
       }
