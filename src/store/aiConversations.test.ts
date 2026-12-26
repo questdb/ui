@@ -1531,6 +1531,78 @@ describe("ConversationSession", () => {
     )
   })
 
+  it.each([
+    {
+      state: "an undecided one gives way to the query before it",
+      removed: {},
+      restored: { currentSQL: "SELECT 2", currentSQLReadAccess: "restricted" },
+    },
+    {
+      state: "so does a rejected one",
+      removed: { isRejected: true },
+      currentSQL: "SELECT 1",
+      restored: { currentSQL: "SELECT 2", currentSQLReadAccess: "restricted" },
+    },
+    {
+      state: "an accepted one stays",
+      removed: { isAccepted: true },
+      restored: { currentSQL: "SELECT 42;", currentSQLReadAccess: "granted" },
+    },
+    {
+      state: "a query accepted after an undecided one stays",
+      removed: {},
+      accepted: "SELECT 3",
+      currentSQL: "SELECT 3",
+      restored: { currentSQL: "SELECT 3", currentSQLReadAccess: "granted" },
+    },
+    {
+      state: "a query accepted after a rejected one stays",
+      removed: { isRejected: true },
+      accepted: "SELECT 3",
+      currentSQL: "SELECT 3",
+      restored: { currentSQL: "SELECT 3", currentSQLReadAccess: "granted" },
+    },
+  ])(
+    "restores the chat's query when Retry removes a suggestion: $state",
+    async ({
+      removed,
+      restored,
+      accepted = "SELECT 1",
+      currentSQL = "SELECT 42;",
+    }) => {
+      // Given a chat whose last reply suggested a query in place of another
+      await aiConversationStore.saveConversation({
+        ...conversation("chat", [
+          userMessage("u"),
+          {
+            ...assistantMessage("removed"),
+            sql: "SELECT 42;",
+            previousSQL: "SELECT 1",
+            replacedCurrentSQL: {
+              currentSQL: "SELECT 2",
+              currentSQLReadAccess: "restricted",
+            },
+            ...removed,
+          },
+        ]),
+        queryKey: createQueryKey(accepted, 0),
+        currentSQL,
+        currentSQLReadAccess: "granted",
+      })
+      const basedOn = await aiConversationStore.openMessages("chat")
+
+      // When a retry replaces that reply with one that suggests nothing
+      await aiConversationStore.saveMessages(
+        "chat",
+        [userMessage("retry"), assistantMessage("new")],
+        { basedOn },
+      )
+
+      // Then
+      expect(await aiConversationStore.getMeta("chat")).toMatchObject(restored)
+    },
+  )
+
   it("clears previous currentSQL access markers when a winning unstamped pendingSQL has undefined provenance", async () => {
     // Given a persisted chat whose currentSQL previously had restricted provenance
     await aiConversationStore.saveConversation({

@@ -110,6 +110,7 @@ const startTurn = (abortSignal?: AbortSignal) => {
     onTextChunk: vi.fn(),
     onThinkingChunk: vi.fn(),
     onNotice: vi.fn(),
+    onSuggestedQuery: vi.fn(),
   }
   const turn = runLocalAgentTurn({
     channel: activeChannel,
@@ -1171,35 +1172,26 @@ describe("runLocalAgentTurn", () => {
     },
   )
 
-  it("returns the query the agent last suggested, formatted, as the answer's SQL", async () => {
+  it("reports each query the agent suggests at once, formatted, and none that is blank", () => {
     // Given a running turn
     vi.stubGlobal("localStorage", { getItem: () => null })
     const bridge = createFakeBridge()
     const { channel } = connectChannel(bridge.client)
     activeChannel = channel
-    const { turn } = startTurn()
+    const { streaming } = startTurn()
     const call = channel.captureToolRequest(bridge.client, CONVERSATION_ID)
     const suggest = call?.stopped === false ? call.onSuggestedQuery : undefined
 
-    // When the agent suggests a query, then a better one, and ends the turn
-    suggest?.("SELECT * FROM trade")
+    // When the agent suggests a query, then a blank and a better one
+    suggest?.("SELECT 1")
+    suggest?.(" ")
     suggest?.("SELECT * FROM trades WHERE price > 1")
-    bridge.update({
-      kind: "message_chunk",
-      messageId: "m1",
-      text: "The table is trades.",
-    })
-    bridge.endTurn({
-      outcome: "completed",
-      stopReason: "end_turn",
-      usage: null,
-    })
 
-    // Then the answer suggests the last one, laid out as Accept writes it
-    await expect(turn).resolves.toEqual({
-      sql: "SELECT *\nFROM trades\nWHERE price > 1;",
-      explanation: "The table is trades.",
-    })
+    // Then the reply has them before it ends, laid out as Accept writes them
+    expect(streaming.onSuggestedQuery.mock.calls).toEqual([
+      ["SELECT 1;"],
+      ["SELECT *\nFROM trades\nWHERE price > 1;"],
+    ])
   })
 
   it("sends a cancel to the bridge and resolves as aborted when the user stops the turn", async () => {

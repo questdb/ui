@@ -13,6 +13,7 @@ import {
 } from "../providers/AIConversationProvider/utils"
 import {
   getQueryInfoFromKey,
+  normalizeQueryText,
   type QueryKey,
 } from "../scenes/Editor/Monaco/utils"
 import type {
@@ -226,6 +227,37 @@ export const resolveCurrentSQLAfterRejection = (
         currentSQLReadAccess: "restricted",
         currentSQLSchemaAccess: "restricted",
       }
+}
+
+// Retry removes a reply with its suggestion. The chat then goes back to the
+// query it had before, unless the user accepted one since.
+export const resolveCurrentSQLAfterRemoval = (
+  meta: ConversationMeta,
+  saved: ConversationMessage[],
+  next: ConversationMessage[],
+): ResolvedCurrentSQL | undefined => {
+  const removed = saved.findLast(hasNonEmptySQL)
+  if (
+    !removed?.replacedCurrentSQL ||
+    removed.isAccepted ||
+    next.some(({ id }) => id === removed.id)
+  ) {
+    return undefined
+  }
+  // Without an Accept since, an undecided suggestion is still the current
+  // query, and a rejected one left the accepted query as it was.
+  const [left, now] = removed.isRejected
+    ? [removed.previousSQL, getQueryInfoFromKey(meta.queryKey).queryText]
+    : [removed.sql, meta.currentSQL]
+  if (normalizeQueryText(left ?? "") !== normalizeQueryText(now ?? ""))
+    return undefined
+  const { currentSQL, currentSQLReadAccess, currentSQLSchemaAccess } =
+    removed.replacedCurrentSQL
+  return {
+    currentSQL: currentSQL ?? "",
+    currentSQLReadAccess,
+    currentSQLSchemaAccess,
+  }
 }
 
 // Mirror Dexie table.update() semantics: undefined deletes the property.
@@ -595,7 +627,8 @@ export const aiConversationStore = {
           ...sql,
           ...(resolveCurrentSQL
             ? resolveCurrentSQL(meta, next)
-            : pendingSQLPatch),
+            : (pendingSQLPatch ??
+              (saved && resolveCurrentSQLAfterRemoval(meta, saved, next)))),
           ...target,
           hasMessages: next.length > 0,
           messagesRevision: revision,

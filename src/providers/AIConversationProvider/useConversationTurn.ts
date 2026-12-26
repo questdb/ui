@@ -9,6 +9,7 @@ import {
 } from "../../utils/ai/executeAIFlow"
 import { trimSemicolonForDisplay } from "./utils"
 import { projectConversationTurns } from "../../utils/ai/turnView"
+import { resolveCurrentSQLAfterRemoval } from "../../store/aiConversations"
 import { receiptsOf } from "../../utils/localAgent/priorConversation"
 import type { ConversationMessage } from "./types"
 
@@ -104,6 +105,10 @@ export const useConversationTurn = () => {
       const retried = turn.messages.find(
         ({ id, role }) => role === "user" && replaceOnRetry?.has(id),
       )
+      const meta = {
+        ...turn.meta,
+        ...resolveCurrentSQLAfterRemoval(turn.meta, turn.messages, history),
+      }
       const retriedReceipts = retried ? receiptsOf(retried) : []
       const prepared: AIFlowConfig =
         config.type === "chat"
@@ -114,10 +119,10 @@ export const useConversationTurn = () => {
               ...(config.currentSQL
                 ? { currentSQL: config.currentSQL }
                 : {
-                    currentSQL: trimSemicolonForDisplay(turn.meta.currentSQL),
+                    currentSQL: trimSemicolonForDisplay(meta.currentSQL),
                     currentSQLAccess: {
-                      readAccess: turn.meta.currentSQLReadAccess,
-                      schemaAccess: turn.meta.currentSQLSchemaAccess,
+                      readAccess: meta.currentSQLReadAccess,
+                      schemaAccess: meta.currentSQLSchemaAccess,
                     },
                   }),
             }

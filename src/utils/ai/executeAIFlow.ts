@@ -555,6 +555,8 @@ type ProcessResultConfig = {
   callbacks: AIFlowCallbacks
   // The user replaced this answer with a new message.
   steered?: boolean
+  // The agent suggested a query, which finishTranscript adds to the answer.
+  hasSuggestion: boolean
 }
 
 function processResult(config: ProcessResultConfig): AIFlowResult {
@@ -566,6 +568,7 @@ function processResult(config: ProcessResultConfig): AIFlowResult {
     streamingAssistantMessageId,
     callbacks,
     steered,
+    hasSuggestion,
   } = config
 
   if (isAiAssistantError(response) && response.type === "aborted" && steered) {
@@ -631,7 +634,12 @@ function processResult(config: ProcessResultConfig): AIFlowResult {
     })
   }
 
-  if (type === "fix" && !hasSQLInResult && !response.explanation) {
+  if (
+    type === "fix" &&
+    !hasSQLInResult &&
+    !hasSuggestion &&
+    !response.explanation
+  ) {
     callbacks.updateMessage(conversationId, anchorMessageId, {
       error: "No fixed query or explanation received from AI Assistant",
     })
@@ -994,6 +1002,7 @@ export async function executeAIFlow(
   let streamedTextEnd = 0
   let contentTimestamp = 0
   let getQuestionTranscript: (() => string) | undefined
+  let suggestedSQL: string | undefined
 
   let rafId = 0
   let hasPendingStreamingUpdate = false
@@ -1100,6 +1109,9 @@ export async function executeAIFlow(
     onContextUsage: (contextUsage) => {
       if (!ownsLiveFlow()) return
       callbacks.updateMessage(conversationId, anchorMessageId, { contextUsage })
+    },
+    onSuggestedQuery: (sql) => {
+      if (ownsLiveFlow()) suggestedSQL = sql
     },
     onBeforeStream: () => {
       if (!ownsLiveFlow()) return
@@ -1371,7 +1383,10 @@ export async function executeAIFlow(
       resolvedToolCallIds,
       toolResultMessages,
     })
+    // Every ending comes here. Not earlier: until then the user can still
+    // decide on an earlier suggestion, which changes what this one compares to.
     callbacks.updateMessage(conversationId, anchorMessageId, {
+      ...(suggestedSQL !== undefined && { sql: suggestedSQL }),
       turnDurationMs: Math.round(performance.now() - turnStartedAt),
     })
     // Stop can replace the operation signal while the final save is pending.
@@ -1423,6 +1438,7 @@ export async function executeAIFlow(
       streamingAssistantMessageId,
       callbacks,
       steered: abortSignal?.reason === STEERED_ABORT_REASON,
+      hasSuggestion: suggestedSQL !== undefined,
     })
     closeOpenToolCalls()
     stoppedTranscript = finishTranscript()
@@ -1623,6 +1639,7 @@ export async function executeAIFlow(
         streamingAssistantMessageId,
         callbacks,
         steered: abortSignal?.reason === STEERED_ABORT_REASON,
+        hasSuggestion: suggestedSQL !== undefined,
       })
 
     if (!flowResult.success) {

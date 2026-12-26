@@ -59,7 +59,7 @@ import { trackEvent } from "../../modules/ConsoleEventTracker"
 import { ConsoleEvent } from "../../modules/ConsoleEventTracker/events"
 import { toastScriptRunning } from "../EditorProvider/scriptRunningToast"
 import { planSuggestionApply, suggestionTabOf } from "./suggestionTarget"
-import { isUnchangedSuggestion } from "./utils"
+import { isUnchangedSuggestion, REJECTION_NOTE } from "./utils"
 
 export type AcceptSuggestionParams = {
   conversationId: ConversationId
@@ -711,8 +711,15 @@ export const AIConversationProvider: React.FC<{
                 : next.schemaAccess,
             }
           }
+          const { currentSQL, currentSQLReadAccess, currentSQLSchemaAccess } =
+            session.shownMeta(meta)
           return {
             ...next,
+            replacedCurrentSQL: {
+              currentSQL,
+              currentSQLReadAccess,
+              currentSQLSchemaAccess,
+            },
             previousSQL: acceptedSQL,
             ...(queryKeyReadAccess !== undefined && {
               previousSQLReadAccess: queryKeyReadAccess,
@@ -1325,7 +1332,7 @@ export const AIConversationProvider: React.FC<{
       await saveTranscript(conversationId, true, {
         suggestion,
         field: "isRejected",
-        note: "User rejected your latest change. Please use the previous version as the base for future modifications.",
+        note: REJECTION_NOTE,
         sql: {
           resolveCurrentSQL: (committedMeta, next) =>
             resolveCurrentSQLAfterRejection(committedMeta, next, suggestion),

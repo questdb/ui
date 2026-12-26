@@ -57,6 +57,12 @@ export type ConversationMessage = Message & {
   // Missing markers on legacy messages do not prove a restriction.
   previousSQLReadAccess?: "granted" | "restricted"
   previousSQLSchemaAccess?: "granted" | "restricted"
+  // The chat's current query until this suggestion took its place. It can be an
+  // undecided suggestion, unlike previousSQL. Retry goes back to it.
+  replacedCurrentSQL?: Pick<
+    AIConversation,
+    "currentSQL" | "currentSQLReadAccess" | "currentSQLSchemaAccess"
+  >
   isRejected?: boolean
   contentTimestamp?: number // When text content started streaming
   isAccepted?: boolean

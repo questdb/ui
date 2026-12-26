@@ -13,6 +13,9 @@ export const isUnchangedSuggestion = ({
   previousSQL !== undefined &&
   normalizeQueryText(sql) === normalizeQueryText(previousSQL)
 
+export const REJECTION_NOTE =
+  "User rejected your latest change. Please use the previous version as the base for future modifications."
+
 // Saved summaries, including those from older builds, have this envelope.
 const SUMMARY_PREFIX = "## PREVIOUS CONVERSATION SUMMARY:\n\n"
 const SUMMARY_SUFFIX =

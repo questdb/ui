@@ -429,8 +429,6 @@ export const runLocalAgentTurn = async ({
   let promptSentAt: number | null = null
   const { handleUpdate, handleStatus, reply, contextUsage } =
     createUpdateHandler(setStatus, streaming, abortSignal, channel)
-  // The answer shows the agent's last suggest_query as its suggested change.
-  let suggestedSql = ""
   const prompt: LocalAgentPrompt = {
     conversationId,
     text: userMessage,
@@ -446,8 +444,10 @@ export const runLocalAgentTurn = async ({
     onSessionReplaced,
     onUpdate: handleUpdate,
     onToolStatus: handleStatus,
+    // Formatted, as an API model's suggestion is and as Accept writes it: the
+    // chat then recognizes a query the user already accepted.
     onSuggestedQuery: (sql) => {
-      suggestedSql = sql
+      if (sql.trim()) streaming.onSuggestedQuery?.(normalizeSql(sql))
     },
   }
   let result = await channel.prompt({
@@ -510,9 +510,7 @@ export const runLocalAgentTurn = async ({
   // each their own way, so those are not shown.
   const usage = contextUsage()
   return {
-    // Formatted, as an API model's suggestion is and as Accept writes it: the
-    // chat then recognizes a query the user already accepted.
-    sql: suggestedSql.trim() ? normalizeSql(suggestedSql) : null,
+    sql: null,
     explanation: reply(),
     ...(result.stopReason !== "end_turn" && { incomplete: true }),
     ...(usage && { contextUsage: usage }),

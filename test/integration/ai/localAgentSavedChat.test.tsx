@@ -16,10 +16,12 @@ import {
   renderChat,
   seedChat,
   sendMessage,
+  settingsWithRead,
   waitForAgentPrompt,
 } from "./support/chatHarness"
 import { dispatchedFirst } from "./support/dispatchedFirst"
 import { useAIConversationActions } from "../../../src/providers/AIConversationProvider"
+import { REJECTION_NOTE } from "../../../src/providers/AIConversationProvider/utils"
 import {
   useEditor,
   type EditorContext,
@@ -1482,4 +1484,479 @@ it("withholds canonical SQL from a privileged suggest_query turn when handing ov
   } finally {
     privileged.dispose()
   }
+})
+
+const PRICES = "SELECT avg(price) FROM trades"
+const suggestQuery = (
+  agent: ReturnType<typeof mockAgent>,
+  conversationId: string,
+  sql: string,
+) => {
+  const call = agent.tool(conversationId)
+  if (!call || call.stopped) throw new Error("Expected a live turn")
+  act(() => call.onSuggestedQuery?.(sql))
+}
+const agentPrompts = (agent: ReturnType<typeof mockAgent>) =>
+  agent.sent.filter((frame) => frame.type === "agent_prompt")
+const nextAgentPrompt = async (
+  agent: ReturnType<typeof mockAgent>,
+  send: () => Promise<void>,
+) => {
+  const before = agentPrompts(agent).length
+  await send()
+  await waitFor(() => expect(agentPrompts(agent)).toHaveLength(before + 1))
+  const prompt = agentPrompts(agent).at(-1)!
+  const { v, conversationId, turnId } = prompt
+  const turn = { v, conversationId, turnId }
+  return {
+    conversationId,
+    text: prompt.prompt
+      .map((block) => (block.type === "text" ? block.text : ""))
+      .join("\n"),
+    says: (text: string) =>
+      act(() =>
+        agent.deliver({
+          ...turn,
+          type: "agent_update",
+          update: { kind: "message_chunk", messageId: turnId, text },
+        }),
+      ),
+    ends: (
+      result: Extract<
+        AgentOutboundMessage,
+        { type: "agent_turn_end" }
+      >["result"] = {
+        outcome: "completed",
+        stopReason: "end_turn",
+        usage: null,
+      },
+    ) => act(() => agent.deliver({ ...turn, type: "agent_turn_end", result })),
+  }
+}
+const chatIsIdle = () =>
+  waitFor(() => expect(getByHook("chat-window-history")).toBeEnabled())
+
+type RunningTurn = Awaited<ReturnType<typeof nextAgentPrompt>>
+const CANCELLED = {
+  outcome: "completed",
+  stopReason: "cancelled",
+  usage: null,
+} as const
+
+it.each<{
+  ending: string
+  text: string | null
+  end: (
+    turn: RunningTurn,
+    agent: ReturnType<typeof mockAgent>,
+  ) => void | Promise<void>
+}>([
+  { ending: "ends", text: "Averaged.", end: (turn) => turn.ends() },
+  { ending: "ends without any text", text: null, end: (turn) => turn.ends() },
+  {
+    ending: "reaches a limit",
+    text: "Averaged.",
+    end: (turn) =>
+      turn.ends({
+        outcome: "completed",
+        stopReason: "max_tokens",
+        usage: null,
+      }),
+  },
+  {
+    ending: "is stopped",
+    text: "Averaged.",
+    end: async (turn) => {
+      await userEvent.click(getByHook("chat-stop-button"))
+      turn.ends(CANCELLED)
+    },
+  },
+  {
+    ending: "is stopped without any text",
+    text: null,
+    end: async (turn) => {
+      await userEvent.click(getByHook("chat-stop-button"))
+      turn.ends(CANCELLED)
+    },
+  },
+  {
+    ending: "fails",
+    text: "Averaged.",
+    end: (turn) => turn.ends({ outcome: "failed", error: "Rate limit." }),
+  },
+  {
+    ending: "loses its agent",
+    text: "Averaged.",
+    end: (_turn, agent) => act(() => agent.dispose()),
+  },
+])(
+  "keeps the query the agent suggested last when the reply $ending",
+  async ({ text, end }) => {
+    // Given an agent that suggested two queries and goes on
+    let agent = mockAgent({ canRead: true, canAccessSchema: true })
+    try {
+      const mounted = renderChat("openai", undefined, localAgentSettings)
+      await openChat()
+      const turn = await nextAgentPrompt(agent, () => sendMessage("Average it"))
+      suggestQuery(agent, turn.conversationId, "SELECT 1")
+      suggestQuery(agent, turn.conversationId, PRICES)
+      if (text) {
+        turn.says(text)
+        await screen.findByText(text)
+      }
+      expect(queryByHook("inline-diff-container")).toBeNull()
+
+      // When
+      await end(turn, agent)
+
+      // Then the reply shows the last one with Accept and Reject, also in the
+      // saved chat
+      const showsSuggestion = async () => {
+        await waitFor(() =>
+          expect(getByHook("message-action-accept")).toBeEnabled(),
+        )
+        expect(getByHook("message-action-reject")).toBeEnabled()
+        expect(getByHook("inline-diff-container")).toHaveTextContent(
+          /avg\(price\)/,
+        )
+        expect(getByHook("ai-chat-window")).not.toHaveTextContent("SELECT 1")
+        if (text) expect(screen.getByText(text)).toBeVisible()
+      }
+      await showsSuggestion()
+      await chatIsIdle()
+      mounted.unmount()
+      agent.dispose()
+      agent = mockAgent({ canRead: true, canAccessSchema: true })
+      renderChat("openai", undefined, localAgentSettings)
+      await openChat()
+      await showsSuggestion()
+
+      // And it is the query the next message is about
+      const next = await nextAgentPrompt(agent, () => sendMessage("Add volume"))
+      expect(next.text).toMatch(
+        /Current canonical SQL.*\nSELECT avg\(price\)\nFROM trades/,
+      )
+      expect(getByHook("diff-status-followed-up")).toBeVisible()
+      next.ends()
+      await chatIsIdle()
+    } finally {
+      agent.dispose()
+    }
+  },
+)
+
+it("keeps the query of a reply that Send now replaced", async () => {
+  // Given an agent that suggested a query and goes on, and a queued message
+  const agent = mockAgent({ canRead: true, canAccessSchema: true })
+  try {
+    renderChat("openai", undefined, localAgentSettings)
+    await openChat()
+    const turn = await nextAgentPrompt(agent, () => sendMessage("Average it"))
+    suggestQuery(agent, turn.conversationId, PRICES)
+    turn.says("Next, ")
+    await sendMessage("Add volume")
+
+    // When
+    const next = await nextAgentPrompt(agent, async () => {
+      await userEvent.click(
+        await screen.findByRole("button", { name: "Send now" }),
+      )
+      turn.ends(CANCELLED)
+    })
+
+    // Then the replaced reply shows it, and the next prompt is about it
+    expect(getByHook("inline-diff-container")).toHaveTextContent("Followed up")
+    expect(screen.getByText("Interrupted")).toBeVisible()
+    expect(next.text).toMatch(
+      /Current canonical SQL.*\nSELECT avg\(price\)\nFROM trades/,
+    )
+    next.ends()
+    await chatIsIdle()
+    const saved = await aiConversationStore.getMessages(turn.conversationId)
+    expect(saved[1]).toMatchObject({
+      interrupted: "replaced",
+      sql: expect.stringContaining("avg(price)") as string,
+    })
+  } finally {
+    agent.dispose()
+  }
+})
+
+it.each(
+  [
+    {
+      chat: "a chat without a query",
+      queryKey: undefined,
+      messages: [],
+      before: null,
+    },
+    {
+      chat: "a chat with an earlier suggestion",
+      queryKey: undefined,
+      messages: [
+        { id: "q", role: "user" as const, content: "Select 1", timestamp: 1 },
+        {
+          id: "a",
+          role: "assistant" as const,
+          content: "Try this.",
+          sql: "SELECT 1",
+          previousSQL: "",
+          timestamp: 2,
+        },
+      ],
+      before: "SELECT 1",
+    },
+    {
+      chat: "a chat where the user accepted a query again after a newer suggestion",
+      queryKey: createQueryKey("SELECT 1", 0),
+      messages: [1, 2].flatMap((n) => [
+        {
+          id: `q${n}`,
+          role: "user" as const,
+          content: `Select ${n}`,
+          timestamp: n * 2,
+        },
+        {
+          id: `a${n}`,
+          role: "assistant" as const,
+          content: "Try this.",
+          sql: `SELECT ${n}`,
+          previousSQL: n === 1 ? "SELECT 0" : "SELECT 1",
+          ...(n === 1 && { isAccepted: true }),
+          timestamp: n * 2 + 1,
+        },
+      ]),
+      before: "SELECT 1",
+    },
+  ].flatMap((row) => [
+    { ...row, decision: "undecided" },
+    { ...row, decision: "rejected" },
+  ]),
+)(
+  "goes back to the query before a stopped reply when Retry replaces it: $chat, $decision",
+  async ({ messages, before, queryKey, decision }) => {
+    // Given a stopped reply with a suggestion, open in a second tab too
+    const agent = mockAgent({ canRead: true, canAccessSchema: true })
+    const chat = await seedChat("Trades", {
+      messages,
+      ...(queryKey && { queryKey }),
+      currentSQL: before ?? "",
+    })
+    const canonical = before
+      ? `Current canonical SQL (use this version, not historical SQL above):\n${before}\n`
+      : "There is no current canonical SQL query."
+    try {
+      renderChat("openai", undefined, localAgentSettings)
+      await openChat()
+      const suggestAndStop = async (send: () => Promise<void>) => {
+        const stopped = await nextAgentPrompt(agent, send)
+        suggestQuery(agent, stopped.conversationId, PRICES)
+        await userEvent.click(getByHook("chat-stop-button"))
+        stopped.ends(CANCELLED)
+        if (decision === "rejected") {
+          await waitFor(() =>
+            expect(getByHook("message-action-reject")).toBeEnabled(),
+          )
+          await userEvent.click(getByHook("message-action-reject"))
+          await waitFor(() =>
+            expect(getByHook("diff-status-rejected")).toBeVisible(),
+          )
+        }
+        await waitFor(() => expect(getByHook("retry-button")).toBeEnabled())
+      }
+      await suggestAndStop(() => sendMessage("Average it"))
+      await suggestAndStop(() => userEvent.click(getByHook("retry-button")))
+      renderChat("openai", undefined, localAgentSettings)
+      await openChat()
+      await waitFor(() => expect(getAllByHook("retry-button")).toHaveLength(2))
+
+      // When a second Retry gives a reply that suggests nothing
+      const retried = await nextAgentPrompt(agent, () =>
+        userEvent.click(getAllByHook("retry-button")[0]),
+      )
+      expect(retried.text).not.toContain("avg(price)")
+      if (before) expect(retried.text).toContain(canonical)
+      expect(
+        getAllByHook("chat-message-user")[messages.length / 2],
+      ).toHaveTextContent(/^Average it$/)
+      retried.says("There are no trades.")
+      retried.ends()
+      await waitFor(async () =>
+        expect(await savedTranscript(chat.id)).toContain(
+          "There are no trades.",
+        ),
+      )
+
+      // Then the second tab goes on without the removed query as well
+      const next = await nextAgentPrompt(agent, async () => {
+        await userEvent.type(getAllByHook("chat-input-textarea")[1], "And now?")
+        await userEvent.click(getAllByHook("chat-send-button")[1])
+      })
+      expect(next.text).toContain(canonical)
+      expect(next.text).not.toContain("avg(price)")
+      next.ends()
+      await chatIsIdle()
+      expect(document.body).not.toHaveTextContent(/avg\(price\)/)
+    } finally {
+      agent.dispose()
+    }
+  },
+)
+
+it.each([
+  { decision: "accepted", when: "as the agent suggests it", base: "SELECT 1" },
+  { decision: "accepted", when: "in another tab", base: "SELECT 1" },
+  { decision: "rejected", when: "as the agent suggests it", base: "SELECT 0" },
+])(
+  "keeps a running reply's query current, compared with the accepted one, when an earlier suggestion is $decision $when",
+  async ({ decision, when, base }) => {
+    // Given an undecided suggestion for the editor's query, and a running reply
+    const buffer = { id: 42, label: "Query", value: "SELECT 0", position: 0 }
+    editorAdapter.overrides = {
+      buffers: [buffer],
+      activeBuffer: buffer,
+      applyAISQLChange: ({ newSQL }) => ({
+        success: true,
+        finalQueryKey: createQueryKey(newSQL, 0),
+      }),
+    }
+    const agent = mockAgent({ canRead: true, canAccessSchema: true })
+    const tabs: ReturnType<typeof useAIConversationActions>[] = []
+    const Capture = ({ tab }: { tab: number }) => {
+      tabs[tab] = useAIConversationActions()
+      return null
+    }
+    const chat = await seedChat("Trades", {
+      bufferId: buffer.id,
+      queryKey: createQueryKey(buffer.value, 0),
+      currentSQL: "SELECT 1",
+      messages: [
+        {
+          id: "earlier",
+          role: "assistant",
+          content: "Try this.",
+          sql: "SELECT 1",
+          previousSQL: buffer.value,
+          timestamp: 1,
+        },
+      ],
+    })
+    try {
+      renderChat("openai", <Capture tab={0} />, localAgentSettings)
+      await openChat()
+      const inAnotherTab = when === "in another tab"
+      if (inAnotherTab) {
+        renderChat("openai", <Capture tab={1} />, localAgentSettings)
+        await openChat()
+        await waitFor(() =>
+          expect(getAllByHook("message-action-accept")).toHaveLength(2),
+        )
+      }
+      const turn = await nextAgentPrompt(agent, () => sendMessage("Average it"))
+      const decide = async () => {
+        const { acceptSuggestion, rejectSuggestion } = tabs.at(-1)!
+        if (decision === "rejected") return rejectSuggestion(chat.id, "earlier")
+        await acceptSuggestion({
+          conversationId: chat.id,
+          messageId: "earlier",
+          reapply: inAnotherTab,
+        })
+      }
+
+      // When the user decides on the earlier one while the agent suggests
+      if (inAnotherTab) {
+        suggestQuery(agent, turn.conversationId, PRICES)
+        await act(decide)
+      } else {
+        await act(async () => {
+          const deciding = decide()
+          suggestQuery(agent, turn.conversationId, PRICES)
+          await deciding
+        })
+      }
+      await waitFor(async () =>
+        expect(await savedTranscript(chat.id)).toContain(
+          `User ${inAnotherTab ? "replaced" : decision}`,
+        ),
+      )
+      turn.ends()
+      await chatIsIdle()
+
+      // Then the newer one is current, and its diff starts at the accepted one
+      expect(
+        (await aiConversationStore.getMeta(chat.id))?.currentSQL,
+      ).toContain("avg(price)")
+      expect(
+        (await aiConversationStore.getMessages(chat.id)).find(({ sql }) =>
+          sql?.includes("avg(price)"),
+        )?.previousSQL,
+      ).toBe(base)
+    } finally {
+      agent.dispose()
+    }
+  },
+)
+
+it("leaves the note about a rejected suggestion out when Retry replaces its reply", async () => {
+  // Given an accepted, a rejected and a failed suggestion, which the user
+  // rejected too
+  const accepted =
+    "User accepted your SQL change. Now the query is:\n\n```sql\nSELECT 1\n```"
+  const suggestion = (id: string, sql: string, timestamp: number) => ({
+    id,
+    role: "assistant" as const,
+    content: `Reply ${id}.`,
+    sql,
+    previousSQL: "SELECT 1",
+    timestamp,
+  })
+  const note = (id: string, content: string, timestamp: number) => ({
+    id,
+    role: "user" as const,
+    content,
+    hideFromUI: true,
+    timestamp,
+  })
+  const chat = await seedChat("Trades", {
+    queryKey: createQueryKey("SELECT 1", 0),
+    currentSQL: "SELECT 1",
+    messages: [
+      { ...suggestion("a1", "SELECT 1", 1), isAccepted: true },
+      note("n1", accepted, 2),
+      { ...suggestion("a2", "SELECT 2", 3), isRejected: true },
+      note("n2", REJECTION_NOTE, 4),
+      { id: "q3", role: "user", content: "Average it", timestamp: 5 },
+      {
+        ...suggestion("a3", "SELECT 3", 6),
+        isRejected: true,
+        incomplete: true,
+        error: "Rate limit.",
+      },
+      note("n3", REJECTION_NOTE, 7),
+    ],
+  })
+  const server = chatServer("openai", [
+    fixtures.createFinalResponse("openai", "Averaged."),
+  ])
+  renderChat("openai", undefined, settingsWithRead())
+  await openChat()
+
+  // When
+  await waitFor(() => expect(getByHook("retry-button")).toBeEnabled())
+  await userEvent.click(getByHook("retry-button"))
+  await screen.findByText("Averaged.")
+  await chatIsIdle()
+
+  // Then the request and the saved chat keep only the notes about the others
+  const input = JSON.stringify(server.requests[0].body.input)
+  expect(input).not.toContain("SELECT 3")
+  expect(occurrences(input, REJECTION_NOTE)).toBe(1)
+  expect(input.indexOf(REJECTION_NOTE)).toBeLessThan(
+    input.indexOf("Average it"),
+  )
+  expect(
+    (await aiConversationStore.getMessages(chat.id))
+      .filter(({ hideFromUI }) => hideFromUI)
+      .map(({ id }) => id),
+  ).toEqual(["n1", "n2"])
 })

@@ -7,6 +7,7 @@ import {
   mergeMessages,
   MessageConflictError,
   metaHasLocalAgentAccess,
+  resolveCurrentSQLAfterRemoval,
   shouldApplyPendingCurrentSQL,
   SuggestionNotApplied,
   type LocalAgentAccessMeta,
@@ -95,6 +96,15 @@ export class ConversationSession {
   ) {
     this.base = messages
     this.localAgentAccess = mergeLocalAgentAccess(initialMeta, [messages])
+  }
+
+  // Until the reply of a Retry is saved, the saved chat keeps the one it
+  // replaces, and the current query that came with it.
+  shownMeta(meta: ConversationMeta): ConversationMeta {
+    return {
+      ...meta,
+      ...resolveCurrentSQLAfterRemoval(meta, this.base, this.messages),
+    }
   }
 
   setPendingCurrentSQL(pendingSQL: PendingCurrentSQL | undefined) {

@@ -156,6 +156,8 @@ export type StreamingCallback = {
   }) => void
   onResponseStart?: () => void
   onBeforeStream?: () => void
+  // An agent suggested a query, which its reply shows once it ends.
+  onSuggestedQuery?: (sql: string) => void
   // An agent reports how full its context is as it works.
   onContextUsage?: (usage: ContextUsage) => void
 }
