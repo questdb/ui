@@ -21,10 +21,18 @@ export type AgentStatus = {
   // What the settings and the connect dialog offer for a chat. Null while a
   // chat agent runs or connects: it must not be started again.
   chatAction: "connect" | "restart" | "retry" | null
+  inAnotherTab: boolean
 }
 
 // "Disconnect" would read as ending the other tab's connection.
 export const REMOVE_FROM_TAB = "Remove from this tab"
+
+// The way back from "Connect a different agent". An agent in another tab still
+// runs, so it is not started again.
+export const backToAgentLabel = (agentLabel: string, inAnotherTab: boolean) => {
+  const { inline } = chatAgentNames(agentLabel)
+  return inAnotherTab ? `Back to ${inline}` : `Start ${inline} again`
+}
 
 const inAnotherTabStatus = (names: {
   label: string
@@ -38,6 +46,7 @@ const inAnotherTabStatus = (names: {
     chatStatus: "In another tab",
     chatLede: text,
     chatAction: "retry",
+    inAnotherTab: true,
   }
 }
 
@@ -70,6 +79,7 @@ export const chatAgentStatusOf = ({
     chatStatus,
     chatLede: description,
     chatAction: null,
+    inAnotherTab: false,
   })
   const offline = (
     label: string,
@@ -173,6 +183,7 @@ export const mcpAgentStatusOf = ({
     chatStatus,
     chatLede,
     chatAction: "connect",
+    inAnotherTab: false,
   })
   // This agent never chats: a chat needs one that the console's command starts.
   const howToChat = `To chat here, start ${client?.chatAgent?.label ?? "your agent"} with this command.`
@@ -212,14 +223,21 @@ export const mcpAgentStatusOf = ({
       return notInChat(
         `${names.subject} is connected, but runs a different version than this console expects.`,
       )
-    case "error":
-      return lastError === CONNECTED_ELSEWHERE_ERROR
-        ? inAnotherTabStatus(names)
-        : status(
-            `${names.label} disconnected`,
-            "Disconnected",
-            `${names.subject} is no longer connected.`,
-          )
+    case "error": {
+      if (lastError === CONNECTED_ELSEWHERE_ERROR) {
+        const elsewhere = inAnotherTabStatus(names)
+        return {
+          ...elsewhere,
+          chatLede: `${elsewhere.description} ${howToChat}`,
+          chatAction: "connect",
+        }
+      }
+      return status(
+        `${names.label} disconnected`,
+        "Disconnected",
+        `${names.subject} is no longer connected.`,
+      )
+    }
   }
 }
 

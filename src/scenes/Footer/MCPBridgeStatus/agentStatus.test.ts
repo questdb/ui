@@ -268,7 +268,7 @@ describe("agentStatusOf", () => {
     [
       "Claude Code in another tab",
       "In another tab",
-      "retry",
+      "connect",
       { ...terminal, ...elsewhere },
       null,
     ],
@@ -279,6 +279,7 @@ describe("agentStatusOf", () => {
         label,
         chatStatus,
         chatAction,
+        inAnotherTab: chatStatus === "In another tab",
       })
     },
   )

@@ -4,7 +4,10 @@ import {
   AgentRestartInstructions,
   RetryAgentButton,
 } from "../../scenes/Footer/MCPBridgeStatus/ChatAgentPopover"
-import type { AgentStatus } from "../../scenes/Footer/MCPBridgeStatus/agentStatus"
+import {
+  backToAgentLabel,
+  type AgentStatus,
+} from "../../scenes/Footer/MCPBridgeStatus/agentStatus"
 import { CopyableCommand } from "../../scenes/Footer/MCPBridgeStatus/CopyableCommand"
 import {
   connectCommandOf,
@@ -14,7 +17,6 @@ import { AGENT_VALUE } from "../ConnectCodingAgent/copy"
 import { TextButton } from "../TextButton"
 import { useMCPBridge } from "../../providers/MCPBridgeProvider"
 import type { PendingPairAgent } from "../../utils/mcp/mcpBridgeStorage"
-import { chatAgentNames } from "../../utils/localAgent/chatAgents"
 import { trackEvent } from "../../modules/ConsoleEventTracker"
 import { ConsoleEvent } from "../../modules/ConsoleEventTracker/events"
 
@@ -83,7 +85,7 @@ export const ConnectAgentSettingsPanel = ({
 }: ConnectAgentSettingsPanelProps) => {
   const { mcpClient } = useMCPBridge()
   const [connectAnother, setConnectAnother] = useState(false)
-  const { label, chatLede, chatAction } = agentStatus
+  const { label, chatLede, chatAction, inAnotherTab } = agentStatus
 
   useEffect(() => {
     setConnectAnother(false)
@@ -96,16 +98,19 @@ export const ConnectAgentSettingsPanel = ({
           <Title>{label}</Title>
           <Lede>{chatLede}</Lede>
         </Intro>
-        {chatAction === "retry" && <RetryAgentButton />}
-        {chatAction === "restart" && pairedAgent && (
+        {chatAction !== null && pairedAgent && (
           <>
-            <Field>
-              <AgentRestartInstructions
-                agentInfo={pairedAgent}
-                onCopy={trackCopy}
-                labelAs={FieldLabel}
-              />
-            </Field>
+            {chatAction === "retry" ? (
+              <RetryAgentButton />
+            ) : (
+              <Field>
+                <AgentRestartInstructions
+                  agentInfo={pairedAgent}
+                  onCopy={trackCopy}
+                  labelAs={FieldLabel}
+                />
+              </Field>
+            )}
             <SwitchAgentButton
               type="button"
               onClick={() => setConnectAnother(true)}
@@ -144,7 +149,7 @@ export const ConnectAgentSettingsPanel = ({
           onClick={() => setConnectAnother(false)}
           data-hook="ai-settings-restart-agent"
         >
-          Start {chatAgentNames(pairedAgent.label).inline} again
+          {backToAgentLabel(pairedAgent.label, inAnotherTab)}
         </SwitchAgentButton>
       )}
     </Panel>

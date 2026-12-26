@@ -20,7 +20,10 @@ import {
   AgentRestartInstructions,
   RetryAgentButton,
 } from "../../scenes/Footer/MCPBridgeStatus/ChatAgentPopover"
-import { agentStatusOf } from "../../scenes/Footer/MCPBridgeStatus/agentStatus"
+import {
+  agentStatusOf,
+  backToAgentLabel,
+} from "../../scenes/Footer/MCPBridgeStatus/agentStatus"
 import {
   connectCommandOf,
   consoleUrlOf,
@@ -98,15 +101,16 @@ export const ConnectCodingAgentDialog = ({
   const bridge = useMCPBridge()
   const { pairedAgent, status } = bridge
   const localAgent = useLocalAgent()
-  const { label, chatLede, chatAction } = agentStatusOf(bridge, localAgent)
-  const offlineAgent = chatAction === "restart" ? pairedAgent : null
-  const showOfflineRestart = Boolean(offlineAgent) && !connectAnother
-  // Nothing to start: the agent connects, or another tab has it.
-  const showStatusOnly = chatAction === null || chatAction === "retry"
-  const agentName =
-    showOfflineRestart && offlineAgent
-      ? chatAgentNames(offlineAgent.label).inline
-      : (chatAgent?.label ?? "your agent")
+  const { label, chatLede, chatAction, inAnotherTab } = agentStatusOf(
+    bridge,
+    localAgent,
+  )
+  const offlineAgent =
+    chatAction === "restart" || chatAction === "retry" ? pairedAgent : null
+  const connectsAnother = connectAnother && offlineAgent !== null
+  // What to do about the paired chat agent; otherwise a command starts one.
+  const pairedAction = connectsAnother ? "connect" : chatAction
+  const agentName = chatAgent?.label ?? "your agent"
   // A known agent is named in the command; otherwise `connect` asks.
   const command = connectCommandOf(
     consoleUrlOf(window.location),
@@ -148,28 +152,23 @@ export const ConnectCodingAgentDialog = ({
               <ChatsCircleIcon size={28} weight="duotone" />
             </IconBadge>
             <Title>
-              {showStatusOnly
-                ? label
-                : showOfflineRestart
-                  ? `Start ${agentName} again`
-                  : `Use ${agentName} in the AI Assistant`}
+              {pairedAction === "connect"
+                ? `Use ${agentName} in the AI Assistant`
+                : pairedAction === "restart" && offlineAgent
+                  ? `Start ${chatAgentNames(offlineAgent.label).inline} again`
+                  : label}
             </Title>
             <Description asChild>
-              <Lede>
-                {showStatusOnly || showOfflineRestart ? chatLede : AGENT_VALUE}
-              </Lede>
+              <Lede>{connectsAnother ? AGENT_VALUE : chatLede}</Lede>
             </Description>
           </Hero>
 
-          {chatAction === "retry" && (
-            <Body>
-              <RetryAgentButton />
-            </Body>
-          )}
-          {!showStatusOnly && (
+          {pairedAction !== null && (
             <Body>
               <Field>
-                {showOfflineRestart && offlineAgent ? (
+                {pairedAction === "retry" ? (
+                  <RetryAgentButton />
+                ) : pairedAction === "restart" && offlineAgent ? (
                   <AgentRestartInstructions
                     agentInfo={offlineAgent}
                     labelAs={FieldLabel}
@@ -200,25 +199,27 @@ export const ConnectCodingAgentDialog = ({
                   type="button"
                   onClick={() => setConnectAnother((value) => !value)}
                   data-hook={
-                    showOfflineRestart
-                      ? "connect-agent-different"
-                      : "connect-agent-restart"
+                    connectsAnother
+                      ? "connect-agent-restart"
+                      : "connect-agent-different"
                   }
                 >
-                  {showOfflineRestart
-                    ? "Connect a different agent"
-                    : `Start ${chatAgentNames(offlineAgent.label).inline} again`}
+                  {connectsAnother
+                    ? backToAgentLabel(offlineAgent.label, inAnotherTab)
+                    : "Connect a different agent"}
                 </DisclosureToggle>
               )}
-              <DisclosureToggle
-                type="button"
-                aria-expanded={showTroubles}
-                onClick={() => setShowTroubles(!showTroubles)}
-                data-hook="connect-agent-troubles-toggle"
-              >
-                Having trouble?
-              </DisclosureToggle>
-              {showTroubles && (
+              {pairedAction !== "retry" && (
+                <DisclosureToggle
+                  type="button"
+                  aria-expanded={showTroubles}
+                  onClick={() => setShowTroubles(!showTroubles)}
+                  data-hook="connect-agent-troubles-toggle"
+                >
+                  Having trouble?
+                </DisclosureToggle>
+              )}
+              {pairedAction !== "retry" && showTroubles && (
                 <Troubles data-hook="connect-agent-troubles">
                   <li>
                     <strong>npx: command not found</strong>: install Node.js
@@ -245,7 +246,7 @@ export const ConnectCodingAgentDialog = ({
                     and run it with Node.js. Claude Code, Codex and Pi still
                     need npm to install their adapters on first use.
                     {/* The restart command has its own switch. */}
-                    {!showOfflineRestart && (
+                    {pairedAction === "connect" && (
                       <>
                         {" "}
                         <CommandChannelSwitch

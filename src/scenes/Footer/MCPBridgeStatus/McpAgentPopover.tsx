@@ -277,7 +277,7 @@ export const McpAgentPopover = forwardRef<HTMLDivElement, Props>(
       !succeeded &&
       !isConnecting &&
       versionMismatch !== "major" &&
-      agentStatus.chatAction !== "retry" &&
+      !agentStatus.inAnotherTab &&
       (lastError || retryAttempt > 0)
 
     const title = isIdle ? "Connect your agent" : agentStatus.label
@@ -470,9 +470,7 @@ export const McpAgentPopover = forwardRef<HTMLDivElement, Props>(
                 onClick={onDisconnect}
                 dataHook="mcp-pair-disconnect"
               >
-                {agentStatus.chatAction === "retry"
-                  ? REMOVE_FROM_TAB
-                  : "Disconnect"}
+                {agentStatus.inAnotherTab ? REMOVE_FROM_TAB : "Disconnect"}
               </Button>
             )}
             <RightActions>

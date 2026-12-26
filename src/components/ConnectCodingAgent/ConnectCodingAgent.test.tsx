@@ -264,43 +264,97 @@ describe("connecting a coding agent", () => {
     )
   })
 
+  it("offers another try, or a different agent, when another browser tab has the chat agent", async () => {
+    // Given a duplicated tab whose agent stays connected to the first one
+    offlineBridge.status = "disconnected"
+    offlineBridge.lastError = CONNECTED_ELSEWHERE_ERROR
+    offlineBridge.pairedAgent = {
+      id: "claude",
+      label: "Claude Code",
+      cwd: "/tmp",
+    }
+    renderComponent(
+      <ConnectCodingAgentDialog open onOpenChange={vi.fn()} chatAgent={null} />,
+    )
+
+    // Then nothing asks to start an agent
+    const dialog = screen.getByRole("alertdialog")
+    const buttons = () =>
+      within(dialog)
+        .getAllByRole("button")
+        .map((button) => button.textContent)
+    const expectStatus = () => {
+      expect(dialog).toHaveAccessibleName("Claude Code in another tab")
+      expect(dialog).toHaveAccessibleDescription(
+        "Claude Code is connected in another browser tab. Disconnect it there, then connect it here.",
+      )
+      expect(within(dialog).queryByRole("code")).not.toBeInTheDocument()
+      expect(buttons()).toEqual([
+        "Try again",
+        "Connect a different agent",
+        "Close",
+      ])
+    }
+    expectStatus()
+
+    // When the user wants a different one
+    await userEvent.click(getByHook("connect-agent-different"))
+
+    // Then the command asks which one, and nothing says to start this one again
+    expect(dialog).toHaveAccessibleName("Use your agent in the AI Assistant")
+    expect(dialog).toHaveAccessibleDescription(AGENT_VALUE)
+    expect(within(dialog).getByRole("code").textContent).toBe(
+      connectCommandOf(thisConsole(), "npx"),
+    )
+    expect(dialog).not.toHaveTextContent(/again/)
+
+    // When the user goes back
+    await userEvent.click(
+      screen.getByRole("button", { name: "Back to Claude Code" }),
+    )
+    expectStatus()
+  })
+
   it.each([
     {
-      mode: "chat",
-      pairedAgent: { id: "claude", label: "Claude Code", cwd: "/tmp" },
+      state: "connected",
+      lede: "Claude Code is connected from your terminal. To chat here, start Claude Code with this command.",
     },
-    { mode: "terminal", pairedAgent: null },
-  ])(
-    "only says where a $mode agent is that another browser tab has",
-    ({ mode, pairedAgent }) => {
-      // Given a duplicated tab whose agent stays connected to the first one
-      offlineBridge.status = "disconnected"
-      offlineBridge.lastError = CONNECTED_ELSEWHERE_ERROR
-      offlineBridge.pairedAgent = pairedAgent
-      offlineBridge.mcpClient =
-        mode === "terminal" ? mcpClientOf("claude-code") : null
+    {
+      state: "reconnecting",
+      lede: "Connecting to Claude Code. To chat here, start Claude Code with this command.",
+    },
+    { state: "disconnected", lede: AGENT_VALUE },
+    {
+      state: "in another tab",
+      lede: "Claude Code is connected in another browser tab. Disconnect it there, then connect it here. To chat here, start Claude Code with this command.",
+    },
+  ] as const)(
+    "shows the command to chat with a terminal agent that is $state",
+    ({ state, lede }) => {
+      // Given
+      const client = mcpClientOf("claude-code")
+      offlineBridge.mcpClient = client
+      offlineBridge.status = state === "in another tab" ? "disconnected" : state
+      if (state === "in another tab")
+        offlineBridge.lastError = CONNECTED_ELSEWHERE_ERROR
 
       // When
       renderComponent(
         <ConnectCodingAgentDialog
           open
           onOpenChange={vi.fn()}
-          chatAgent={null}
+          chatAgent={client?.chatAgent ?? null}
         />,
       )
 
-      // Then nothing asks to start an agent
+      // Then
       const dialog = screen.getByRole("alertdialog")
-      expect(dialog).toHaveAccessibleName("Claude Code in another tab")
-      expect(dialog).toHaveAccessibleDescription(
-        "Claude Code is connected in another browser tab. Disconnect it there, then connect it here.",
+      expect(dialog).toHaveAccessibleName("Use Claude Code in the AI Assistant")
+      expect(dialog).toHaveAccessibleDescription(lede)
+      expect(within(dialog).getByRole("code").textContent).toBe(
+        connectCommandOf(thisConsole(), "npx", "claude"),
       )
-      expect(within(dialog).queryByRole("code")).not.toBeInTheDocument()
-      expect(
-        within(dialog)
-          .getAllByRole("button")
-          .map((button) => button.textContent),
-      ).toEqual(["Try again", "Close"])
     },
   )
 
@@ -325,34 +379,6 @@ describe("connecting a coding agent", () => {
       "Connecting to Claude Code on your computer.",
     )
     expect(within(dialog).queryByRole("code")).not.toBeInTheDocument()
-  })
-
-  it("keeps the command while the user quits the terminal agent to run it", () => {
-    // Given the dialog, open while the agent works from the terminal
-    const client = mcpClientOf("claude-code")
-    offlineBridge.mcpClient = client
-    offlineBridge.status = "connected"
-    const dialog = () => (
-      <ConnectCodingAgentDialog
-        open
-        onOpenChange={vi.fn()}
-        chatAgent={client?.chatAgent ?? null}
-      />
-    )
-    const { rerender } = renderComponent(dialog())
-    const shown = screen.getByRole("alertdialog").textContent
-    expect(screen.getByRole("code").textContent).toBe(
-      connectCommandOf(thisConsole(), "npx", "claude"),
-    )
-
-    for (const status of ["reconnecting", "disconnected"] as const) {
-      // When the connection is lost, and then given up
-      offlineBridge.status = status
-      rerender(dialog())
-
-      // Then
-      expect(screen.getByRole("alertdialog").textContent).toBe(shown)
-    }
   })
 
   it("auto-closes when the bridge transitions to connected while open", () => {

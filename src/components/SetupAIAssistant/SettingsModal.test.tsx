@@ -504,30 +504,44 @@ describe("the coding agent tab", () => {
     }
   })
 
-  it("keeps the command to chat while a terminal agent connects", async () => {
-    // Given
-    modelServer()
-    agentBridge.status = "connecting"
-    agentBridge.mcpClient = mcpClientOf("claude-code")
-    renderAISettings(
-      <SettingsModal open onOpenChange={() => undefined} />,
-      configuredOpenAI,
-    )
+  it.each([
+    {
+      state: "Connecting",
+      status: "connecting",
+      lastError: null,
+      lede: "Connecting to Claude Code. To chat here, start Claude Code with this command.",
+    },
+    {
+      state: "In another tab",
+      status: "disconnected",
+      lastError: CONNECTED_ELSEWHERE_ERROR,
+      lede: "Claude Code is connected in another browser tab. Disconnect it there, then connect it here. To chat here, start Claude Code with this command.",
+    },
+  ] as const)(
+    "keeps the command to chat for a terminal agent: $state",
+    async ({ state, status, lastError, lede }) => {
+      // Given
+      modelServer()
+      agentBridge.status = status
+      agentBridge.lastError = lastError
+      agentBridge.mcpClient = mcpClientOf("claude-code")
+      renderAISettings(
+        <SettingsModal open onOpenChange={() => undefined} />,
+        configuredOpenAI,
+      )
 
-    // When
-    const tab = getByHook("ai-settings-provider-local-agent")
-    await userEvent.click(tab)
+      // When
+      const tab = getByHook("ai-settings-provider-local-agent")
+      await userEvent.click(tab)
 
-    // Then
-    expect(tab).toHaveAccessibleName("Claude Code Connecting")
-    const panel = within(getByHook("ai-settings-connect-agent"))
-    expect(
-      panel.getByText(
-        "Connecting to Claude Code. To chat here, start Claude Code with this command.",
-      ),
-    ).toBeVisible()
-    expect(panel.getByRole("code")).toHaveTextContent("--agent claude")
-  })
+      // Then
+      expect(tab).toHaveAccessibleName(`Claude Code ${state}`)
+      const panel = within(getByHook("ai-settings-connect-agent"))
+      expect(panel.getByText(lede)).toBeVisible()
+      expect(panel.getByRole("code")).toHaveTextContent("--agent claude")
+      expect(panel.queryByRole("button", { name: "Try again" })).toBeNull()
+    },
+  )
 
   it("says that another browser tab has the agent, and removes it only from this one", async () => {
     // Given a duplicated tab whose agent stays connected to the first one
@@ -547,8 +561,15 @@ describe("the coding agent tab", () => {
       "CodexIn another tab",
     )
     expect(getByHook("ai-settings-connect-agent")).toHaveTextContent(
-      /^Codex in another tabCodex is connected in another browser tab\. Disconnect it there, then connect it here\.Try again$/,
+      /^Codex in another tabCodex is connected in another browser tab\. Disconnect it there, then connect it here\.Try againConnect a different agent$/,
     )
+
+    // When the user looks at connecting a different one, and goes back
+    const panel = within(getByHook("ai-settings-connect-agent"))
+    await userEvent.click(getByHook("ai-settings-connect-different-agent"))
+    expect(panel.getByRole("code").textContent).toMatch(/connect \S+$/)
+    await userEvent.click(panel.getByRole("button", { name: "Back to Codex" }))
+    expect(panel.queryByRole("code")).not.toBeInTheDocument()
 
     // When the user removes it here
     const remove = getByHook("ai-settings-disconnect-agent")
