@@ -158,7 +158,7 @@ const DIGEST_OWNING_TOOLS = new Set<string>([
 ])
 
 const buildPermissionsUpdatedBlock = (perms: Permissions): string =>
-  `[Permissions updated since last call: read=${perms.read}, write=${perms.write}.]`
+  `[Permissions updated since last call: grantSchemaAccess=${perms.grantSchemaAccess}, read=${perms.read}, write=${perms.write}.]`
 
 const prependPermissionsNotice = (
   payload: ToolResultPayload,

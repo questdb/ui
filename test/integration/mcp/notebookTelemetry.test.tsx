@@ -256,7 +256,7 @@ describe("an MCP tool call whose Read is revoked mid-call", () => {
     // And the next result that reaches it says what changed, once
     const next = await send("list_cells", { buffer_id: 42 }, "next")
     expect(JSON.stringify(next.content)).toContain(
-      "[Permissions updated since last call: read=false, write=false.]",
+      "[Permissions updated since last call: grantSchemaAccess=true, read=false, write=false.]",
     )
     const later = await send("list_cells", { buffer_id: 42 }, "later")
     expect(JSON.stringify(later.content)).not.toContain("Permissions updated")

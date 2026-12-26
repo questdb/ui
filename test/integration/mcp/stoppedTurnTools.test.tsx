@@ -1474,7 +1474,7 @@ it.each(
 )
 
 const PERMISSIONS_NOTICE =
-  /^\[Permissions updated since last call: read=true, write=true\./
+  /^\[Permissions updated since last call: grantSchemaAccess=true, read=true, write=true\./
 
 const stubQueries = () => {
   vi.spyOn(questClient, "validateQuery").mockResolvedValue({
@@ -1804,6 +1804,6 @@ it("resets the permission-change notice baseline on disconnect and new connectio
   // Then the new connection sees the permission change from its own hello baseline
   expect(resultOf(second, "reconnected-call")?.isError).toBe(false)
   expect(resultOf(second, "reconnected-call")?.content[0].text).toMatch(
-    /^\[Permissions updated since last call: read=true, write=false\./,
+    /^\[Permissions updated since last call: grantSchemaAccess=true, read=true, write=false\./,
   )
 })

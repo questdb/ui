@@ -28,7 +28,8 @@ const WRITE: Permissions = { grantSchemaAccess: true, read: true, write: true }
 const READ_ONLY: Permissions = { ...WRITE, write: false }
 const NO_READ: Permissions = { ...WRITE, read: false, write: false }
 const unlimited = (live: Permissions) => live
-const NOTICE = /^\[Permissions updated since last call: read=true, write=true\./
+const NOTICE =
+  /^\[Permissions updated since last call: grantSchemaAccess=true, read=true, write=true\./
 
 beforeEach(async () => {
   __resetNotebookAIBridgeForTests()
@@ -295,7 +296,7 @@ it("tells each chat's agent of a Read grant with its first call that can read", 
 
   // Then each chat's agent hears of the grant once a call of its can read
   const granted =
-    /^\[Permissions updated since last call: read=true, write=false\.\]/
+    /^\[Permissions updated since last call: grantSchemaAccess=true, read=true, write=false\.\]/
   expect(turnWithoutRead).not.toContain("Permissions updated")
   expect(otherChat).toMatch(granted)
   expect(nextTurn).toMatch(granted)
