@@ -15,6 +15,7 @@ import {
   mergeLocalAgentAccess,
   metaHasLocalAgentAccess,
   resolveCurrentSQLAfterRejection,
+  withReplacedQueries,
   type AppliedSuggestion,
   type PendingCurrentSQL,
 } from "../../store/aiConversations"
@@ -709,23 +710,7 @@ export const AIConversationProvider: React.FC<{
                 : next.schemaAccess,
             }
           }
-          const { currentSQL, currentSQLReadAccess, currentSQLSchemaAccess } =
-            session.shownMeta(meta)
-          return {
-            ...next,
-            replacedCurrentSQL: {
-              currentSQL,
-              currentSQLReadAccess,
-              currentSQLSchemaAccess,
-            },
-            previousSQL: acceptedSQL,
-            ...(queryKeyReadAccess !== undefined && {
-              previousSQLReadAccess: queryKeyReadAccess,
-            }),
-            ...(queryKeySchemaAccess !== undefined && {
-              previousSQLSchemaAccess: queryKeySchemaAccess,
-            }),
-          }
+          return withReplacedQueries(next, session.shownMeta(meta))
         }),
       )
 

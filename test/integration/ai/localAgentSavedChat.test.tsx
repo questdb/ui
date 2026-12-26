@@ -1964,10 +1964,12 @@ it("leaves the note about a rejected suggestion out when Retry replaces its repl
 // Two tabs with one editor query and a stopped reply that suggested another.
 const openStoppedSuggestion = async (agent: ReturnType<typeof mockAgent>) => {
   const buffer = { id: 42, label: "Query", value: "SELECT 0", position: 0 }
+  const applied: string[] = []
   editorAdapter.overrides = {
     buffers: [buffer],
     activeBuffer: buffer,
     applyAISQLChange: ({ newSQL }) => {
+      applied.push(newSQL)
       return { success: true, finalQueryKey: createQueryKey(newSQL, 0) }
     },
   }
@@ -1990,8 +1992,111 @@ const openStoppedSuggestion = async (agent: ReturnType<typeof mockAgent>) => {
   renderChat("openai", undefined, localAgentSettings)
   await openChat()
   await waitFor(() => expect(getAllByHook("retry-button")).toHaveLength(2))
-  return chat
+  return { chat, applied }
 }
+const retryInFirstTab = (agent: ReturnType<typeof mockAgent>) =>
+  nextAgentPrompt(agent, () => userEvent.click(getAllByHook("retry-button")[0]))
+
+it.each([
+  { decision: "accept", when: "while it runs" },
+  { decision: "reject", when: "while it runs" },
+  { decision: "accept", when: "while it is saved" },
+  { decision: "reject", when: "while it is saved" },
+  { decision: "accept", when: "after it is saved" },
+  { decision: "reject", when: "after it is saved" },
+])(
+  "keeps the answer of a Retry when another tab clicks $decision on the replaced reply $when",
+  async ({ decision, when }) => {
+    // Given a Retry that runs in one of two tabs
+    const agent = mockAgent({ canRead: true, canAccessSchema: true })
+    try {
+      const { chat, applied } = await openStoppedSuggestion(agent)
+      const retried = await retryInFirstTab(agent)
+      retried.says("The second answer.")
+      suggestQuery(agent, chat.id, PRICES)
+      const button = getAllByHook(`message-action-${decision}`).at(-1)!
+      const isSaved = async () => {
+        await waitFor(async () =>
+          expect(await savedTranscript(chat.id)).toContain(
+            "The second answer.",
+          ),
+        )
+        await chatIsIdle()
+      }
+
+      // When
+      if (when === "while it runs") {
+        await userEvent.click(button)
+        await waitFor(() =>
+          expect(getByHook(`diff-status-${decision}ed`)).toBeVisible(),
+        )
+        retried.ends()
+      } else if (when === "while it is saved") {
+        act(() => {
+          button.click()
+        })
+        retried.ends()
+      } else {
+        retried.ends()
+        await isSaved()
+        await userEvent.click(button)
+      }
+      await isSaved()
+
+      // Then the first tab and the saved chat have only the new answer
+      const [firstTab] = getAllByHook("ai-chat-window")
+      await waitFor(() =>
+        expect(firstTab).toHaveTextContent("The second answer."),
+      )
+      expect(firstTab).not.toHaveTextContent("Operation has been cancelled")
+      const messages = await aiConversationStore.getMessages(chat.id)
+      const accepted = decision === "accept" && when !== "after it is saved"
+      expect(messages.map(({ content }) => content)).toEqual([
+        ...(accepted
+          ? [
+              expect.stringContaining(
+                "User accepted your SQL change.",
+              ) as string,
+            ]
+          : []),
+        expect.stringContaining("Average it"),
+        "The second answer.",
+      ])
+
+      // And its suggestion is current. An accepted query stays accepted
+      const meta = await aiConversationStore.getMeta(chat.id)
+      expect(meta?.currentSQL).toContain("avg(price)")
+      expect(applied).toEqual(accepted ? ["SELECT 5"] : [])
+      expect(meta?.queryKey).toBe(
+        createQueryKey(accepted ? "SELECT 5" : "SELECT 0", 0),
+      )
+      expect(messages.at(-1)?.previousSQL).toBe(
+        accepted ? "SELECT 5" : "SELECT 0",
+      )
+
+      // And the second tab goes on from there
+      if (when === "after it is saved")
+        await waitFor(() =>
+          expect(getAllByHook("ai-chat-window")[1]).toHaveTextContent(
+            "The second answer.",
+          ),
+        )
+      const next = await nextAgentPrompt(agent, async () => {
+        await userEvent.type(getAllByHook("chat-input-textarea")[1], "And now?")
+        await userEvent.click(getAllByHook("chat-send-button")[1])
+      })
+      expect(next.text).toMatch(/Current canonical SQL.*\nSELECT avg\(price\)/)
+      expect(getAllByHook("ai-chat-window")[1]).toHaveTextContent(
+        "The second answer.",
+      )
+      next.ends()
+      await chatIsIdle()
+    } finally {
+      agent.dispose()
+    }
+  },
+)
+
 it("offers no Retry of a stopped reply once its query is accepted", async () => {
   // Given a stopped reply with a suggestion, open in two tabs
   const agent = mockAgent({ canRead: true, canAccessSchema: true })

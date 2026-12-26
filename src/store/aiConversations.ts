@@ -8,6 +8,7 @@ import {
 } from "./messagePayloads"
 import {
   isUnchangedSuggestion,
+  latestRejectionNote,
   startsConversationTurn,
   withoutCompaction,
 } from "../providers/AIConversationProvider/utils"
@@ -54,6 +55,19 @@ const editableForm = (message?: ConversationMessage) => {
     ) as ConversationMessage,
     payloads,
   }
+}
+
+const isOnlyDecided = (
+  before: ConversationMessage,
+  after: ConversationMessage,
+) => {
+  const undecided = (message: ConversationMessage) =>
+    editableForm({ ...message, isAccepted: undefined, isRejected: undefined })
+  return (
+    (before.isAccepted !== after.isAccepted ||
+      before.isRejected !== after.isRejected) &&
+    isEqual(undecided(before), undecided(after))
+  )
 }
 
 // The saved sessions, with those that this tab added and without those that it
@@ -260,6 +274,31 @@ export const resolveCurrentSQLAfterRemoval = (
   }
 }
 
+// The queries a new suggestion takes the place of: the accepted one, for its
+// diff, and the chat's current one, for Retry.
+export const withReplacedQueries = (
+  suggestion: ConversationMessage,
+  meta: ConversationMeta,
+): ConversationMessage => {
+  const { currentSQL, currentSQLReadAccess, currentSQLSchemaAccess } = meta
+  const { queryKeyReadAccess, queryKeySchemaAccess } = meta
+  return {
+    ...suggestion,
+    replacedCurrentSQL: {
+      currentSQL,
+      currentSQLReadAccess,
+      currentSQLSchemaAccess,
+    },
+    previousSQL: getQueryInfoFromKey(meta.queryKey).queryText,
+    ...(queryKeyReadAccess !== undefined && {
+      previousSQLReadAccess: queryKeyReadAccess,
+    }),
+    ...(queryKeySchemaAccess !== undefined && {
+      previousSQLSchemaAccess: queryKeySchemaAccess,
+    }),
+  }
+}
+
 // Mirror Dexie table.update() semantics: undefined deletes the property.
 export const applyConversationMetaPatch = (
   meta: ConversationMeta,
@@ -308,6 +347,14 @@ export const mergeMessages = (
     const initial = editableForm(before)
     const change = editableForm(message)
     const current = editableForm(theirs)
+    // Retry keeps its answer when another tab decides on the reply it removed.
+    if (before && theirs && !message && isOnlyDecided(before, theirs)) {
+      latest.delete(id)
+      const note = theirs.isRejected && latestRejectionNote(saved)
+      if (note) latest.delete(note.id)
+      changed = true
+      continue
+    }
     // Even identical decisions would apply the edit and add the note twice.
     const keepsTheirs =
       id !== decidingId &&
@@ -608,11 +655,6 @@ export const aiConversationStore = {
             }
           }
         }
-        // Stage the transcript first. Only its winning writer may edit; a
-        // refused edit aborts the transaction, leaving the suggestion pending.
-        const toMark = await putMessages(conversationId, next, saved)
-        const target = await apply?.()
-        if (target === null) throw new SuggestionNotApplied()
         const pendingSQLPatch =
           !options?.suggestionSQL &&
           shouldApplyPendingCurrentSQL(next, options?.pendingSQL)
@@ -623,12 +665,32 @@ export const aiConversationStore = {
                   options.pendingSQL.currentSQLSchemaAccess,
               }
             : undefined
+        const removalPatch =
+          saved && resolveCurrentSQLAfterRemoval(meta, saved, next)
+        // Another tab can accept a query just before this save.
+        const { queryText: acceptedSQL } = getQueryInfoFromKey(meta.queryKey)
+        const suggestion =
+          pendingSQLPatch &&
+          next.find(({ id }) => id === options?.pendingSQL?.messageId)
+        if (
+          suggestion?.previousSQL !== undefined &&
+          suggestion.previousSQL !== acceptedSQL
+        )
+          next = next.map((message) =>
+            message === suggestion
+              ? withReplacedQueries(message, { ...meta, ...removalPatch })
+              : message,
+          )
+        // Stage the transcript first. Only its winning writer may edit; a
+        // refused edit aborts the transaction, leaving the suggestion pending.
+        const toMark = await putMessages(conversationId, next, saved)
+        const target = await apply?.()
+        if (target === null) throw new SuggestionNotApplied()
         const metaUpdates: Partial<ConversationMeta> = {
           ...sql,
           ...(resolveCurrentSQL
             ? resolveCurrentSQL(meta, next)
-            : (pendingSQLPatch ??
-              (saved && resolveCurrentSQLAfterRemoval(meta, saved, next)))),
+            : (pendingSQLPatch ?? removalPatch)),
           ...target,
           hasMessages: next.length > 0,
           messagesRevision: revision,

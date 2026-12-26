@@ -16,6 +16,13 @@ export const isUnchangedSuggestion = ({
 export const REJECTION_NOTE =
   "User rejected your latest change. Please use the previous version as the base for future modifications."
 
+// The note about the newest rejected reply. It goes when Retry removes that
+// reply: a model would read it as being about an earlier change.
+export const latestRejectionNote = (messages: ConversationMessage[]) =>
+  messages.findLast(
+    ({ hideFromUI, content }) => hideFromUI && content === REJECTION_NOTE,
+  )
+
 // The user has used a reply whose query they accepted: Retry would remove it.
 export const canRetryReply = ({ error, isAccepted }: ConversationMessage) =>
   Boolean(error) && !isAccepted

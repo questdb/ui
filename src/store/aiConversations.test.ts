@@ -13,6 +13,7 @@ import type {
   ConversationMessage,
 } from "../providers/AIConversationProvider/types"
 import { AIOperationStatus } from "../providers/AIStatusProvider"
+import { REJECTION_NOTE } from "../providers/AIConversationProvider/utils"
 import { ConversationSession } from "../providers/AIConversationProvider/conversationSession"
 import { createQueryKey } from "../scenes/Editor/Monaco/utils"
 import { toast } from "../components/Toast"
@@ -621,6 +622,64 @@ describe("aiConversationStore", () => {
         }),
       ).rejects.toThrow("also changed in another tab")
       expect(await storedImageKeys("chat")).toEqual([["chat", "retry"]])
+    },
+  )
+
+  it.each([
+    { decision: { isAccepted: true }, note: "User accepted.", isKept: true },
+    { decision: { isRejected: true }, note: REJECTION_NOTE, isKept: false },
+  ])(
+    "keeps the answer of a Retry when another tab decided on the replaced reply: $decision",
+    async ({ decision, note, isKept }) => {
+      // Given a failed suggestion after a rejected one, and a second tab
+      const note1 = {
+        ...userMessage("note1"),
+        content: REJECTION_NOTE,
+        hideFromUI: true,
+      }
+      const earlier = [
+        { ...assistantMessage("a1"), sql: "SELECT 1", isRejected: true },
+        note1,
+      ]
+      const failed = {
+        ...assistantMessage("a2"),
+        sql: "SELECT 2",
+        error: "Rate limit.",
+      }
+      await aiConversationStore.saveConversation(
+        conversation("chat", [...earlier, userMessage("q2"), failed]),
+      )
+      const basedOn = await aiConversationStore.openMessages("chat")
+      const note2 = { ...note1, id: "note2", content: note }
+      const decided = [
+        ...basedOn.slice(0, 3),
+        { ...basedOn[3], ...decision },
+        note2,
+      ]
+      await aiConversationStore.saveMessages("chat", decided, { basedOn })
+
+      // When the first tab saves the answer that replaces it
+      const answer = [userMessage("retry"), assistantMessage("answer")]
+      await aiConversationStore.saveMessages(
+        "chat",
+        [...basedOn.slice(0, 2), ...answer],
+        { basedOn },
+      )
+
+      // Then only the note that is still true stays with it
+      const saved = await aiConversationStore.getMessages("chat")
+      expect(saved.map(({ id }) => id)).toEqual([
+        "a1",
+        "note1",
+        ...(isKept ? ["note2"] : []),
+        "retry",
+        "answer",
+      ])
+
+      // And a decision that comes later still does not bring the reply back
+      await expect(
+        aiConversationStore.saveMessages("chat", [...decided], { basedOn }),
+      ).rejects.toThrow("also changed in another tab")
     },
   )
 

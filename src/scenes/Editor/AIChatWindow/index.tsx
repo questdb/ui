@@ -53,7 +53,7 @@ import {
 } from "../Monaco/utils"
 import {
   canRetryReply,
-  REJECTION_NOTE,
+  latestRejectionNote,
   trimSemicolonForDisplay,
 } from "../../../providers/AIConversationProvider/utils"
 import {
@@ -1299,11 +1299,7 @@ const AIChatWindow: React.FC = () => {
       for (const message of messages.slice(userMessageIndex + 1)) {
         if (message.role !== "user") replacedIds.add(message.id)
       }
-      // The note that a replaced suggestion was rejected goes with it. A model
-      // would read it as being about an earlier change.
-      const rejection = messages.findLast(
-        ({ hideFromUI, content }) => hideFromUI && content === REJECTION_NOTE,
-      )
+      const rejection = latestRejectionNote(messages)
       if (
         rejection &&
         messages.some(({ id, isRejected }) => isRejected && replacedIds.has(id))
