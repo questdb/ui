@@ -2169,14 +2169,34 @@ it.each([{ suggestsToo: true }, { suggestsToo: false }])(
   },
 )
 
-it("closes the preview of the suggestion that Retry removes", async () => {
+it("closes the preview of the suggestion that Retry removes, and of no other", async () => {
+  // Given a stopped reply with a suggestion
   const agent = mockAgent({ canRead: true, canAccessSchema: true })
   try {
     const { closePreviewBuffer } = await openStoppedSuggestion(agent)
-    expect(closePreviewBuffer).not.toHaveBeenCalled()
+
+    // When Retry replaces it with a reply that suggests a query
     const retried = await retryInFirstTab(agent)
     expect(closePreviewBuffer).toHaveBeenCalledOnce()
+    suggestQuery(agent, retried.conversationId, PRICES)
     retried.ends()
+    await waitFor(() =>
+      expect(getAllByHook("ai-chat-window")[0]).toHaveTextContent("avg(price)"),
+    )
+    await chatIsIdle()
+
+    // And a later question fails
+    const failed = await nextAgentPrompt(agent, () => sendMessage("And now?"))
+    failed.ends({ outcome: "failed", error: "Rate limit." })
+    await screen.findByText("Rate limit.")
+    // The second tab still shows the first Retry
+    await waitFor(() => expect(getAllByHook("retry-button")).toHaveLength(2))
+    closePreviewBuffer.mockClear()
+
+    // Then its Retry leaves the preview of the suggestion that stays
+    const last = await retryInFirstTab(agent)
+    expect(closePreviewBuffer).not.toHaveBeenCalled()
+    last.ends()
     await chatIsIdle()
   } finally {
     agent.dispose()

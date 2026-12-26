@@ -399,10 +399,6 @@ const AIChatWindow: React.FC = () => {
   const hasUnactionedDiff = useMemo(() => {
     return getLastTurnWithUnactionedDiff(messages) !== null
   }, [messages])
-  // The next turn replaces the suggestion, or follows up on it.
-  const closeUndecidedPreview = () => {
-    if (hasUnactionedDiff) void closePreviewBuffer()
-  }
 
   // What the console commands the user ran did, per chat. They are for the
   // user only, kept for the session, and never sent to a model.
@@ -730,7 +726,7 @@ const AIChatWindow: React.FC = () => {
       setChatQueue((current) => ({ ...current, [id]: submission }))
 
       void trackEvent(ConsoleEvent.AI_CHAT_SEND)
-      closeUndecidedPreview()
+      if (hasUnactionedDiff) void closePreviewBuffer()
 
       let accepted = false
       let turnResult: AIFlowResult | undefined
@@ -1308,7 +1304,8 @@ const AIChatWindow: React.FC = () => {
         messages.some(({ id, isRejected }) => isRejected && replacedIds.has(id))
       )
         replacedIds.add(rejection.id)
-      closeUndecidedPreview()
+      const undecided = getLastTurnWithUnactionedDiff(messages)
+      if (undecided && replacedIds.has(undecided.id)) void closePreviewBuffer()
       void runTurn(
         {
           ...config,
