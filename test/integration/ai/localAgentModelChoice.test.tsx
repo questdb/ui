@@ -1,6 +1,12 @@
 // @vitest-environment jsdom
 import React from "react"
-import { act, fireEvent, screen, waitFor } from "@testing-library/react"
+import {
+  act,
+  cleanup,
+  fireEvent,
+  screen,
+  waitFor,
+} from "@testing-library/react"
 import userEvent from "@testing-library/user-event"
 import { expect, it, vi } from "vitest"
 import {
@@ -91,30 +97,15 @@ const ConnectBridge = () => {
   )
 }
 
-// The chat on the fixture's API model, or the one the settings select, with an
-// agent paired and ready, beside the given console actions.
-const openChatWithAgent = async (
-  config: AgentConfig,
-  settings?: AiAssistantSettings,
-  actions?: React.ReactNode,
-) => {
+const stubBridgeSocket = () => {
   const original = window.WebSocket
   installFakeWebSocket(window)
   const transport = window.WebSocket
   window.WebSocket = original
   vi.stubGlobal("WebSocket", transport)
-  renderChat(
-    "openai",
-    <>
-      <ConnectBridge />
-      {actions}
-    </>,
-    settings,
-    { bridge: true },
-  )
-  await userEvent.click(
-    screen.getByRole("button", { name: "Connect fake bridge" }),
-  )
+}
+
+const answerHello = async (config: AgentConfig) => {
   await waitFor(() =>
     expect(win.__mcpFakeWS.framesOfType("hello")).toHaveLength(1),
   )
@@ -128,6 +119,29 @@ const openChatWithAgent = async (
       error: null,
     })
   })
+}
+
+// The chat on the fixture's API model, or the one the settings select, with an
+// agent paired and ready, beside the given console actions.
+const openChatWithAgent = async (
+  config: AgentConfig,
+  settings?: AiAssistantSettings,
+  actions?: React.ReactNode,
+) => {
+  stubBridgeSocket()
+  renderChat(
+    "openai",
+    <>
+      <ConnectBridge />
+      {actions}
+    </>,
+    settings,
+    { bridge: true },
+  )
+  await userEvent.click(
+    screen.getByRole("button", { name: "Connect fake bridge" }),
+  )
+  await answerHello(config)
   await confirmAgentReconsent()
   await openChat()
 }
@@ -636,6 +650,170 @@ it("stays on the connected agent when another tab picks an API model", async () 
   await sendMessage("And yesterday?")
   expect(await screen.findByText("Answer from GPT 5.")).toBeVisible()
   expect(server.requests.map(({ body }) => body.model)).toEqual(["gpt-5"])
+})
+
+const saveInOtherTab = (settings: AiAssistantSettings) => {
+  const key = StoreKey.AI_ASSISTANT_SETTINGS
+  localStorage.setItem(key, JSON.stringify(settings))
+  fireEvent(window, new StorageEvent("storage", { key }))
+}
+
+// The page is gone and comes back with the storage of its tab, as a
+// duplicated tab does, and the agent answers it.
+const reloadTab = async () => {
+  cleanup()
+  stubBridgeSocket()
+  renderChat("openai", undefined, storedSettings(), { bridge: true })
+  await answerHello(AGENT_CONFIG)
+  await openChat()
+}
+
+const agentSelected = (apiModel: string): AiAssistantSettings => ({
+  ...gpt5Selected(),
+  selectedModel: LOCAL_AGENT_MODEL,
+  localAgent: { apiModel },
+})
+
+const ON_AGENT = "Model: Opus · Claude Code"
+const ON_GPT_5 = "Model: GPT 5"
+const ON_GPT_5_MINI = "Model: GPT 5 Mini"
+
+it.each([
+  {
+    tab: "chose the agent",
+    before: gpt5Selected(),
+    choose: () => pickFromModelPicker("Opus"),
+    other: { ...gpt5Selected(), selectedModel: "openai:gpt-5-mini" },
+    model: ON_AGENT,
+    withoutAgent: ON_GPT_5,
+  },
+  {
+    tab: "chose the agent again",
+    before: agentSelected("openai:gpt-5"),
+    choose: () => pickFromModelPicker("Opus"),
+    other: { ...gpt5Selected(), selectedModel: "openai:gpt-5-mini" },
+    model: ON_AGENT,
+    withoutAgent: ON_GPT_5,
+  },
+  {
+    tab: "chose an API model",
+    before: agentSelected("openai:gpt-5"),
+    choose: () => pickFromModelPicker("GPT 5 Mini"),
+    other: agentSelected("openai:gpt-5"),
+    model: ON_GPT_5_MINI,
+    withoutAgent: ON_GPT_5_MINI,
+  },
+  {
+    tab: "chose the API model it already showed",
+    before: gpt5Selected(),
+    choose: () => pickFromModelPicker("GPT 5"),
+    other: { ...gpt5Selected(), selectedModel: "openai:gpt-5-mini" },
+    model: ON_GPT_5,
+    withoutAgent: ON_GPT_5,
+  },
+  {
+    tab: "opened on the agent without a choice",
+    before: agentSelected("openai:gpt-5"),
+    other: { ...gpt5Selected(), selectedModel: "openai:gpt-5-mini" },
+    model: ON_AGENT,
+    withoutAgent: ON_GPT_5_MINI,
+  },
+  {
+    tab: "opened on an API model without a choice",
+    before: gpt5Selected(),
+    other: agentSelected("openai:gpt-5-mini"),
+    model: ON_GPT_5_MINI,
+    withoutAgent: ON_GPT_5_MINI,
+  },
+])(
+  "keeps a tab that $tab on it when another tab chooses, also after a reload",
+  async ({ before, choose, other, model, withoutAgent }) => {
+    // Given a tab with a connected agent
+    await openChatWithAgent(AGENT_CONFIG, before)
+    await choose?.()
+
+    // When another tab chooses something else
+    saveInOtherTab(other)
+
+    // Then this tab talks to the same side as before, also after a reload
+    expect(getByHook("chat-model-picker")).toHaveAccessibleName(model)
+    await reloadTab()
+    await waitFor(() =>
+      expect(getByHook("chat-model-picker")).toHaveAccessibleName(model),
+    )
+    expect(storedSettings()).toEqual(other)
+
+    // And the same API model answers once the agent is offline
+    act(() => win.__mcpFakeWS.helloAck({}))
+    await waitFor(() =>
+      expect(getByHook("chat-model-picker")).toHaveAccessibleName(withoutAgent),
+    )
+  },
+)
+
+it("answers on the shared API model once the one chosen in this tab is removed", async () => {
+  // Given GPT 5 chosen in this tab
+  const server = chatServer("openai", [
+    fixtures.createFinalResponse("openai", "Answer from GPT 5 Mini."),
+  ])
+  await openChatWithAgent(AGENT_CONFIG)
+  await pickFromModelPicker("GPT 5")
+
+  // When another tab removes it and works with GPT 5 Mini
+  const other = gpt5Selected()
+  other.selectedModel = "openai:gpt-5-mini"
+  other.providers.openai!.enabledModels = ["openai:gpt-5-mini"]
+  saveInOtherTab(other)
+
+  // Then GPT 5 Mini answers here, not the connected agent
+  expect(getByHook("chat-model-picker")).toHaveAccessibleName(ON_GPT_5_MINI)
+  await sendMessage("How many trades are there?")
+  await waitFor(() =>
+    expect(getByHook("chat-response-content")).toHaveTextContent(
+      "Answer from GPT 5 Mini.",
+    ),
+  )
+  expect(server.requests.map(({ body }) => body.model)).toEqual(["gpt-5-mini"])
+})
+
+it("sends a message queued for an API model there when another tab chooses its agent", async () => {
+  // Given an API model that answers in a tab with a connected agent, and a
+  // message queued for it
+  const first = gate()
+  const server = chatServer("openai", [
+    async () => {
+      await first.promise
+      return fixtures.createFinalResponse("openai", "First answer.")
+    },
+    fixtures.createFinalResponse("openai", "Second answer."),
+  ])
+  await openChatWithAgent(AGENT_CONFIG, gpt5Selected())
+  try {
+    await sendMessage("How many trades are there?")
+    await waitFor(() => expect(server.requests).toHaveLength(1))
+    await sendMessage("And yesterday?")
+
+    // When another tab chooses its agent before the first answer ends
+    saveInOtherTab(agentSelected("openai:gpt-5"))
+    expect(getByHook("chat-queued-message")).not.toHaveTextContent("held")
+    vi.setSystemTime(Date.now() + 3000)
+  } finally {
+    await first.release()
+  }
+
+  // Then the queued message goes to the API model
+  await waitFor(() =>
+    expect(server.requests.map(({ body }) => body.model)).toEqual([
+      "gpt-5",
+      "gpt-5",
+    ]),
+  )
+  await waitFor(() =>
+    expect(getAllByHook("chat-response-content").at(-1)).toHaveTextContent(
+      "Second answer.",
+    ),
+  )
+  expect(win.__mcpFakeWS.framesOfType("agent_prompt")).toHaveLength(0)
 })
 
 it.each([

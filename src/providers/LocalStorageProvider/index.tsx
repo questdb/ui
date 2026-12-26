@@ -60,7 +60,12 @@ import {
 import { onReasoningUnsupported } from "../../utils/ai/reasoningFallback"
 import { parseAiAssistantSettings } from "../../utils/ai/settings"
 import { LOCAL_AGENT_MODEL } from "../../utils/localAgent/localAgentModel"
-import { withLocalAgentSelected } from "../../utils/localAgent/localAgentSettings"
+import { selectedApiModelOf } from "../../utils/localAgent/localAgentSettings"
+import {
+  readTabModelChoice,
+  settingsInTab,
+  writeTabModelChoice,
+} from "./tabModelChoice"
 
 export const DEFAULT_AI_ASSISTANT_SETTINGS: AiAssistantSettings = {
   modelValueFormat: AI_MODEL_VALUE_FORMAT,
@@ -113,7 +118,11 @@ type ContextProps = {
   // only, so it applies until the user stores a choice.
   applyDefaultLeftPanelState: (state: LeftPanelState) => void
   aiAssistantSettings: AiAssistantSettings
-  updateAiAssistantSettings: (update: AiSettingsUpdate) => void
+  // isTabChoice marks the user's choice of a model or agent in this tab.
+  updateAiAssistantSettings: (
+    update: AiSettingsUpdate,
+    options?: { isTabChoice?: boolean },
+  ) => void
   aiChatPanelWidth: number
   updateAiChatPanelWidth: (width: number) => void
   notebookOnboarding: NotebookOnboarding
@@ -123,6 +132,11 @@ type ContextProps = {
 const getAiAssistantSettings = (): AiAssistantSettings =>
   parseAiAssistantSettings(getValue(StoreKey.AI_ASSISTANT_SETTINGS)) ??
   defaultConfig.aiAssistantSettings
+
+const getAiAssistantSettingsInTab = (): AiAssistantSettings => {
+  const shared = getAiAssistantSettings()
+  return settingsInTab(shared, readTabModelChoice(shared))
+}
 
 const defaultValues: ContextProps = {
   editorCol: 1,
@@ -210,29 +224,15 @@ export const LocalStorageProvider = ({
   const [aiAssistantSettings, setAiAssistantSettings] =
     useState<AiAssistantSettings>(() => {
       if (!migrateLocalStorage()) return defaultConfig.aiAssistantSettings
-      return getAiAssistantSettings()
+      return getAiAssistantSettingsInTab()
     })
-
-  // The agent is connected to one tab, so only a choice made in this tab
-  // deselects it here. An API model another tab selects answers while the
-  // agent is offline.
-  const agentSelected = useRef(
-    aiAssistantSettings.selectedModel === LOCAL_AGENT_MODEL,
-  )
-  const settingsInThisTab = useCallback(
-    (stored: AiAssistantSettings) =>
-      agentSelected.current ? withLocalAgentSelected(stored) : stored,
-    [],
-  )
 
   useEffect(
     () =>
-      onAiAssistantSettingsChanged(() => {
-        const settings = settingsInThisTab(getAiAssistantSettings())
-        agentSelected.current = settings.selectedModel === LOCAL_AGENT_MODEL
-        setAiAssistantSettings(settings)
-      }),
-    [settingsInThisTab],
+      onAiAssistantSettingsChanged(() =>
+        setAiAssistantSettings(getAiAssistantSettingsInTab()),
+      ),
+    [],
   )
 
   const [aiChatPanelWidth, setAiChatPanelWidth] = useState<number>(
@@ -338,15 +338,22 @@ export const LocalStorageProvider = ({
 
   // A different tab may have saved a change before its storage event arrives.
   const updateAiAssistantSettings = useCallback(
-    (update: AiSettingsUpdate) => {
-      const current = getAiAssistantSettings()
-      const next = update(current)
-      if (next === current) return
-      agentSelected.current =
-        update(settingsInThisTab(current)).selectedModel === LOCAL_AGENT_MODEL
-      updateSettings(StoreKey.AI_ASSISTANT_SETTINGS, next)
+    (
+      update: AiSettingsUpdate,
+      { isTabChoice = false }: { isTabChoice?: boolean } = {},
+    ) => {
+      const shared = getAiAssistantSettings()
+      const choice = readTabModelChoice(shared)
+      const inTab = update(settingsInTab(shared, choice))
+      writeTabModelChoice({
+        usesAgent: inTab.selectedModel === LOCAL_AGENT_MODEL,
+        apiModel: isTabChoice ? selectedApiModelOf(inTab) : choice.apiModel,
+      })
+      const next = update(shared)
+      if (next !== shared) updateSettings(StoreKey.AI_ASSISTANT_SETTINGS, next)
+      else setAiAssistantSettings(getAiAssistantSettingsInTab())
     },
-    [updateSettings, settingsInThisTab],
+    [updateSettings],
   )
 
   useEffect(

@@ -1,6 +1,13 @@
 // @vitest-environment jsdom
 import React from "react"
-import { act, render, screen, waitFor, within } from "@testing-library/react"
+import {
+  act,
+  fireEvent,
+  render,
+  screen,
+  waitFor,
+  within,
+} from "@testing-library/react"
 import userEvent from "@testing-library/user-event"
 import { expect, it, vi } from "vitest"
 import { Provider } from "react-redux"
@@ -16,6 +23,7 @@ import { darkTheme } from "../../../src/theme"
 import { TooltipProvider } from "../../../src/components/Tooltip"
 import rootReducer from "../../../src/store/reducers"
 import { LocalStorageProvider } from "../../../src/providers/LocalStorageProvider"
+import type { AiAssistantSettings } from "../../../src/providers/LocalStorageProvider/types"
 import { AIConversationProvider } from "../../../src/providers/AIConversationProvider"
 import { AIStatusProvider } from "../../../src/providers/AIStatusProvider"
 import { MCPBridgeProvider } from "../../../src/providers/MCPBridgeProvider"
@@ -51,16 +59,22 @@ const selectedModel = () =>
 
 // The console as a pairing link opens it, with an API model selected and the
 // chat closed, as Layout mounts the launcher.
-const openPairingLink = async (linkParams: string, apiModel = API_MODEL) => {
+const saveSettings = (choice: Partial<AiAssistantSettings>) =>
   localStorage.setItem(
     "ai.assistant.settings",
     JSON.stringify({
       ...JSON.parse(
         fixtures.getOpenAIConfiguredSettings()["ai.assistant.settings"],
       ),
-      selectedModel: apiModel,
+      ...choice,
     }),
   )
+
+const openPairingLink = async (
+  linkParams: string,
+  choice: Partial<AiAssistantSettings> = { selectedModel: API_MODEL },
+) => {
+  saveSettings(choice)
   const original = window.WebSocket
   installFakeWebSocket(window)
   const transport = window.WebSocket
@@ -194,13 +208,32 @@ it("waits for the reconnect handshake before showing a retained agent as connect
 it("answers on the API model selected before an accepted link once the link's agent is offline", async () => {
   // Given a link from the connect command, with GPT 5, the second enabled
   // API model, selected
-  await openPairingLink(AGENT_LINK, "openai:gpt-5")
+  await openPairingLink(AGENT_LINK, { selectedModel: "openai:gpt-5" })
 
   // When the user accepts, the agent says hello, and the bridge then says
   // hello without it, as after the agent stopped
   await acceptWith({ agent: AGENT })
   await waitFor(() => expect(getByHook("ai-chat-window")).toBeVisible())
   expect(selectedModel()).toBe(LOCAL_AGENT_MODEL)
+  act(() => win.__mcpFakeWS.helloAck({}))
+
+  // Then GPT 5 answers in the agent's place
+  await waitFor(() => expect(getLocalAgentChannel()).toBeNull())
+  expect(getByHook("chat-model-picker")).toHaveAccessibleName("Model: GPT 5")
+})
+
+it("keeps the API model that stands in for an accepted link's agent when another tab picks one", async () => {
+  // Given the agent already selected by an earlier link, with GPT 5 behind it
+  await openPairingLink(AGENT_LINK, {
+    selectedModel: LOCAL_AGENT_MODEL,
+    localAgent: { apiModel: "openai:gpt-5" },
+  })
+  await acceptWith({ agent: AGENT })
+  await waitFor(() => expect(getByHook("ai-chat-window")).toBeVisible())
+
+  // When another tab picks GPT 5 Mini, and the agent stops
+  saveSettings({ selectedModel: API_MODEL })
+  fireEvent(window, new StorageEvent("storage", { key: null }))
   act(() => win.__mcpFakeWS.helloAck({}))
 
   // Then GPT 5 answers in the agent's place

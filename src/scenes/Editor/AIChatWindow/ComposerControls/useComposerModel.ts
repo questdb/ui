@@ -33,6 +33,7 @@ import {
 // The model and effort the chat composer shows, and how picking one is saved:
 // API models write the selected model and the provider's reasoning effort,
 // an agent model selects the local agent and stores the agent's preferences.
+// The picked model is this tab's, and where a new tab starts.
 export const useComposerModel = () => {
   const { aiAssistantSettings, updateAiAssistantSettings } = useLocalStorage()
   const { models: enabledModels, currentModel } = useAIStatus()
@@ -84,18 +85,21 @@ export const useComposerModel = () => {
 
   const selectModel = (selection: ModelSelection) => {
     void trackEvent(ConsoleEvent.AI_MODEL_CHANGE)
-    updateAiAssistantSettings((settings) => {
-      if (selection.kind === "api") {
-        if (!getAllEnabledModels(settings).includes(selection.model))
-          return settings
-        return { ...settings, selectedModel: selection.model }
-      }
-      return withLocalAgentPreferences(
-        withLocalAgentSelected(settings),
-        selection.agentId,
-        selection.model === null ? {} : { model: selection.model },
-      )
-    })
+    updateAiAssistantSettings(
+      (settings) => {
+        if (selection.kind === "api") {
+          if (!getAllEnabledModels(settings).includes(selection.model))
+            return settings
+          return { ...settings, selectedModel: selection.model }
+        }
+        return withLocalAgentPreferences(
+          withLocalAgentSelected(settings),
+          selection.agentId,
+          selection.model === null ? {} : { model: selection.model },
+        )
+      },
+      { isTabChoice: true },
+    )
   }
 
   const selectEffort = (value: string) => {

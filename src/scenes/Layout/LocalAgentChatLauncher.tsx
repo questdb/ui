@@ -11,7 +11,9 @@ export const LocalAgentChatLauncher = () => {
   useEffect(
     () =>
       onLocalAgentPairedViaLink(() => {
-        updateAiAssistantSettings(withLocalAgentSelected)
+        updateAiAssistantSettings(withLocalAgentSelected, {
+          isTabChoice: true,
+        })
         void openOrCreateBlankChatWindow()
       }),
     [updateAiAssistantSettings, openOrCreateBlankChatWindow],

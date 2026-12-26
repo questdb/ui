@@ -49,6 +49,8 @@ export enum StoreKey {
   TABS_PANEL_EXPANDED_FOLDERS = "tabs.panel.expandedFolders",
   EXAMPLE_DASHBOARD_AUTO_OPENED = "tabs.panel.exampleAutoOpened",
   AI_ASSISTANT_SETTINGS = "ai.assistant.settings",
+  // Stored in sessionStorage: each tab talks to its own agent or API model.
+  AI_TAB_MODEL_CHOICE = "ai.assistant.tabModelChoice",
   AI_CHAT_PANEL_WIDTH = "ai.chat.panel.width",
   LOCAL_AGENT_INVITE_DISMISSED = "ai.localAgent.inviteDismissed",
   AGENT_PROMO_SEEN = "ai.agentPromo.seen",
