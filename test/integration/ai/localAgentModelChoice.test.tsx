@@ -776,6 +776,79 @@ it("answers on the shared API model once the one chosen in this tab is removed",
   expect(server.requests.map(({ body }) => body.model)).toEqual(["gpt-5-mini"])
 })
 
+it("stays on the shared API model when the removed one is enabled again", async () => {
+  // Given GPT 5 chosen in this tab, then removed
+  await openChatWithAgent(AGENT_CONFIG)
+  await pickFromModelPicker("GPT 5")
+  const all = gpt5Selected()
+  all.selectedModel = "openai:gpt-5-mini"
+  const removed: AiAssistantSettings = {
+    ...all,
+    providers: {
+      openai: {
+        ...all.providers.openai!,
+        enabledModels: ["openai:gpt-5-mini"],
+      },
+    },
+  }
+  saveInOtherTab(removed)
+  expect(getByHook("chat-model-picker")).toHaveAccessibleName(ON_GPT_5_MINI)
+
+  // When it is enabled again
+  saveInOtherTab(all)
+
+  // Then the chat does not go back to it by itself
+  expect(getByHook("chat-model-picker")).toHaveAccessibleName(ON_GPT_5_MINI)
+})
+
+const NO_PROVIDERS: AiAssistantSettings = {
+  modelValueFormat: 2,
+  providers: {},
+}
+const ONLY_AGENT: AiAssistantSettings = {
+  ...NO_PROVIDERS,
+  selectedModel: LOCAL_AGENT_MODEL,
+}
+
+it("lets the agent answer in a tab that never had an API model once another tab chose one", async () => {
+  // Given a tab opened before anything was set up, and an agent accepted in
+  // another tab
+  await seedChat("Sample chat")
+  stubBridgeSocket()
+  renderChat("openai", <ConnectBridge />, NO_PROVIDERS, { bridge: true })
+  await screen.findByRole("button", { name: "Open AI Assistant" })
+  await openChat()
+  saveInOtherTab(ONLY_AGENT)
+
+  // When the user connects an agent here
+  await userEvent.click(
+    screen.getByRole("button", { name: "Connect fake bridge" }),
+  )
+  await answerHello(AGENT_CONFIG)
+  await confirmAgentReconsent()
+
+  // Then it answers here, also after another tab sets up a provider
+  await waitFor(() =>
+    expect(getByHook("chat-model-picker")).toHaveAccessibleName(ON_AGENT),
+  )
+  saveInOtherTab(gpt5Selected())
+  expect(getByHook("chat-model-picker")).toHaveAccessibleName(ON_AGENT)
+})
+
+it("lets the connected agent answer once the API model chosen in this tab and all others are removed", async () => {
+  // Given an API model chosen in a tab with a connected agent
+  await openChatWithAgent(AGENT_CONFIG)
+  await pickFromModelPicker("GPT 5")
+
+  // When another tab removes the last provider and works with its agent
+  saveInOtherTab(ONLY_AGENT)
+
+  // Then the agent answers here, also after another tab sets up a provider
+  expect(getByHook("chat-model-picker")).toHaveAccessibleName(ON_AGENT)
+  saveInOtherTab(gpt5Selected())
+  expect(getByHook("chat-model-picker")).toHaveAccessibleName(ON_AGENT)
+})
+
 it("sends a message queued for an API model there when another tab chooses its agent", async () => {
   // Given an API model that answers in a tab with a connected agent, and a
   // message queued for it
