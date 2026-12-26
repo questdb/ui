@@ -201,7 +201,15 @@ const errorResult = (text: string): ToolResultPayload => ({
 // agent's cancel, its deadline, or the end of its session. An ended call
 // answers nothing. A lowered permission stops only its work, and the live call
 // then answers that instead.
-type InflightCall = { life: AbortController; work: AbortController }
+type InflightCall = {
+  life: AbortController
+  work: AbortController
+  deadlineAt: number
+}
+
+// The bridge times a call as well, and its cancel gives no reason. One that
+// arrives this close to the call's deadline, or after it, is that timer's.
+const DEADLINE_CANCEL_MARGIN_MS = 1_000
 
 type ActiveConnection = {
   client: MCPBridgeClient
@@ -571,14 +579,22 @@ export const MCPBridgeProvider: React.FC<{ children: React.ReactNode }> = ({
       if (editAuthor && editAuthor !== DEFAULT_AGENT_LABEL) {
         setAgentEditAuthor(work.signal, editAuthor)
       }
-      inflightCallsRef.current.set(call.requestId, { life, work })
-      const deadlineTimer =
+      const deadlineMs =
         typeof call.deadlineMs === "number" && call.deadlineMs > 0
-          ? window.setTimeout(
-              () => life.abort(TOOL_DEADLINE_REASON),
-              call.deadlineMs,
-            )
+          ? call.deadlineMs
           : null
+      inflightCallsRef.current.set(call.requestId, {
+        life,
+        work,
+        deadlineAt: startedAt + (deadlineMs ?? Infinity),
+      })
+      const deadlineTimer =
+        deadlineMs === null
+          ? null
+          : window.setTimeout(
+              () => life.abort(TOOL_DEADLINE_REASON),
+              deadlineMs,
+            )
       const turnSignal = turn?.signal
       const endWithTurn = () => life.abort(turnSignal?.reason)
       turnSignal?.addEventListener("abort", endWithTurn, { once: true })
@@ -675,7 +691,10 @@ export const MCPBridgeProvider: React.FC<{ children: React.ReactNode }> = ({
     })
 
     const offCancel = client.on("cancel", (msg) => {
-      inflightCallsRef.current.get(msg.requestId)?.life.abort()
+      const call = inflightCallsRef.current.get(msg.requestId)
+      if (!call) return
+      const timedOut = Date.now() >= call.deadlineAt - DEADLINE_CANCEL_MARGIN_MS
+      call.life.abort(timedOut ? TOOL_DEADLINE_REASON : undefined)
     })
 
     client.connect()

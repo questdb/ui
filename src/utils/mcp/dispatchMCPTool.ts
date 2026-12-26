@@ -19,6 +19,7 @@ import {
   STATE_STALE_MESSAGE,
 } from "../notebooks/notebookToolMessages"
 import { toolArgumentsError } from "../tools/toolArguments"
+import { cutOffOutcome, TOOL_DEADLINE_REASON } from "../tools/toolStatus"
 import { formatDigest } from "../ai/notebookSnapshot"
 import { sanitizeForPromptContext } from "../ai/sanitizeForPromptContext"
 import type { UserActionDigest } from "../../providers/AIConversationProvider/types"
@@ -264,7 +265,10 @@ const dispatchInner = async (
       }
     } finally {
       if (ctx.signal?.aborted)
-        outcome = { cancelled: "Notebook inspection cancelled." }
+        outcome =
+          ctx.signal.reason === TOOL_DEADLINE_REASON
+            ? cutOffOutcome(ctx.signal.reason)
+            : { cancelled: "Notebook inspection cancelled." }
       setStatus(status, { callId, ...outcome })
     }
   }

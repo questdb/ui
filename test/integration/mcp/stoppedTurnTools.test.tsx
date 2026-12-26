@@ -229,9 +229,15 @@ const flush = async () => {
 
 // The chat harness already fakes Date, and Vitest keeps the first fake-timer
 // setup, so faking the timeouts needs the real timers back first.
-const fakeTimeouts = () => {
+const fakeTimeouts = ({ withDate = false } = {}) => {
   vi.useRealTimers()
-  vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] })
+  vi.useFakeTimers({
+    toFake: [
+      "setTimeout",
+      "clearTimeout",
+      ...(withDate ? ["Date" as const] : []),
+    ],
+  })
 }
 
 const PERMISSION_CHANGES = [
@@ -1690,6 +1696,47 @@ it("leaves the permission notice for the next result when the bridge cancels a c
     PERMISSIONS_NOTICE,
   )
 })
+
+it.each([
+  ["the console's timer fires first", 15_000, "Timed out."],
+  ["the bridge's timer fires first", 14_990, "Timed out."],
+  ["the agent cancels it earlier", 10_000, "Cancelled."],
+])(
+  "names why a call was cut off when %s",
+  async (_, cancelledAfterMs, outcome) => {
+    // Given a call with a deadline that waits for the server
+    vi.spyOn(questClient, "validateQuery").mockReturnValue(
+      new Promise(() => undefined),
+    )
+    const socket = await connectLocalAgent()
+    fakeTimeouts({ withDate: true })
+    try {
+      const ended: Array<string | undefined> = []
+      startStoppableTurn(socket, null, "conv-1", (_, args) => {
+        const reason = args?.failed ?? args?.cancelled
+        if (reason !== undefined) ended.push(reason)
+      })
+      act(() =>
+        socket.receive({
+          ...callOf("validate_query", "slow", { query: "SELECT 1" }),
+          deadlineMs: 15_000,
+        }),
+      )
+      await act(flush)
+
+      // When its time runs out, or the agent gives up on it
+      await act(() => vi.advanceTimersByTimeAsync(cancelledAfterMs))
+      act(() => socket.receive({ v, type: "cancel", requestId: "slow" }))
+      await act(() => vi.advanceTimersByTimeAsync(15_000))
+
+      // Then its step says so once, and the agent gets no late result
+      expect(ended).toEqual([outcome])
+      expect(resultOf(socket, "slow")).toBeUndefined()
+    } finally {
+      vi.useRealTimers()
+    }
+  },
+)
 
 const NO_ACTIVE_TURN_CALL_RESULT = {
   v,

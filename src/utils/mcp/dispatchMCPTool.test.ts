@@ -1,6 +1,7 @@
 import "../../test/stubBrowserGlobals"
 import { textOf } from "./types"
 import type { Permissions } from "../tools/permissions"
+import { TOOL_DEADLINE_REASON } from "../tools/toolStatus"
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest"
 
 import { dispatchMCPTool, type DispatchContext } from "./dispatchMCPTool"
@@ -9,6 +10,7 @@ import { db } from "../../store/db"
 import { EXPECTED_MCP_VERSION } from "./protocolVersion"
 import type { ToolCallMessage } from "./types"
 import type { ModelToolsClient } from "../ai/aiAssistant"
+import { AIOperationStatus } from "../../providers/AIStatusProvider"
 import type { MetaToolContext } from "./metaResolvers"
 import type { UserActionDigest } from "../../providers/AIConversationProvider/types"
 import {
@@ -251,6 +253,36 @@ describe("dispatchMCPTool — envelope shape", () => {
     expect(textOf(out.content[0])).toMatch(/^boom/)
   })
 })
+
+it.each(["get_workspace_state", "get_recent_user_actions"])(
+  "says that %s timed out when its deadline ended it",
+  async (name) => {
+    // Given a read during which the call's deadline passes
+    const aborter = new AbortController()
+    const setStatus = vi.fn()
+    const read = () => {
+      aborter.abort(TOOL_DEADLINE_REASON)
+      return null
+    }
+
+    // When
+    await dispatchMCPTool(makeCall(name), {
+      ...ctx("fresh", {
+        getActiveBufferId: () => null,
+        getWorkspace: read,
+        getDigest: read,
+      }),
+      signal: aborter.signal,
+      setStatus,
+    })
+
+    // Then
+    expect(setStatus).toHaveBeenLastCalledWith(
+      AIOperationStatus.InspectingNotebook,
+      expect.objectContaining({ failed: "Timed out." }),
+    )
+  },
+)
 
 describe("notebook telemetry before response decoration", () => {
   it("extracts the created ID before adding permission notices and the workspace digest", async () => {
