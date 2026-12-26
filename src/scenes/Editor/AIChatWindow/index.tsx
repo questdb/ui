@@ -52,6 +52,7 @@ import {
   normalizeQueryText,
 } from "../Monaco/utils"
 import {
+  canRetryReply,
   REJECTION_NOTE,
   trimSemicolonForDisplay,
 } from "../../../providers/AIConversationProvider/utils"
@@ -1105,12 +1106,12 @@ const AIChatWindow: React.FC = () => {
     [messages],
   )
   const lastEntry = visibleEntries.at(-1)
-  const lastReplyError =
-    lastEntry?.type === "assistantTurn"
-      ? lastEntry.anchorMessage.error
-      : undefined
+  const lastReply =
+    lastEntry?.type === "assistantTurn" ? lastEntry.anchorMessage : undefined
+  const lastReplyError = lastReply?.error
   const canRetry =
-    Boolean(lastReplyError) &&
+    lastReply !== undefined &&
+    canRetryReply(lastReply) &&
     lastVisibleUserIndex >= 0 &&
     !isStreaming &&
     !isBlockingAIStatus(aiStatus) &&

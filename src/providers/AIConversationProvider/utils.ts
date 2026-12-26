@@ -16,6 +16,10 @@ export const isUnchangedSuggestion = ({
 export const REJECTION_NOTE =
   "User rejected your latest change. Please use the previous version as the base for future modifications."
 
+// The user has used a reply whose query they accepted: Retry would remove it.
+export const canRetryReply = ({ error, isAccepted }: ConversationMessage) =>
+  Boolean(error) && !isAccepted
+
 // Saved summaries, including those from older builds, have this envelope.
 const SUMMARY_PREFIX = "## PREVIOUS CONVERSATION SUMMARY:\n\n"
 const SUMMARY_SUFFIX =

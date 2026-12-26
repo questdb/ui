@@ -1,6 +1,6 @@
 // @vitest-environment jsdom
 import React from "react"
-import { act, screen, waitFor } from "@testing-library/react"
+import { act, cleanup, screen, waitFor } from "@testing-library/react"
 import userEvent from "@testing-library/user-event"
 import { decompressSync, strFromU8 } from "fflate"
 import { expect, it, vi } from "vitest"
@@ -1959,4 +1959,62 @@ it("leaves the note about a rejected suggestion out when Retry replaces its repl
       .filter(({ hideFromUI }) => hideFromUI)
       .map(({ id }) => id),
   ).toEqual(["n1", "n2"])
+})
+
+// Two tabs with one editor query and a stopped reply that suggested another.
+const openStoppedSuggestion = async (agent: ReturnType<typeof mockAgent>) => {
+  const buffer = { id: 42, label: "Query", value: "SELECT 0", position: 0 }
+  editorAdapter.overrides = {
+    buffers: [buffer],
+    activeBuffer: buffer,
+    applyAISQLChange: ({ newSQL }) => {
+      return { success: true, finalQueryKey: createQueryKey(newSQL, 0) }
+    },
+  }
+  const chat = await seedChat("Trades", {
+    bufferId: buffer.id,
+    queryKey: createQueryKey(buffer.value, 0),
+    currentSQL: buffer.value,
+    messages: [],
+  })
+  renderChat("openai", undefined, localAgentSettings)
+  await openChat()
+  const stopped = await nextAgentPrompt(agent, () => sendMessage("Average it"))
+  suggestQuery(agent, stopped.conversationId, "SELECT 5")
+  await userEvent.click(getByHook("chat-stop-button"))
+  stopped.ends(CANCELLED)
+  await waitFor(() => expect(getByHook("retry-button")).toBeEnabled())
+  await waitFor(async () =>
+    expect(await savedTranscript(chat.id)).toContain("SELECT 5"),
+  )
+  renderChat("openai", undefined, localAgentSettings)
+  await openChat()
+  await waitFor(() => expect(getAllByHook("retry-button")).toHaveLength(2))
+  return chat
+}
+it("offers no Retry of a stopped reply once its query is accepted", async () => {
+  // Given a stopped reply with a suggestion, open in two tabs
+  const agent = mockAgent({ canRead: true, canAccessSchema: true })
+  try {
+    await openStoppedSuggestion(agent)
+
+    // When the user accepts it in the second tab
+    await userEvent.click(getAllByHook("message-action-accept")[1])
+    await waitFor(() => expect(getByHook("diff-status-accepted")).toBeVisible())
+
+    // Then that tab offers no Retry, and the first one drops its own
+    expect(getAllByHook("retry-button")).toHaveLength(1)
+    expect(getAllByHook("chat-message-error")).toHaveLength(2)
+    await userEvent.click(getByHook("retry-button"))
+    await waitFor(() => expect(queryByHook("retry-button")).toBeNull())
+    expect(getAllByHook("diff-status-accepted")).toHaveLength(2)
+    expect(agentPrompts(agent)).toHaveLength(1)
+    cleanup()
+    renderChat("openai", undefined, localAgentSettings)
+    await openChat()
+    expect(getByHook("diff-status-accepted")).toBeVisible()
+    expect(queryByHook("retry-button")).toBeNull()
+  } finally {
+    agent.dispose()
+  }
 })

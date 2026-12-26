@@ -25,7 +25,10 @@ import type {
   ConversationMessage,
   UserMessageDisplayType,
 } from "../../../providers/AIConversationProvider/types"
-import { trimSemicolonForDisplay } from "../../../providers/AIConversationProvider/utils"
+import {
+  canRetryReply,
+  trimSemicolonForDisplay,
+} from "../../../providers/AIConversationProvider/utils"
 import { normalizeQueryText, createDetachedQueryKey } from "../Monaco/utils"
 import {
   PlayIcon,
@@ -1197,7 +1200,10 @@ export const ChatMessages: React.FC<ChatMessagesProps> = ({
 
     const hasError = !!message.error
     const retryRequest =
-      hasError && !isStreaming && !isOperationInProgress && isLastVisibleMessage
+      canRetryReply(message) &&
+      !isStreaming &&
+      !isOperationInProgress &&
+      isLastVisibleMessage
         ? messages[lastVisibleUserIndex]
         : undefined
     const retryDisabledReason =
