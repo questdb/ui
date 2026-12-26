@@ -243,6 +243,66 @@ describe("runLocalAgentTurn", () => {
     },
   )
 
+  it("shows each of Copilot's QuestDB calls once and keeps its own tools", async () => {
+    // Given
+    const bridge = createFakeBridge()
+    const { channel } = connectChannel(bridge.client, "copilot")
+    activeChannel = channel
+    const { turn, setStatus } = startTurn()
+    const start = (toolCallId: string, title: string, toolKind: string) =>
+      bridge.update({ ...toolCall(toolCallId, title), toolKind })
+    const complete = (toolCallId: string, text: string) =>
+      bridge.update({
+        kind: "tool_call_update",
+        toolCallId,
+        title: null,
+        status: "completed",
+        error: null,
+        content: [{ type: "text", text }],
+      })
+    const runInConsole = (status: AIOperationStatus) => {
+      const call = channel.captureToolRequest(bridge.client, CONVERSATION_ID)
+      if (call?.stopped !== false) return
+      call.setStatus(status, {})
+      call.setStatus(status, { ended: true })
+    }
+
+    // When Copilot calls QuestDB tools, two of them at once, and then its own
+    start("call_MCP_0_0", "questdb_console-get_tables", "read")
+    runInConsole(AIOperationStatus.RetrievingTables)
+    complete("call_MCP_0_0", "ok")
+    start("call_MCP_1_0", "questdb_console-add_cell", "other")
+    start("call_MCP_1_1", "questdb_console-add_cell", "other")
+    runInConsole(AIOperationStatus.AddingCell)
+    runInConsole(AIOperationStatus.AddingCell)
+    complete("call_MCP_1_1", "ok")
+    complete("call_MCP_1_0", "ok")
+    start("call_TASK_0_0", "sub", "other")
+    start("call_SUB_0_0", "sub cmd", "execute")
+    complete("call_SUB_0_0", "<shellId: 0 completed with exit code 0>")
+    complete("call_TASK_0_0", "Done.")
+    bridge.endTurn({
+      outcome: "completed",
+      stopReason: "end_turn",
+      usage: null,
+    })
+    await turn
+
+    // Then
+    const shownSteps = setStatus.mock.calls.flatMap(([status, args]) =>
+      status === null || args?.transient || args?.ended || args?.replaces
+        ? []
+        : [[status, args?.name]],
+    )
+    expect(shownSteps).toEqual([
+      [AIOperationStatus.RetrievingTables, undefined],
+      [AIOperationStatus.AddingCell, undefined],
+      [AIOperationStatus.AddingCell, undefined],
+      [AIOperationStatus.UsingAgentTools, "sub"],
+      [AIOperationStatus.UsingAgentTools, "sub cmd"],
+    ])
+  })
+
   it("keeps own tool steps, diffs, and errors visible when titles mention questdb_console", async () => {
     // Given a running turn with own edit and shell tools referencing questdb_console
     const bridge = createFakeBridge()

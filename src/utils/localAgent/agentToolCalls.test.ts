@@ -93,6 +93,7 @@ describe("classifyAgentToolCall", () => {
         toolCall("Get tables", "questdb_console_get_tables", toolKind),
         toolCall("mcp.questdb_console.get_tables", null, toolKind),
         toolCall("questdb_console_list_cells", null, toolKind),
+        toolCall("questdb_console-get_tables", null, toolKind),
         toolCall(
           "Run mcp_questdb_console_2650da13_get_workspace_state",
           null,
@@ -111,12 +112,14 @@ describe("classifyAgentToolCall", () => {
         "questdb",
         "questdb",
         "questdb",
+        "questdb",
       ])
       expect(names).toEqual([
         "list_cells",
         "get_tables",
         "get_tables",
         "list_cells",
+        "get_tables",
         "get_workspace_state",
       ])
     },
@@ -181,6 +184,14 @@ describe("classifyAgentToolCall", () => {
       call: toolCall("questdb_console_backup"),
     },
     {
+      label: "anchored Copilot title with unknown tool name",
+      call: toolCall("questdb_console-backup"),
+    },
+    {
+      label: "command that reads a file named like a Copilot tool",
+      call: toolCall("cat questdb_console-get_tables.log", null, "execute"),
+    },
+    {
       label: "anchored Codex title with unknown tool name",
       call: toolCall("mcp.questdb_console.constructor"),
     },
@@ -242,6 +253,7 @@ describe("classifyAgentToolCall", () => {
         toolCall(tool, `mcp__questdb_console__${tool}`, "other"),
         toolCall(`mcp.questdb_console.${tool}`, null, null),
         toolCall(`questdb_console_${tool}`, null, "other"),
+        toolCall(`questdb_console-${tool}`, null, "other"),
         toolCall(`Run mcp_questdb_console_2650da13_${tool}`, null, null),
       ]
 
@@ -250,8 +262,14 @@ describe("classifyAgentToolCall", () => {
       const names = calls.map(questdbToolName)
 
       // Then
-      expect(kinds).toEqual(["questdb", "questdb", "questdb", "questdb"])
-      expect(names).toEqual([tool, tool, tool, tool])
+      expect(kinds).toEqual([
+        "questdb",
+        "questdb",
+        "questdb",
+        "questdb",
+        "questdb",
+      ])
+      expect(names).toEqual([tool, tool, tool, tool, tool])
     },
   )
 })

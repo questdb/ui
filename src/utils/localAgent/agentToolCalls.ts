@@ -25,10 +25,11 @@ const QUESTDB_MCP_NAME_PATTERN =
 // console tool name so unrelated tools starting with questdb_console_ stay own.
 const OPENCODE_TOOL_NAME_PATTERN = /^questdb_console_([a-z_]+)$/
 // Fallback for agents that leave `name` empty and put the qualified MCP tool
-// name in `title` (Codex, OpenCode, Antigravity "Run …"). Anchored and
-// validated against known console tools so commands and file paths never match.
+// name in `title` (Codex, OpenCode, Antigravity "Run …", and Copilot's
+// questdb_console-x). Anchored and validated against known console tools so
+// commands and file paths never match.
 const QUESTDB_TOOL_TITLE_PATTERN =
-  /^(?:mcp__questdb_console__|mcp\.questdb_console\.|(?:Run )?mcp_questdb_console_(?:[0-9a-fA-F]{8}_)?|questdb_console_)([a-z_]+)$/
+  /^(?:mcp__questdb_console__|mcp\.questdb_console\.|(?:Run )?mcp_questdb_console_(?:[0-9a-fA-F]{8}_)?|questdb_console[_-])([a-z_]+)$/
 
 // Cursor titles every MCP call "MCP: …" without the server's name. The bridge
 // gives it no MCP server but QuestDB's, and the console shows the call's own
