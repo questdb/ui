@@ -666,6 +666,52 @@ describe("dispatchTool — notebook tools (happy path)", () => {
     },
   )
 
+  it("apply_notebook_state ends the step of its runs once when its deadline passes", async () => {
+    // Given a notebook written with a cell that is skipped and one that hangs
+    const deadline = new AbortController()
+    let finish!: (summary: RunCellSummary) => void
+    const { runCell } = mountLive(1, [cell("a", "write"), cell("b", "ok")], {
+      runCell: (_id, _signal, sql) =>
+        sql === "write"
+          ? Promise.resolve(runSummaries.write)
+          : new Promise((resolve) => {
+              finish = resolve
+            }),
+    })
+    const status = vi.fn(noopStatus)
+    const applied = dispatchTool(
+      "apply_notebook_state",
+      {
+        buffer_id: 1,
+        cells: [
+          { id: "a", value: "write" },
+          { id: "b", value: "ok" },
+        ],
+      },
+      makeClient(),
+      status,
+      ALL_GRANTED,
+      dqlValidator,
+      deadline.signal,
+    )
+    await vi.waitFor(() => expect(runCell).toHaveBeenCalledTimes(2))
+
+    // When
+    deadline.abort("deadline_exceeded")
+    finish(runSummaries.ok)
+    await applied
+
+    // Then
+    expect(
+      status.mock.calls
+        .filter(([type]) => type === AIOperationStatus.RunningCell)
+        .map(([, args]) => args),
+    ).toEqual([
+      { callId: expect.any(String) as string },
+      { callId: expect.any(String) as string, failed: "Timed out." },
+    ])
+  })
+
   it("apply_notebook_state shows no run when it runs no cell", async () => {
     mountLive(1, [cell("c", "Note", { type: "markdown" })])
     const status = vi.fn(noopStatus)
