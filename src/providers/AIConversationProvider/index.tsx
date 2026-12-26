@@ -124,10 +124,7 @@ type AIConversationContextType = {
     delta: number,
   ) => Promise<boolean>
 
-  openChatWindow: (
-    conversationId: ConversationId,
-    options?: { loadMessages?: boolean },
-  ) => Promise<boolean>
+  openChatWindow: (conversationId: ConversationId) => Promise<boolean>
   openOrCreateBlankChatWindow: () => Promise<void>
   openBlankChatWindow: () => Promise<void>
   closeChatWindow: () => void
@@ -401,6 +398,7 @@ export const AIConversationProvider: React.FC<{
     activeConversationId: null,
     isHistoryOpen: false,
     previousConversationId: null,
+    composerKey: 0,
   })
 
   const activeConversationId = chatWindowState.activeConversationId
@@ -846,12 +844,7 @@ export const AIConversationProvider: React.FC<{
   )
 
   const openChatWindow = useCallback(
-    async (
-      conversationId: ConversationId,
-      options?: { loadMessages?: boolean },
-    ): Promise<boolean> => {
-      const loadMessages = options?.loadMessages ?? true
-
+    async (conversationId: ConversationId): Promise<boolean> => {
       if (openingConversationIdRef.current !== null) {
         discardUnopenedDraft(conversationId)
         return false
@@ -870,10 +863,13 @@ export const AIConversationProvider: React.FC<{
         return true
 
       openingConversationIdRef.current = conversationId
+      // A new chat has nothing to load, and takes over the open composer.
+      const isNewChat =
+        draftsRef.current.get(conversationId)?.hasMessages === false
       if (prevId !== conversationId) {
         // Revoke dispatch ownership before the outgoing transcript is saved.
         previous?.revokeDispatch()
-        setIsLoadingMessages(true)
+        if (!isNewChat) setIsLoadingMessages(true)
       }
 
       let opened = false
@@ -886,14 +882,12 @@ export const AIConversationProvider: React.FC<{
         const reopening = previous?.id === conversationId
         const outgoing = previous?.messages
         if (!reopening || (!previous.dirty && !previous.busy)) {
-          const messages =
-            loadMessages &&
-            draftsRef.current.get(conversationId)?.hasMessages !== false
-              ? await aiConversationStore.openMessages(
-                  conversationId,
-                  reopening ? outgoing : undefined,
-                )
-              : []
+          const messages = isNewChat
+            ? []
+            : await aiConversationStore.openMessages(
+                conversationId,
+                reopening ? outgoing : undefined,
+              )
           if (switching) {
             // A chat can always be left: a failed save has told the user, and
             // what it could not store goes with the session.
@@ -916,6 +910,7 @@ export const AIConversationProvider: React.FC<{
           isHistoryOpen: false,
           previousConversationId: null,
           activeConversationId: conversationId,
+          composerKey: isNewChat ? prev.composerKey : prev.composerKey + 1,
         }))
         dispatch(actions.console.pushSidebarHistory({ type: "aiChat" }))
         void trackEvent(ConsoleEvent.AI_CHAT_OPEN)
@@ -942,8 +937,7 @@ export const AIConversationProvider: React.FC<{
       if (openingConversationIdRef.current !== null || sessionRef.current?.busy)
         return null
       const created = createConversation(options)
-      if (!(await openChatWindow(created.id, { loadMessages: false })))
-        return null
+      if (!(await openChatWindow(created.id))) return null
       return created
     },
     [createConversation, openChatWindow],

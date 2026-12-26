@@ -496,14 +496,9 @@ export type ChatInputHandle = {
   focus: () => void
 }
 
-// A conversation change replaces the full unsent draft, including pending reads.
+// Holds the unsent message, including images still being read. The chat window
+// decides by its key which chats share it.
 export const ChatInput = forwardRef<ChatInputHandle, ChatInputProps>(
-  (props, ref) => (
-    <ConversationInput key={props.conversationId} {...props} ref={ref} />
-  ),
-)
-
-const ConversationInput = forwardRef<ChatInputHandle, ChatInputProps>(
   (
     {
       conversationId,

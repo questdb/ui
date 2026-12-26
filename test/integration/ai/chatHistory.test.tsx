@@ -19,6 +19,13 @@ import { act, fireEvent, waitFor, screen } from "@testing-library/react"
 import userEvent from "@testing-library/user-event"
 import { db } from "../../../src/store/db"
 import { compressMessages } from "../../../src/store/compression"
+import { createQueryKey } from "../../../src/scenes/Editor/Monaco/utils"
+import { Button } from "../../../src/components/Button"
+import { useAIQuickActions } from "../../../src/hooks/useAIQuickActions"
+import {
+  raw,
+  table,
+} from "../../../src/scenes/Schema/TableDetailsDrawer/test/catalogFixtures"
 import {
   useAIConversation,
   useAIConversationActions,
@@ -165,6 +172,150 @@ describe("chat history", () => {
     await openChat()
     expect(getByHook("chat-blank-state")).toBeVisible()
     expect(getByHook("chat-input-textarea")).toHaveValue("")
+  })
+
+  it.each([
+    { way: "New chat", title: "AI Assistant", keeps: true },
+    { way: "a query's AI icon", title: "AI Assistant", keeps: true },
+    { way: "a new notebook chat", title: "AI Assistant", keeps: true },
+    { way: "Explain schema", title: "trades", keeps: true, sends: true },
+    { way: "Ask AI", title: "suspended", keeps: true, sends: true },
+    { way: "a notebook that has a chat", title: "Other", keeps: false },
+    { way: "a chat from History", title: "Other", keeps: false },
+  ])(
+    "moves the unsent message to the chat opened with $way: $keeps",
+    async ({ way, title, keeps, sends = false }) => {
+      // Given a chat with messages and a text that was not sent
+      const reply = gate()
+      const server = chatServer("openai", [
+        async () => {
+          await reply.promise
+          return fixtures.createFinalResponse("openai", "The answer.")
+        },
+      ])
+      server.other = (request) => {
+        const query = new URL(request.url).searchParams.get("query") ?? ""
+        if (query.startsWith("tables()")) return Response.json(raw([table()]))
+        if (query.startsWith("SHOW CREATE"))
+          return Response.json(
+            raw([{ ddl: "CREATE TABLE trades (p DOUBLE);" }]),
+          )
+        return new Response("## Detect suspended tables\nResume the WAL.")
+      }
+      await seedChat("Other", { updatedAt: 1, notebookBufferId: 2 })
+      await seedChat("Earlier", { updatedAt: 2 })
+      const openFromHistory = async (name: string) => {
+        await userEvent.click(getByHook("chat-window-history"))
+        await userEvent.click(await screen.findByText(name))
+        await screen.findByText(`Question about ${name}`)
+      }
+      const Ways = () => {
+        const { handleGlyphClick, openNotebookChat } =
+          useAIConversationActions()
+        const { handleExplainSchema, handleAskAIForHealthIssue } =
+          useAIQuickActions()
+        const actions: Record<string, () => Promise<void>> = {
+          "a query's AI icon": () =>
+            handleGlyphClick({
+              bufferId: 1,
+              queryKey: createQueryKey("SELECT 1", 0),
+            }),
+          "a new notebook chat": () => openNotebookChat(1),
+          "a notebook that has a chat": () => openNotebookChat(2),
+          "Explain schema": () => handleExplainSchema(1, "trades", "table"),
+          "Ask AI": () =>
+            handleAskAIForHealthIssue(1, "trades", {
+              id: "R1",
+              severity: "critical",
+              field: "table_suspended",
+              message: "WAL is suspended",
+              currentValue: "true",
+            }),
+        }
+        return <Button onClick={() => void actions[way]()}>Open</Button>
+      }
+      renderChat("openai", <Ways />)
+      await openChat()
+      await screen.findByText("Question about Earlier")
+      const box = getByHook("chat-input-textarea")
+      await userEvent.type(box, "Unsent question")
+
+      // When the user opens another chat
+      if (way === "New chat")
+        await userEvent.click(getByHook("chat-window-new"))
+      else if (way === "a chat from History") await openFromHistory("Other")
+      else await userEvent.click(screen.getByRole("button", { name: "Open" }))
+      await waitFor(() =>
+        expect(getByHook("chat-window-title")).toHaveTextContent(title),
+      )
+
+      // Then a new chat takes over the message box, neither sent nor queued
+      expect(getByHook("chat-input-textarea")).toHaveValue(
+        keeps ? "Unsent question" : "",
+      )
+      if (keeps) expect(getByHook("chat-input-textarea")).toBe(box)
+      if (way === "New chat") expect(box).toHaveFocus()
+      if (sends) {
+        await waitFor(() => expect(server.requests).toHaveLength(1))
+        expect(box).toHaveValue("Unsent question")
+        await reply.release()
+        await screen.findByText("The answer.")
+        await waitFor(() =>
+          expect(getByHook("chat-window-history")).toBeEnabled(),
+        )
+        expect(getByHook("chat-input-textarea")).toBe(box)
+        expect(box).toHaveValue("Unsent question")
+        expect(JSON.stringify(server.requests[0].body)).not.toContain(
+          "Unsent question",
+        )
+      }
+      expect(queryByHook("chat-queued-message")).not.toBeInTheDocument()
+      expect(server.requests).toHaveLength(sends ? 1 : 0)
+
+      // And the chat it was written in has an empty box
+      await openFromHistory("Earlier")
+      expect(getByHook("chat-input-textarea")).toHaveValue("")
+    },
+  )
+
+  it("sends nothing to the old chat when Enter is pressed before New chat has opened", async () => {
+    // Given New chat, waiting until the open chat is saved
+    const server = chatServer("openai", [
+      fixtures.createFinalResponse("openai", "At noon."),
+    ])
+    const earlier = await seedChat("Earlier")
+    const save = gate()
+    const saveMessages =
+      aiConversationStore.saveMessages.bind(aiConversationStore)
+    vi.spyOn(aiConversationStore, "saveMessages").mockImplementation(
+      async (...args) => {
+        if (args[0] === earlier.id) await save.promise
+        return saveMessages(...args)
+      },
+    )
+    renderChat()
+    await openChat()
+    await screen.findByText("Question about Earlier")
+    await userEvent.type(getByHook("chat-input-textarea"), "What")
+    await userEvent.click(getByHook("chat-window-new"))
+    try {
+      // When the user types on and presses Enter
+      await userEvent.type(getByHook("chat-input-textarea"), " time?{Enter}")
+      expect(getByHook("chat-input-textarea")).toHaveValue("What time?")
+    } finally {
+      await save.release()
+    }
+
+    // Then the text waits in the new chat and is sent there
+    await waitFor(() => expect(getByHook("chat-blank-state")).toBeVisible())
+    expect(getByHook("chat-input-textarea")).toHaveValue("What time?")
+    expect(server.requests).toHaveLength(0)
+    await userEvent.type(getByHook("chat-input-textarea"), "{Enter}")
+    await screen.findByText("At noon.")
+    expect(JSON.stringify(server.requests[0].body.input)).not.toContain(
+      "Question about Earlier",
+    )
+    expect(await aiConversationStore.getMessages(earlier.id)).toHaveLength(1)
   })
 
   it("reopens the latest stored conversation when opened before the stored list loads", async () => {

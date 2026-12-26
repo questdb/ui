@@ -368,6 +368,15 @@ const AIChatWindow: React.FC = () => {
     },
     [setHasPendingSubmission],
   )
+  // A new chat takes over the composer once the open chat is saved. A message
+  // sent before that would stay behind in the open chat, so it is not taken.
+  const setComposerQueue = useCallback(
+    (update: (current: ChatQueue) => ChatQueue) => {
+      const id = chatWindowState.activeConversationId
+      return id && getChatDispatchState(id) ? setChatQueue(update) : false
+    },
+    [chatWindowState.activeConversationId, getChatDispatchState, setChatQueue],
+  )
   const hasAutoFocusedRef = useRef(false)
   const notificationTimeoutRef = useRef<number | null>(null)
 
@@ -1556,9 +1565,10 @@ const AIChatWindow: React.FC = () => {
                 </BlankChatContainer>
               ) : null}
               <ChatInput
+                key={chatWindowState.composerKey}
                 ref={chatInputRef}
                 queue={chatQueue}
-                setQueue={setChatQueue}
+                setQueue={setComposerQueue}
                 sendingImmediately={Boolean(
                   conversationId &&
                     queued &&

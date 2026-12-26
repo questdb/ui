@@ -147,4 +147,7 @@ export type ChatWindowState = {
   activeConversationId: ConversationId | null
   isHistoryOpen?: boolean
   previousConversationId?: ConversationId | null // For navigating back after toggling off the history view
+  // The message box, which holds what the user has not sent. Every opened chat
+  // gets its own, except a new one, which takes over the open box.
+  composerKey: number
 }

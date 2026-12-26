@@ -104,6 +104,7 @@ const renderInput = (
       <LocalAgentContext.Provider value={channel}>
         <Button>Outside chat</Button>
         <ChatInput
+          key={id}
           conversationId={id}
           localAgentTransportReady={channel !== null}
           queue={queue}
