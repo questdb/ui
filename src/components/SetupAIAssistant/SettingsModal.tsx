@@ -587,6 +587,7 @@ export const SettingsModal = ({ open, onOpenChange }: SettingsModalProps) => {
   const {
     disconnect,
     pairedAgent,
+    mcpClient,
     permissions: agentPermissions,
     setPermissions: setAgentPermissions,
   } = bridge
@@ -598,7 +599,10 @@ export const SettingsModal = ({ open, onOpenChange }: SettingsModalProps) => {
   const effectivePairedAgent = draftDisconnectAgent
     ? null
     : (pairedAgent ?? null)
-  const activeAgent = effectiveLocalAgent?.info ?? effectivePairedAgent
+  const activeAgent =
+    effectiveLocalAgent?.info ??
+    effectivePairedAgent ??
+    (draftDisconnectAgent ? null : mcpClient)
   const logoAgent = chatAgentOf(activeAgent)
   const localAgentChannel = useLocalAgentChannel()
   const agentTransportReady = useLocalAgentTransportReady()

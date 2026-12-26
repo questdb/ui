@@ -7,7 +7,7 @@ import {
   renderAISettings,
   storedSettings,
 } from "./test/setupHarness"
-import { fireEvent, screen, waitFor } from "@testing-library/react"
+import { fireEvent, screen, waitFor, within } from "@testing-library/react"
 import userEvent from "@testing-library/user-event"
 import React, { useState } from "react"
 import { beforeEach, describe, expect, it, vi } from "vitest"
@@ -24,6 +24,7 @@ import {
   CONNECTED_ELSEWHERE_ERROR,
   type MCPBridgeClientStatus,
 } from "../../utils/mcp/MCPBridgeClient"
+import { mcpClientOf, type McpClient } from "../../utils/mcp/mcpClients"
 import type { PendingPairAgent } from "../../utils/mcp/mcpBridgeStorage"
 import type { Permissions } from "../../utils/tools/permissions"
 
@@ -33,6 +34,7 @@ const agentBridge = vi.hoisted(() => ({
   permissions: null as Permissions | null,
   pairedAgent: null as PendingPairAgent | null,
   status: null as MCPBridgeClientStatus | null,
+  mcpClient: null as McpClient | null,
   lastError: null as string | null,
   setPermissions: vi.fn(),
   disconnect: vi.fn(),
@@ -52,6 +54,7 @@ vi.mock("../../providers/MCPBridgeProvider", async (importOriginal) => {
               status: agentBridge.status,
               url: "ws://127.0.0.1:1",
               token: "key",
+              mcpClient: agentBridge.mcpClient,
               lastError: agentBridge.lastError,
             }
           : {}),
@@ -73,6 +76,7 @@ beforeEach(() => {
   agentBridge.permissions = null
   agentBridge.pairedAgent = null
   agentBridge.status = null
+  agentBridge.mcpClient = null
   agentBridge.lastError = null
   agentBridge.setPermissions.mockReset()
   agentBridge.disconnect.mockReset()
@@ -272,6 +276,65 @@ describe("the coding agent tab", () => {
       `npx @questdb/mcp-server-questdb@${EXPECTED_MCP_VERSION} connect`,
     )
   })
+
+  it.each([
+    {
+      client: "claude-code",
+      name: "Claude Code",
+      subject: "Claude Code",
+      start: "Claude Code",
+      flag: " --agent claude",
+    },
+    {
+      client: "visual studio code",
+      name: "VS Code",
+      subject: "VS Code",
+      start: "GitHub Copilot",
+      flag: " --agent copilot",
+    },
+    {
+      client: "claude-ai",
+      name: "Claude Desktop",
+      subject: "Claude Desktop",
+      start: "your agent",
+      flag: "",
+    },
+    {
+      client: "zed",
+      name: "Agent",
+      subject: "Your agent",
+      start: "your agent",
+      flag: "",
+    },
+  ])(
+    "says that the terminal agent $client is not in the chat, and how to chat",
+    async ({ client, name, subject, start, flag }) => {
+      // Given an agent that is connected from the terminal
+      modelServer()
+      agentBridge.status = "connected"
+      agentBridge.mcpClient = mcpClientOf(client)
+      renderAISettings(
+        <SettingsModal open onOpenChange={() => undefined} />,
+        configuredOpenAI,
+      )
+
+      // When
+      const tab = getByHook("ai-settings-provider-local-agent")
+      await userEvent.click(tab)
+
+      // Then
+      expect(tab).toHaveAccessibleName(`${name} Not in chat`)
+      const panel = within(getByHook("ai-settings-connect-agent"))
+      expect(
+        panel.getByText(
+          `${subject} is connected from your terminal. To chat here, start ${start} with this command.`,
+        ),
+      ).toBeVisible()
+      expect(panel.getByRole("code").textContent).toBe(
+        `npx @questdb/mcp-server-questdb@${EXPECTED_MCP_VERSION} connect ${window.location.origin}${flag}`,
+      )
+    },
+  )
 
   it.each([
     {

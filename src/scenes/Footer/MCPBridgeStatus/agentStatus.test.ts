@@ -220,14 +220,14 @@ describe("agentStatusOf", () => {
       { ...chat, ...elsewhere },
       null,
     ],
-    ["Claude Code connected", "Not connected", terminal, null],
+    ["Claude Code connected", "Not in chat", terminal, null],
     [
       "Claude Code connected",
-      "Not connected",
+      "Not in chat",
       { ...terminal, versionMismatch: "minor" as const },
       null,
     ],
-    ["Agent connected", "Not connected", {}, null],
+    ["Agent connected", "Not in chat", {}, null],
     [
       "Claude Code connecting…",
       "Connecting",

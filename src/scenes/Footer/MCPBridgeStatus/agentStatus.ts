@@ -173,6 +173,14 @@ export const mcpAgentStatusOf = ({
     chatLede,
     inAnotherTab: false,
   })
+  // It works, but a chat needs an agent that the console's command starts.
+  const notInChat = (description: string) =>
+    status(
+      `${names.label} connected`,
+      "Not in chat",
+      description,
+      `${names.subject} is connected from your terminal. To chat here, start ${client?.chatAgent?.label ?? "your agent"} with this command.`,
+    )
   if (versionMismatch === "major") {
     return status(
       `${names.label} needs an update`,
@@ -194,15 +202,9 @@ export const mcpAgentStatusOf = ({
         `Connecting to ${names.inline}.`,
       )
     case "connected":
-      return status(
-        `${names.label} connected`,
-        "Not connected",
-        `${names.subject} works from your terminal.`,
-      )
+      return notInChat(`${names.subject} works from your terminal.`)
     case "warning":
-      return status(
-        `${names.label} connected`,
-        "Not connected",
+      return notInChat(
         `${names.subject} is connected, but runs a different version than this console expects.`,
       )
     case "error":
