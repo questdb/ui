@@ -1149,6 +1149,134 @@ it("rebuilds eligible history once when the same bridge replaces an agent sessio
   })
 })
 
+it.each([
+  { sending: "a new message", retry: false, reloaded: false },
+  {
+    sending: "a new message, stopped before a reload",
+    retry: false,
+    reloaded: true,
+  },
+  { sending: "Retry", retry: true, reloaded: false },
+  { sending: "Retry, stopped before a reload", retry: true, reloaded: true },
+])(
+  "does not show a lost agent session's context level for the one that replaces it: $sending",
+  async ({ retry, reloaded }) => {
+    // Given a chat that nearly filled its agent session
+    const { first, replace } = await openNotebookChat()
+    const usage = (socket: MemorySocket, used: number) => {
+      const { conversationId, turnId } = socket.prompts().at(-1)!
+      socket.receive({
+        v,
+        conversationId,
+        turnId,
+        type: "agent_update",
+        update: { kind: "usage", used, size: 200_000 },
+      })
+    }
+    await sendMessage("Call this report Cobalt-917.")
+    await waitFor(() => expect(first.prompts()).toHaveLength(1))
+    const [{ conversationId }] = first.prompts()
+    act(() => {
+      usage(first, 172_000)
+      answer(first, "Noted.")
+    })
+    await screen.findByText("Noted.")
+    if (retry) {
+      await sendMessage("What is the report called?")
+      await waitFor(() => expect(first.prompts()).toHaveLength(2))
+      const { turnId } = first.prompts()[1]
+      act(() =>
+        first.receive({
+          v,
+          type: "agent_turn_end",
+          conversationId,
+          turnId,
+          result: { outcome: "failed", error: "Could not start." },
+        }),
+      )
+      await waitFor(() => expect(getByHook("retry-button")).toBeEnabled())
+    }
+    await waitFor(() =>
+      expect(getByHook("chat-context-usage")).toHaveAccessibleName(
+        /172K of 200K/,
+      ),
+    )
+
+    // When the bridge answers the next prompt from a new session
+    const sent = first.prompts().length
+    if (retry) await userEvent.click(getByHook("retry-button"))
+    else await sendMessage("What is the report called?")
+    await waitFor(() => expect(first.prompts()).toHaveLength(sent + 1))
+    const { turnId } = first.prompts()[sent]
+    if (reloaded) act(() => getByHook("chat-stop-button").click())
+    expect(getByHook("chat-context-usage")).toBeVisible()
+    act(() =>
+      first.receive({
+        v,
+        type: "agent_turn_end",
+        conversationId,
+        turnId,
+        result: {
+          outcome: "failed",
+          needsHistory: true,
+          error: "Session replaced.",
+        },
+      }),
+    )
+
+    // Then the level is gone, also in the saved chat
+    await waitFor(() => expect(queryByHook("chat-context-usage")).toBeNull())
+    const { sessionId } = getLocalAgentChannel()!
+    await waitFor(async () => {
+      const saved = await aiConversationStore.getMessages(conversationId)
+      expect(saved.slice(0, 3).map(({ receivedBy }) => receivedBy)).toEqual([
+        [`${sessionId}:lost`],
+        [`${sessionId}:lost`],
+        [],
+      ])
+    })
+
+    // And the next prompt that runs restores the chat, and brings the new level
+    let socket = first
+    if (reloaded) {
+      socket = await replace()
+      expect(queryByHook("chat-context-usage")).toBeNull()
+      await sendMessage("And its color?")
+      await waitFor(() => expect(socket.prompts()).toHaveLength(1))
+      const next = socket.prompts()[0]
+      expect(next.continuesSession).toBe(true)
+      act(() =>
+        socket.receive({
+          v,
+          type: "agent_turn_end",
+          conversationId,
+          turnId: next.turnId,
+          result: {
+            outcome: "failed",
+            needsHistory: true,
+            error: "Session replaced.",
+          },
+        }),
+      )
+    }
+    const restored = reloaded ? 2 : sent + 2
+    await waitFor(() => expect(socket.prompts()).toHaveLength(restored))
+    expect(promptText(socket.prompts().at(-1))).toContain(
+      "Your earlier conversation in this chat, oldest first:\nUser: Call this report Cobalt-917.\nAssistant: Noted.",
+    )
+    act(() => {
+      usage(socket, 14_000)
+      answer(socket, "Cobalt-917.")
+    })
+    await screen.findByText("Cobalt-917.")
+    await waitFor(() =>
+      expect(getByHook("chat-context-usage")).toHaveAccessibleName(
+        /14K of 200K/,
+      ),
+    )
+  },
+)
+
 it("offers retry when a reconnect cannot resume the interrupted agent turn", async () => {
   // Given a prompt that left before a second console paired
   const { first, reconnect } = await openNotebookChat()

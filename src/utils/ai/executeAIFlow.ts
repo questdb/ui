@@ -81,7 +81,7 @@ import {
   canReplayCurrentSQL,
   MAX_PROMPT_IMAGES,
   priorConversationFor,
-  splitHistoryFor,
+  hasSeenChat,
   titleFromMessage,
   type AgentReceipt,
   type CanonicalSQLAccess,
@@ -1541,9 +1541,11 @@ export async function executeAIFlow(
         images: [...prior.images, ...images],
       }
     }
-    const continuesSession =
-      splitHistoryFor(earlierTurns, localAgentSessionId ?? "", recorded)
-        .received.length > 0
+    const continuesSession = hasSeenChat(
+      earlierTurns,
+      localAgentSessionId ?? "",
+      recorded,
+    )
     const result: GeneratedSQL | LocalAgentTurnError = abortSignal?.aborted
       ? { type: "aborted", message: "" }
       : providerSettings
@@ -1592,6 +1594,14 @@ export async function executeAIFlow(
               }
               localAgentChannel?.recordReceived(conversationId, receipt)
               callbacks.markReceived?.(conversationId, receipt)
+            },
+            onSessionReplaced: () => {
+              if (localAgentSessionId === undefined) return
+              callbacks.markReceived?.(conversationId, {
+                sessionId: localAgentSessionId,
+                messageIds: [],
+                replacesLostSession: true,
+              })
             },
             abortSignal,
           })

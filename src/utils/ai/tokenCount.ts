@@ -1,5 +1,6 @@
 import type { ConversationMessage } from "../../providers/AIConversationProvider/types"
 import type { ContextUsage } from "./aiAssistant"
+import { lostSessionHad } from "../localAgent/priorConversation"
 
 // 180, 2.4K, 24.4K, 475K, 1.2M: one decimal while it says something.
 export const formatTokenCount = (count: number): string => {
@@ -57,15 +58,19 @@ const isContextUsage = (value: unknown): value is ContextUsage => {
 }
 
 // How full the session's context was after the conversation's latest answer
-// that reported it; null until a new session reports its own.
+// that reported it; null until a new session reports its own. A session that
+// replaces a lost one has the same ID.
 export const latestContextUsage = (
   messages: ConversationMessage[],
   sessionId: string | undefined,
 ): ContextUsage | null => {
   for (let index = messages.length - 1; index >= 0; index--) {
-    const usage = messages[index].contextUsage
+    const { contextUsage: usage } = messages[index]
     if (isContextUsage(usage)) {
-      return usage.sessionId === sessionId ? usage : null
+      return usage.sessionId === sessionId &&
+        !lostSessionHad(messages[index], sessionId)
+        ? usage
+        : null
     }
   }
   return null

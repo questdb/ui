@@ -18,6 +18,7 @@ import {
   withReceipt,
 } from "../localAgent/priorConversation"
 import { toApiMessages } from "./contextCompaction"
+import { latestContextUsage } from "./tokenCount"
 import type { ConversationMessage } from "../../providers/AIConversationProvider/types"
 import { createEmptyDigest } from "../../providers/AIConversationProvider/userActionDigest"
 import { STEERED_ABORT_REASON } from "../../providers/AIStatusProvider"
@@ -1010,6 +1011,57 @@ it("tells the user nothing about a quick action or a command, which take no hist
   // Then only the action that restored the chat says what was left out
   expect(noticesOf(chat, 30)).toEqual([[], [], [`${LACKS_PART} ${TOO_LONG}`]])
 })
+
+it.each([
+  "the restored prompt runs",
+  "the user stops it before",
+  "the user stopped it long before",
+] as const)(
+  "forgets how full a lost session was as soon as the bridge says so: %s",
+  async (end) => {
+    // Given a chat that nearly filled its agent session
+    vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] })
+    let agent = connectAgent()
+    const { sessionId } = agent.channel
+    const chat = chatOf([])
+    await answered(agent, chat, chatTurn(chat, "Count trades", {}), COMPLETED)
+    chat.messages[1].contextUsage = { used: 90, size: 100, sessionId }
+    const shown = () => latestContextUsage(chat.messages, sessionId)
+    expect(shown()).toMatchObject({ used: 90 })
+
+    // When the bridge answers the next message from a new session
+    const abort = new AbortController()
+    const config = chatTurn(chat, "Chart them", { signal: abort.signal })
+    const flow = executeAIFlow(config, chat.callbacks)
+    const refused = agent.lastPrompt()
+    if (end !== "the restored prompt runs") abort.abort()
+    if (end === "the user stopped it long before") {
+      await vi.advanceTimersByTimeAsync(5_000)
+      await flow
+    }
+    expect(shown()).toMatchObject({ used: 90 })
+    agent.end(refused, {
+      outcome: "failed",
+      needsHistory: true,
+      error: "The agent started a new session.",
+    })
+
+    // Then its level is not known, before anything else happens
+    expect(shown()).toBeNull()
+    if (end === "the restored prompt runs") {
+      await vi.waitFor(() => expect(agent.lastPrompt()).not.toBe(refused))
+      agent.end(agent.lastPrompt(), COMPLETED)
+    }
+    await flow
+    expect(shown()).toBeNull()
+
+    // And after a reload the next message still gives a new session the chat
+    agent = reload(agent)
+    await answeredByNewSession(agent, chat, chatTurn(chat, "Next", {}))
+    expect(promptText(agent)).toContain(`${RESTORED}\nUser: Count trades`)
+    expect(shown()).toBeNull()
+  },
+)
 
 it("does not repeat what it saw the agent receive when that could not be saved", async () => {
   // Given a chat whose storage takes no marks

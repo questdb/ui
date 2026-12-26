@@ -130,15 +130,17 @@ const startTurn = (
 ) => {
   const onUpdate = vi.fn()
   const onToolStatus = vi.fn()
+  const onSessionReplaced = vi.fn()
   const turn = channel.prompt({
     conversationId,
     text: "Show trades",
     notebookRead: null,
     signal,
+    onSessionReplaced,
     onUpdate,
     onToolStatus,
   })
-  return { turn, onUpdate, onToolStatus }
+  return { turn, onUpdate, onToolStatus, onSessionReplaced }
 }
 
 const turnEnd = (turnId: string): AgentOutboundMessage => ({
@@ -1265,6 +1267,11 @@ describe("LocalAgentChannel session reset notifications", () => {
 
       // Then only c1 and c2 trigger a per-conversation reset
       expect(onSessionReset.mock.calls).toEqual([["c1"], ["c2"]])
+      expect(
+        [activeC1, stoppedC2, activeC3].map(
+          ({ onSessionReplaced }) => onSessionReplaced.mock.calls.length,
+        ),
+      ).toEqual([1, 1, 0])
     } finally {
       channel.dispose()
       vi.useRealTimers()

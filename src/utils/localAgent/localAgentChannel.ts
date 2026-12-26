@@ -106,6 +106,8 @@ export type LocalAgentPrompt = {
   // enough: the agent can fail to start, and the bridge refuses a prompt while
   // the agent still runs a stopped turn.
   onAccepted?: () => void
+  // The agent's session for this chat is new, and has not run this prompt.
+  onSessionReplaced?: () => void
   onUpdate: (update: LocalAgentUpdate) => void
   onToolStatus: StatusCallback
   // The query the agent suggests with suggest_query, for the chat answer to
@@ -183,6 +185,7 @@ type StoppedTurn = {
   // cancels on the wire target the conversation, not the turn.
   replayCancel: boolean
   accept: () => void
+  onSessionReplaced?: LocalAgentPrompt["onSessionReplaced"]
 }
 
 type PendingTurn = {
@@ -190,6 +193,7 @@ type PendingTurn = {
   canRead: boolean
   canAccessSchema: boolean
   accept: () => void
+  onSessionReplaced: LocalAgentPrompt["onSessionReplaced"]
   onUpdate: LocalAgentPrompt["onUpdate"]
   // When each question first arrived. Like the answers, it is kept by request
   // ID only for this turn; the saved records never hold the ID.
@@ -324,6 +328,7 @@ export class LocalAgentChannel {
     signal,
     onSent,
     onAccepted,
+    onSessionReplaced,
     onUpdate,
     onToolStatus,
     onSuggestedQuery,
@@ -349,6 +354,7 @@ export class LocalAgentChannel {
           signal,
           onSent,
           onAccepted,
+          onSessionReplaced,
           onUpdate,
           onToolStatus,
           onSuggestedQuery,
@@ -415,6 +421,7 @@ export class LocalAgentChannel {
           turnId,
           replayCancel: true,
           accept,
+          onSessionReplaced,
         })
         this.clearQuestions(conversationId)
         this.sendCancel(conversationId, turnId)
@@ -424,6 +431,7 @@ export class LocalAgentChannel {
         canRead,
         canAccessSchema,
         accept,
+        onSessionReplaced,
         onUpdate,
         askedAt: new Map(),
         sentAnswers: new Map(),
@@ -758,7 +766,9 @@ export class LocalAgentChannel {
           // running on the bridge.
           this.stoppedTurns.delete(msg.conversationId)
         }
-        if (sessionReplaced && (current || matchingStopped)) {
+        const replaced = sessionReplaced && (current ?? matchingStopped)
+        if (replaced) {
+          replaced.onSessionReplaced?.()
           this.options.onSessionReset?.(msg.conversationId)
         }
         this.settleTurn(

@@ -192,6 +192,11 @@ export type AgentReceipt = {
 // Keeps apart a message that a lost session had from one no agent ever got.
 const lostSession = (sessionId: string) => `${sessionId}:lost`
 
+export const lostSessionHad = (
+  { receivedBy }: ConversationMessage,
+  sessionId: string,
+): boolean => receivedBy?.includes(lostSession(sessionId)) === true
+
 // Keeps apart a message that its agent may have from one it never got.
 const unknownReceipt = (sessionId: string) => `${sessionId}:unknown`
 
@@ -241,6 +246,16 @@ export const splitHistoryFor = (
   }
   return { received, missing }
 }
+
+// Whether the agent ever had a part of the chat. A session that replaces a
+// lost one asks for the history only if the prompt says that there is one.
+export const hasSeenChat = (
+  history: ConversationMessage[],
+  sessionId: string,
+  recorded?: ReadonlySet<string>,
+): boolean =>
+  splitHistoryFor(history, sessionId, recorded).received.length > 0 ||
+  history.some((message) => lostSessionHad(message, sessionId))
 
 // A message to an agent that never got it, also if another agent did since.
 const isUndelivered = (message: ConversationMessage): boolean => {

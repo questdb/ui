@@ -139,13 +139,16 @@ export const useConversationTurn = () => {
           },
           // Acceptance can arrive after Stop. It is addressed by chat and
           // message id, unlike the live updates above. The saved chat has the
-          // retried question until this turn ends.
+          // retried question until this turn ends. A lost session's receipt has
+          // no messages.
           markReceived: (chatId, receipt) =>
             void markReceived(chatId, {
               ...receipt,
               messageIds: [
                 ...receipt.messageIds,
-                ...(retried ? [retried.id] : []),
+                ...(retried && receipt.messageIds.length > 0
+                  ? [retried.id]
+                  : []),
               ],
             }),
           setStatus,

@@ -52,6 +52,7 @@ type LocalAgentTurnParams = {
   setStatus: StatusCallback
   streaming: StreamingCallback
   onPromptAccepted?: () => void
+  onSessionReplaced?: () => void
   abortSignal?: AbortSignal
 }
 
@@ -418,6 +419,7 @@ export const runLocalAgentTurn = async ({
   setStatus,
   streaming,
   onPromptAccepted,
+  onSessionReplaced,
   abortSignal,
 }: LocalAgentTurnParams): Promise<GeneratedSQL | LocalAgentTurnError> => {
   // A stale channel still names the agent to start again.
@@ -441,6 +443,7 @@ export const runLocalAgentTurn = async ({
       promptSentAt ??= Date.now()
     },
     onAccepted: onPromptAccepted,
+    onSessionReplaced,
     onUpdate: handleUpdate,
     onToolStatus: handleStatus,
     onSuggestedQuery: (sql) => {

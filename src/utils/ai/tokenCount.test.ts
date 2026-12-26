@@ -43,13 +43,19 @@ describe("latestTokenUsage", () => {
 })
 
 describe("latestContextUsage", () => {
-  const answer = (id: string, used: number, sessionId: string) =>
+  const answer = (
+    id: string,
+    used: number,
+    sessionId: string,
+    receivedBy = [sessionId],
+  ) =>
     ({
       id,
       role: "assistant",
       content: id,
       timestamp: 1,
       contextUsage: { used, size: 100, sessionId },
+      receivedBy,
     }) as ConversationMessage
 
   it("takes the latest answer that reported how full the context was", () => {
@@ -72,6 +78,16 @@ describe("latestContextUsage", () => {
     // Then
     expect(latestContextUsage(messages, "current")).toBeNull()
     expect(latestContextUsage(messages, undefined)).toBeNull()
+
+    // And the same for a session that replaced a lost one under the same name
+    const replaced = [
+      answer("1", 80, "session"),
+      answer("2", 90, "session", ["session:lost", "session"]),
+    ]
+    expect(latestContextUsage(replaced, "session")).toBeNull()
+    expect(
+      latestContextUsage([...replaced, answer("3", 5, "session")], "session"),
+    ).toMatchObject({ used: 5 })
   })
 })
 
