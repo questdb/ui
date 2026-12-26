@@ -18,11 +18,8 @@ import type {
   AgentUpdate,
 } from "./protocol"
 import { buildQuestionRecord, type QuestionRecord } from "./questionTranscript"
-import { chatAgentNames } from "./chatAgents"
 import type { AgentReceipt } from "./priorConversation"
 import { hashString } from "../hashString"
-
-const CANCEL_GRACE_MS = 5_000
 
 // A turn the channel ended because it lost the agent's connection, not one
 // the agent ended.
@@ -42,13 +39,6 @@ const TURN_IN_PROGRESS: AgentTurnResult = {
   outcome: "failed",
   error: "The agent is still answering the previous message.",
 }
-
-// The bridge refuses a prompt while the agent still runs a turn the user
-// stopped. The user may simply send the message again.
-const stillStopping = (agentLabel: string): AgentTurnResult => ({
-  outcome: "failed",
-  error: `${chatAgentNames(agentLabel).subject} is still stopping the previous answer. Send your message again in a moment.`,
-})
 
 const CANCELLED: AgentTurnResult = {
   outcome: "completed",
@@ -95,7 +85,7 @@ export type LocalAgentPrompt = {
   conversationId: string
   text: string
   continuesSession?: boolean
-  // Permission ceilings when the prompt was prepared, before any wait for Stop.
+  // Permission ceilings when the prompt was prepared, before any wait.
   canRead?: boolean
   canAccessSchema?: boolean
   images?: AgentPromptImage[]
@@ -104,7 +94,7 @@ export type LocalAgentPrompt = {
   // Called once the prompt has been written to the bridge.
   onSent?: () => void
   // The bridge reported that the agent has the prompt. Writing it is not
-  // enough: the agent can fail to start, and the bridge refuses a prompt while
+  // enough: the agent can fail to start, and the bridge holds a prompt while
   // the agent still runs a stopped turn.
   onAccepted?: () => void
   // The agent's session for this chat is new, and has not run this prompt.
@@ -180,15 +170,6 @@ export type ToolRequestTurn =
       onSuggestedQuery?: (sql: string) => void
     }
 
-type StoppedTurn = {
-  turnId: string
-  // A reconnect sends the cancel again until the next prompt is written:
-  // cancels on the wire target the conversation, not the turn.
-  replayCancel: boolean
-  accept: () => void
-  onSessionReplaced?: LocalAgentPrompt["onSessionReplaced"]
-}
-
 type PendingTurn = {
   turnId: string
   canRead: boolean
@@ -204,9 +185,9 @@ type PendingTurn = {
   onSuggestedQuery: LocalAgentPrompt["onSuggestedQuery"]
   toolSignal: AbortSignal
   settle: (result: LocalAgentTurnResult) => void
-  // Set once the user stops the turn; resolves when the turn has ended.
+  // Set once the user stops the turn; resolves when the turn is settled.
   stopping: Promise<void> | null
-  startCancelGrace: () => void
+  onCancelSent: () => void
 }
 
 // The bridge keeps one agent session per chat for an agent and workspace,
@@ -251,12 +232,10 @@ export class LocalAgentChannel {
     readAccess: new Set<string>(),
     schemaAccess: new Set<string>(),
   }
-  // Turns the user stopped that the agent has not ended yet. The local Stop
-  // grace can expire before the bridge sees the cancel, and the bridge keeps
-  // running the stopped turn, rejecting the next prompt, until it ends.
-  // Keyed by turnId per conversation (insertion-ordered) so stopping a later
-  // steered turn before its refusal arrives never drops an earlier stopped one.
-  private stoppedTurns = new Map<string, Map<string, StoppedTurn>>()
+  // The IDs of the turns the user stopped that the agent has not ended yet, by
+  // conversation, oldest first. The bridge holds the next prompt until then,
+  // and the user can stop that one too.
+  private stoppedTurns = new Map<string, Set<string>>()
   private disposed = false
   // Prompts that wait for the bridge to reconnect; dispose ends the wait.
   private transportWaits = new Set<() => void>()
@@ -342,9 +321,9 @@ export class LocalAgentChannel {
       return Promise.resolve(connectionLost(this.options.info.label))
     }
     if (this.turns.has(conversationId)) {
-      // A message sent right after Stop waits for the agent to end the
-      // stopped turn: the agent answers one prompt at a time per session.
-      const ended = this.stoppedTurnEnded(conversationId, signal)
+      // What a message sent right after Stop tells the agent depends on whether
+      // the agent received the stopped one.
+      const ended = this.stoppedTurnSettled(conversationId, signal)
       if (!ended) return Promise.resolve(TURN_IN_PROGRESS)
       return ended.then(() =>
         this.prompt({
@@ -394,26 +373,26 @@ export class LocalAgentChannel {
     if (!sent) return Promise.resolve(connectionLost(this.options.info.label))
     if (canRead) this.history.readAccess.add(conversationId)
     if (canAccessSchema) this.history.schemaAccess.add(conversationId)
-    // Once the new prompt is written, no subsequent reconnect may send its
-    // predecessor's cancel. Messages without a turn ID stay the stopped
-    // predecessor's until the agent ends it.
-    const stopped = this.stoppedTurns.get(conversationId)
-    if (stopped) {
-      for (const entry of stopped.values()) entry.replayCancel = false
-    }
     onSent?.()
 
     let accepted = false
+    let cancelSent = false
+    // The bridge ends a stopped turn at once if the agent did not get it. If it
+    // did, the agent can take long to end it, and only the bridge waits.
+    const settleIfStopped = () => {
+      if (accepted && cancelSent)
+        this.settleTurn(conversationId, turnId, CANCELLED)
+    }
     const accept = () => {
       if (accepted) return
       accepted = true
       if (notebookRead)
         this.options.onNotebookRead(conversationId, notebookRead)
       onAccepted?.()
+      settleIfStopped()
     }
 
     return new Promise((resolve) => {
-      let cancelTimer: ReturnType<typeof setTimeout> | undefined
       let stopped = () => {}
       const toolAborter = new AbortController()
       const cancel = () => {
@@ -421,12 +400,7 @@ export class LocalAgentChannel {
           stopped = resolve
         })
         toolAborter.abort(signal?.reason)
-        this.addStoppedTurn(conversationId, {
-          turnId,
-          replayCancel: true,
-          accept,
-          onSessionReplaced,
-        })
+        this.addStoppedTurn(conversationId, turnId)
         this.clearQuestions(conversationId)
         this.sendCancel(conversationId, turnId)
       }
@@ -443,15 +417,11 @@ export class LocalAgentChannel {
         onSuggestedQuery,
         toolSignal: toolAborter.signal,
         stopping: null,
-        startCancelGrace: () => {
-          // Replay never extends the grace that started on the first write.
-          cancelTimer ??= setTimeout(
-            () => this.settleTurn(conversationId, turnId, CANCELLED),
-            CANCEL_GRACE_MS,
-          )
+        onCancelSent: () => {
+          cancelSent = true
+          settleIfStopped()
         },
         settle: (result) => {
-          clearTimeout(cancelTimer)
           signal?.removeEventListener("abort", cancel)
           toolAborter.abort()
           resolve(result)
@@ -464,10 +434,10 @@ export class LocalAgentChannel {
     })
   }
 
-  // Whether the agent received a stopped turn is known once it has ended. The
+  // Resolves once it is known whether the agent received a stopped turn. The
   // bridge may be reconnecting by then, so the next prompt waits for that too.
-  // Undefined when no turn is ending.
-  stoppedTurnEnded(
+  // Undefined when that is known already.
+  stoppedTurnSettled(
     conversationId: string,
     signal: AbortSignal | undefined,
   ): Promise<void> | undefined {
@@ -507,8 +477,7 @@ export class LocalAgentChannel {
   ): ToolRequestTurn | undefined {
     if (this.disposed || client !== this.client) return undefined
     // A request that arrives after Stop still belongs to the stopped turn
-    // until the agent ends it: also once the local grace ended, and once the
-    // next prompt is written.
+    // until the agent ends it, also once the next prompt is written.
     if (this.stoppedTurns.has(conversationId)) return { stopped: true }
     const turn = this.liveTurnOf(conversationId)
     if (!turn) return undefined
@@ -544,9 +513,7 @@ export class LocalAgentChannel {
     if (this.disposed) return
     if (this.preferences) this.sendPreferences(this.preferences)
     for (const [conversationId, stopped] of this.stoppedTurns) {
-      for (const entry of stopped.values()) {
-        if (entry.replayCancel) this.sendCancel(conversationId, entry.turnId)
-      }
+      for (const turnId of stopped) this.sendCancel(conversationId, turnId)
     }
   }
 
@@ -607,29 +574,23 @@ export class LocalAgentChannel {
     return true
   }
 
+  // The conversation of each turn the bridge has not ended, by turn ID. A chat
+  // can have more than one: the bridge holds a prompt behind a stopped turn.
   unfinishedTurns(): Map<string, string> {
     const unfinished = new Map<string, string>()
     for (const [conversationId, stopped] of this.stoppedTurns) {
-      const oldest = stopped.values().next().value
-      if (oldest) unfinished.set(conversationId, oldest.turnId)
+      for (const turnId of stopped) unfinished.set(turnId, conversationId)
     }
-    for (const [conversationId, { turnId }] of this.turns) {
-      if (!unfinished.has(conversationId)) {
-        unfinished.set(conversationId, turnId)
-      }
-    }
+    for (const [conversationId, { turnId }] of this.turns)
+      unfinished.set(turnId, conversationId)
     return unfinished
   }
 
   // A channel replacing a disposed one on the same bridge stops the turns it
   // left: nothing shows them anymore, and the bridge still runs them.
   stopTurnsLeftBy(previous: Map<string, string>): void {
-    for (const [conversationId, turnId] of previous) {
-      this.addStoppedTurn(conversationId, {
-        turnId,
-        replayCancel: true,
-        accept: () => undefined,
-      })
+    for (const [turnId, conversationId] of previous) {
+      this.addStoppedTurn(conversationId, turnId)
       this.sendCancel(conversationId, turnId)
     }
   }
@@ -638,7 +599,7 @@ export class LocalAgentChannel {
   // the grace it gives a lost connection, unseen.
   cancelUnfinishedTurns(): void {
     if (this.disposed) return
-    for (const [conversationId, turnId] of this.unfinishedTurns()) {
+    for (const [turnId, conversationId] of this.unfinishedTurns()) {
       this.sendCancel(conversationId, turnId)
     }
   }
@@ -665,17 +626,13 @@ export class LocalAgentChannel {
       conversationId,
       turnId,
     })
-    // An accepted write starts local grace but is not an acknowledgement.
-    if (sent) this.turnOf(conversationId, turnId)?.startCancelGrace()
+    if (sent) this.turnOf(conversationId, turnId)?.onCancelSent()
   }
 
-  private addStoppedTurn(conversationId: string, entry: StoppedTurn): void {
-    let entries = this.stoppedTurns.get(conversationId)
-    if (!entries) {
-      entries = new Map()
-      this.stoppedTurns.set(conversationId, entries)
-    }
-    entries.set(entry.turnId, entry)
+  private addStoppedTurn(conversationId: string, turnId: string): void {
+    const entries = this.stoppedTurns.get(conversationId)
+    if (entries) entries.add(turnId)
+    else this.stoppedTurns.set(conversationId, new Set([turnId]))
   }
 
   private removeStoppedTurn(conversationId: string, turnId: string): void {
@@ -691,7 +648,7 @@ export class LocalAgentChannel {
   ): void {
     const entries = this.stoppedTurns.get(conversationId)
     if (!entries || !entries.has(turnId)) return
-    for (const id of entries.keys()) {
+    for (const id of entries) {
       if (id === turnId) break
       entries.delete(id)
     }
@@ -737,58 +694,39 @@ export class LocalAgentChannel {
       }
       case "agent_update": {
         const turn = this.turnOf(msg.conversationId, msg.turnId)
-        const stopped = this.stoppedTurns.get(msg.conversationId)
-        const matchingStopped = stopped?.get(msg.turnId)
-        if (matchingStopped) {
+        if (this.stoppedTurns.get(msg.conversationId)?.has(msg.turnId)) {
           this.pruneStoppedTurnsBefore(msg.conversationId, msg.turnId)
         } else if (turn) {
           // The bridge runs a later turn only once any stopped turn has ended.
           this.stoppedTurns.delete(msg.conversationId)
         }
-        if (msg.update.kind === "dispatched")
-          (turn ?? matchingStopped)?.accept()
+        if (msg.update.kind === "dispatched") turn?.accept()
         else turn?.onUpdate(msg.update)
         return
       }
       case "agent_turn_end": {
-        const stopped = this.stoppedTurns.get(msg.conversationId)
-        const matchingStopped = stopped?.get(msg.turnId)
-        const hasOtherStopped =
-          stopped !== undefined && stopped.size > (matchingStopped ? 1 : 0)
-        // Until the agent ends a stopped turn, the bridge refuses the next.
-        const refusedWhileStopping =
-          hasOtherStopped &&
-          msg.result.outcome === "failed" &&
-          !msg.result.needsHistory
-        const sessionReplaced =
-          msg.result.outcome === "failed" && msg.result.needsHistory === true
-        if (matchingStopped)
-          this.removeStoppedTurn(msg.conversationId, msg.turnId)
+        this.removeStoppedTurn(msg.conversationId, msg.turnId)
         const current = this.turnOf(msg.conversationId, msg.turnId)
-        if (current && sessionReplaced) {
+        if (
+          current &&
+          msg.result.outcome === "failed" &&
+          msg.result.needsHistory
+        ) {
           // A replacement session proves no older stopped turn can still be
           // running on the bridge.
           this.stoppedTurns.delete(msg.conversationId)
-        }
-        const replaced = sessionReplaced && (current ?? matchingStopped)
-        if (replaced) {
-          replaced.onSessionReplaced?.()
+          current.onSessionReplaced?.()
           this.options.onSessionReset?.(msg.conversationId)
         }
         this.settleTurn(
           msg.conversationId,
           msg.turnId,
-          refusedWhileStopping
-            ? stillStopping(this.options.info.label)
-            : msg.result.outcome === "failed"
-              ? {
-                  ...msg.result,
-                  error: agentErrorForDisplay(
-                    this.info.label,
-                    msg.result.error,
-                  ),
-                }
-              : msg.result,
+          msg.result.outcome === "failed"
+            ? {
+                ...msg.result,
+                error: agentErrorForDisplay(this.info.label, msg.result.error),
+              }
+            : msg.result,
         )
         return
       }

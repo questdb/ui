@@ -432,7 +432,7 @@ it("stops the queries of a stopped local-agent turn", async () => {
   expect(executedSql).toEqual(["SELECT * FROM trades"])
 
   // When the user stops the turn, and the agent sends more queries, also
-  // after the local grace ended without the agent confirming the cancel
+  // much later without having ended it
   act(() => stop.abort())
   act(() => {
     socket.receive(runQueryCall("late", "SELECT count() FROM trades"))
@@ -440,7 +440,7 @@ it("stops the queries of a stopped local-agent turn", async () => {
   await act(flush)
   await act(() => vi.advanceTimersByTimeAsync(5000))
   act(() => {
-    socket.receive(runQueryCall("after-grace", "SELECT max(price) FROM trades"))
+    socket.receive(runQueryCall("later", "SELECT max(price) FROM trades"))
   })
   await act(flush)
   vi.useRealTimers()
@@ -452,12 +452,11 @@ it("stops the queries of a stopped local-agent turn", async () => {
 
 it.each([
   ["before the bridge answers it", false],
-  ["after the bridge rejects it", true],
+  ["after it failed", true],
 ])(
   "keeps a stopped turn's late edits and queries out of the next message's turn %s",
-  async (_, rejectNext) => {
-    // Given a stopped local-agent turn whose agent did not confirm the cancel
-    // within the local grace
+  async (_, nextFails) => {
+    // Given a stopped local-agent turn that the agent has not ended
     vi.spyOn(questClient, "validateQuery").mockResolvedValue({
       query: "",
       columns: [],
@@ -485,8 +484,13 @@ it.each([
         onUpdate: () => undefined,
         onToolStatus: () => undefined,
       })
-      act(() => stop.abort())
-      await act(() => vi.advanceTimersByTimeAsync(5000))
+      const [{ turnId }] = socket.frames.filter(
+        (f) => f.type === "agent_prompt",
+      )
+      act(() => {
+        socket.receive(dispatched(turnId))
+        stop.abort()
+      })
       await expect(stopped).resolves.toMatchObject({ stopReason: "cancelled" })
 
       // When the user sends the next message, and the stopped turn's agent
@@ -503,7 +507,7 @@ it.each([
       )
       expect(nextPrompt).toBeDefined()
       act(() => {
-        if (rejectNext) {
+        if (nextFails) {
           socket.receive({
             v,
             type: "agent_turn_end",
@@ -511,7 +515,7 @@ it.each([
             turnId: nextPrompt.turnId,
             result: {
               outcome: "failed",
-              error: "The agent is still answering the previous message.",
+              error: "The reply expired while the Console was disconnected.",
             },
           })
         }
@@ -537,7 +541,6 @@ it.each([
 
       // And once the agent ends the stopped turn, edits commit again in a live turn
       act(() => {
-        socket.receive(dispatched(stoppedPrompt.turnId))
         socket.receive({
           v,
           type: "agent_turn_end",
@@ -550,7 +553,7 @@ it.each([
           },
         })
       })
-      if (rejectNext) startStoppableTurn(socket)
+      if (nextFails) startStoppableTurn(socket)
       act(() => {
         socket.receive(toolCall("after-end", "AFTER-END"))
       })

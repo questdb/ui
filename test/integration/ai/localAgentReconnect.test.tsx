@@ -1,13 +1,6 @@
 // @vitest-environment jsdom
 import React from "react"
-import {
-  act,
-  fireEvent,
-  render,
-  screen,
-  waitFor,
-  within,
-} from "@testing-library/react"
+import { act, render, screen, waitFor, within } from "@testing-library/react"
 import userEvent from "@testing-library/user-event"
 import { expect, it, vi } from "vitest"
 import { Provider } from "react-redux"
@@ -2034,99 +2027,93 @@ it.each(["written", "stopped", "failed write"])(
   },
 )
 
-// The chat harness fakes only Date; the Stop grace needs setTimeout too. User
-// events wait on timers, so these steps click and type through the DOM, and
-// let the app settle on real immediates.
-const fakeStopGrace = () => {
-  const now = Date.now()
-  vi.useRealTimers()
-  vi.useFakeTimers({ now, toFake: ["Date", "setTimeout", "clearTimeout"] })
-  const settle = async (done: () => boolean) => {
-    for (let i = 0; i < 200 && !done(); i++) {
-      await act(() => new Promise<void>((resolve) => setImmediate(resolve)))
-    }
-    expect(done()).toBe(true)
-  }
-  const send = async (text: string) => {
-    fireEvent.change(getByHook("chat-input-textarea"), {
-      target: { value: text },
-    })
-    await settle(
-      () => !(getByHook("chat-send-button") as HTMLButtonElement).disabled,
-    )
-    act(() => getByHook("chat-send-button").click())
-  }
-  const endGrace = () => act(() => vi.advanceTimersByTimeAsync(5000))
-  return { settle, send, endGrace }
-}
+const hasPrompt = (socket: MemorySocket, prompt: AgentPromptMessage) =>
+  act(() =>
+    socket.receive({
+      v,
+      type: "agent_update",
+      conversationId: prompt.conversationId,
+      turnId: prompt.turnId,
+      update: { kind: "dispatched" },
+    }),
+  )
+
+const endFailed = (socket: MemorySocket, prompt: AgentPromptMessage) =>
+  act(() =>
+    socket.receive({
+      v,
+      type: "agent_turn_end",
+      conversationId: prompt.conversationId,
+      turnId: prompt.turnId,
+      result: { outcome: "failed", error: "The coding agent stopped." },
+    }),
+  )
+
+const chatErrors = () =>
+  Array.from(
+    document.querySelectorAll('[data-hook="chat-message-error"]'),
+    (error) => error.textContent,
+  )
+
+it("shows a message sent after Stop at work until the agent has stopped", async () => {
+  // Given a stopped answer that the agent has not ended
+  const { first } = await openNotebookChat()
+  await sendMessage("Show a sample query.")
+  await waitFor(() => expect(first.prompts()).toHaveLength(1))
+  const [stopped] = first.prompts()
+  hasPrompt(first, stopped)
+  act(() => getByHook("chat-stop-button").click())
+
+  // When the user sends the next message
+  await sendMessage("Explain the result.")
+
+  // Then it goes to the bridge at once, and the chat shows it without a note
+  await waitFor(() => expect(first.prompts()).toHaveLength(2))
+  expect(getByHook("chat-stop-button")).toBeEnabled()
+  expect(chatErrors()).toEqual(["Operation has been cancelled"])
+
+  // And it is answered once the agent has stopped
+  await endCancelled(first, stopped)
+  act(() => answer(first, "Sample explanation."))
+  expect(await screen.findByText("Sample explanation.")).toBeVisible()
+  expect(chatErrors()).toEqual(["Operation has been cancelled"])
+  expect(fetch).not.toHaveBeenCalled()
+})
 
 it.each(["Retry", "a new message"])(
-  "keeps a message the bridge refuses while the agent stops, and its notebook events, for %s",
+  "keeps a message that failed before the agent had stopped, and its notebook events, for %s",
   async (next) => {
-    // Given a running agent turn
+    // Given a stopped answer that the agent has not ended
     const { bufferId, first } = await openNotebookChat()
     await sendMessage("Show a sample query.")
     await waitFor(() => expect(first.prompts()).toHaveLength(1))
-    const stopped = first.prompts()[0]
-    const grace = fakeStopGrace()
-    try {
-      // When the user stops it, deletes a cell and sends a message, which the
-      // bridge refuses: the agent did not end the stopped turn within the grace
-      act(() => getByHook("chat-stop-button").click())
-      emitUserAction({
-        kind: "user_deleted_cell",
-        bufferId,
-        cellId: "sample-cell",
-      })
-      await grace.send("Explain the result.")
-      await grace.settle(
-        () => screen.queryByText("Explain the result.") !== null,
-      )
-      await grace.endGrace()
-      await grace.settle(() => first.prompts().length === 2)
-      const refused = first.prompts()[1]
-      act(() =>
-        first.receive({
-          v,
-          type: "agent_turn_end",
-          conversationId: refused.conversationId,
-          turnId: refused.turnId,
-          result: {
-            outcome: "failed",
-            error: "The agent is still answering the previous message.",
-          },
-        }),
-      )
-    } finally {
-      vi.useRealTimers()
-    }
+    const [stopped] = first.prompts()
+    hasPrompt(first, stopped)
+    act(() => getByHook("chat-stop-button").click())
 
-    // Then the chat says the agent is still stopping, and offers Retry
+    // When the user deletes a cell and sends a message, which waits, and the
+    // agent's process ends
+    emitUserAction({
+      kind: "user_deleted_cell",
+      bufferId,
+      cellId: "sample-cell",
+    })
+    await sendMessage("Explain the result.")
+    await waitFor(() => expect(first.prompts()).toHaveLength(2))
+    endFailed(first, stopped)
+    endFailed(first, first.prompts()[1])
+
+    // Then the chat says so, and offers Retry
     await waitFor(() =>
-      expect(
-        Array.from(
-          document.querySelectorAll('[data-hook="chat-message-error"]'),
-          (error) => error.textContent,
-        ),
-      ).toEqual([
+      expect(chatErrors()).toEqual([
         "Operation has been cancelled",
-        "Mock local agent is still stopping the previous answer. Send your message again in a moment.Retry",
+        "The coding agent stopped.Retry",
       ]),
     )
     expect(getByHook("retry-button")).toBeEnabled()
 
-    // And once the agent ends the stopped turn, the next prompt carries the
-    // deleted cell. The agent never read the refused message: Retry sends it
-    // again, and a new message takes it along.
-    act(() =>
-      first.receive({
-        v,
-        type: "agent_turn_end",
-        conversationId: stopped.conversationId,
-        turnId: stopped.turnId,
-        result: { outcome: "completed", stopReason: "cancelled", usage: null },
-      }),
-    )
+    // And the next prompt carries the deleted cell. The agent never read the
+    // failed message: Retry sends it again, and a new message takes it along.
     if (next === "Retry") await userEvent.click(getByHook("retry-button"))
     else await sendMessage("So, the chart?")
     await waitFor(() => expect(first.prompts()).toHaveLength(3))
@@ -2142,7 +2129,7 @@ it.each(["Retry", "a new message"])(
 )
 
 it.each(["a command", "a snapshot", "a later edit", "a newer tool read"])(
-  "credits only delivered notebook revisions after a refused follow-up: %s",
+  "credits only delivered notebook revisions after a follow-up that failed: %s",
   async (next) => {
     // Given a notebook chat whose agent has the original note
     const { bufferId, first } = await openNotebookChat()
@@ -2168,31 +2155,18 @@ it.each(["a command", "a snapshot", "a later edit", "a newer tool read"])(
     const [stopped] = first.prompts()
     expect(promptText(stopped)).toContain("Original note")
 
-    // When the user stops the answer and edits the note, the agent takes
-    // longer than the local grace to stop and the bridge refuses a follow-up.
-    const grace = fakeStopGrace()
-    try {
-      act(() => getByHook("chat-stop-button").click())
-      await save("Revised note")
-      await grace.endGrace()
-    } finally {
-      vi.useRealTimers()
-    }
+    // When the user stops the answer and edits the note, and a follow-up fails
+    // before the agent has it.
+    hasPrompt(first, stopped)
+    act(() => getByHook("chat-stop-button").click())
+    await save("Revised note")
     await sendMessage("Check my edit.")
     await waitFor(() => expect(first.prompts()).toHaveLength(2))
-    const refused = first.prompts()[1]
-    expect(promptText(refused)).toContain("Revised note")
-    act(() =>
-      first.receive({
-        v,
-        type: "agent_turn_end",
-        conversationId: refused.conversationId,
-        turnId: refused.turnId,
-        result: { outcome: "failed", error: "Still answering" },
-      }),
-    )
-    await screen.findByText(/still stopping the previous answer/)
-    await endCancelled(first, stopped)
+    const failed = first.prompts()[1]
+    expect(promptText(failed)).toContain("Revised note")
+    endFailed(first, stopped)
+    endFailed(first, failed)
+    await screen.findByText("The coding agent stopped.")
     await sendMessage(next === "a command" ? "/review" : "Review the note.")
     await waitFor(() => expect(first.prompts()).toHaveLength(3))
     const review = first.prompts()[2]
@@ -2247,7 +2221,7 @@ it.each(["a command", "a snapshot", "a later edit", "a newer tool read"])(
     }
 
     // Then a delivered snapshot or fresh tool result permits the edit.
-    // A command alone cannot replace the revision from the refused prompt.
+    // A command alone cannot replace the revision from the failed prompt.
     const edit = await call("edit", "Suggested note")
     act(() => answer(first, "Review complete."))
     await screen.findByText("Review complete.")
@@ -2269,29 +2243,25 @@ it("sends a message waiting on a stopped turn once the bridge reconnects", async
   const { first, reconnect } = await openNotebookChat()
   await sendMessage("Show a sample query.")
   await waitFor(() => expect(first.prompts()).toHaveLength(1))
-  const stopped = first.prompts()[0]
+  const [stopped] = first.prompts()
   await sendMessage("Explain the result.")
-  const grace = fakeStopGrace()
-  let second: MemorySocket
-  try {
-    // When the user sends it now, and the bridge socket drops until after the
-    // stopped turn's grace
-    act(() => getByHook("chat-queued-send-now").click())
-    await grace.settle(
-      () =>
-        screen.queryByText("Explain the result.") !== null &&
-        queryByHook("chat-queued-message-text") === null,
-    )
-    second = reconnect()
-    await grace.endGrace()
-    expect(queryByHook("chat-message-error")).not.toBeInTheDocument()
-    act(() => ack(second, true))
-    await grace.settle(() => second.prompts().length === 1)
-  } finally {
-    vi.useRealTimers()
-  }
 
-  // Then the message goes out on the new socket, after the replayed Stop
+  // When the user sends it now, and the bridge socket drops before the bridge
+  // says whether the agent has the stopped one
+  act(() => getByHook("chat-queued-send-now").click())
+  await waitFor(() =>
+    expect(queryByHook("chat-queued-message-text")).toBeNull(),
+  )
+  expect(await screen.findByText("Explain the result.")).toBeVisible()
+  const second = reconnect()
+  expect(queryByHook("chat-message-error")).not.toBeInTheDocument()
+  act(() => ack(second, true))
+  expect(second.prompts()).toHaveLength(0)
+  await endCancelled(second, stopped, false)
+
+  // Then the message goes out on the new socket, after the replayed Stop, with
+  // the stopped one that the agent did not get
+  await waitFor(() => expect(second.prompts()).toHaveLength(1))
   expect(first.prompts()).toHaveLength(1)
   expect(second.frames.map(({ type }) => type)).toEqual([
     "hello",
@@ -2299,18 +2269,9 @@ it("sends a message waiting on a stopped turn once the bridge reconnects", async
     "agent_cancel",
     "agent_prompt",
   ])
-  expect(JSON.stringify(second.prompts()[0].prompt)).toContain(
-    "Explain the result.",
-  )
-  act(() =>
-    second.receive({
-      v,
-      type: "agent_turn_end",
-      conversationId: stopped.conversationId,
-      turnId: stopped.turnId,
-      result: { outcome: "completed", stopReason: "cancelled", usage: null },
-    }),
-  )
+  const text = promptText(second.prompts()[0])
+  expect(text).toContain("Explain the result.")
+  expect(text).toContain("Show a sample query.")
   act(() => answer(second, "Sample explanation."))
   expect(await screen.findByText("Sample explanation.")).toBeVisible()
   expect(queryByHook("chat-message-error")).not.toBeInTheDocument()

@@ -239,11 +239,15 @@ it.each([
   },
 )
 
-it("counts a stopped prompt as delivered when the agent gets it after the grace", async () => {
-  vi.useFakeTimers()
-  const { channel, sent, deliver } = connect()
-  try {
-    // Given a prompt the user stopped before the bridge reported its turn
+it.each([
+  ["had it before Stop", "before", 1],
+  ["got it as the user pressed Stop", "after", 1],
+  ["did not get it", "never", 0],
+] as const)(
+  "sends the next prompt once it is known that the agent %s, and leaves the wait for its end to the bridge",
+  async (_, gotIt, accepted) => {
+    // Given a prompt the user stops
+    const { channel, sent, deliver } = connect()
     const controller = new AbortController()
     const onAccepted = vi.fn()
     const turn = channel.prompt({
@@ -257,22 +261,50 @@ it("counts a stopped prompt as delivered when the agent gets it after the grace"
     })
     const [prompt] = sent
     if (prompt?.type !== "agent_prompt") throw new Error("Expected a prompt")
+    const types = () => sent.map(({ type }) => type)
+    if (gotIt === "before") deliver(dispatched(prompt.turnId))
     controller.abort()
-    await vi.advanceTimersByTimeAsync(5000)
+
+    // When the user sends the next one, and the bridge says what became of the
+    // stopped one
+    const next = startTurn(channel)
+    if (gotIt !== "before") {
+      await new Promise((resolve) => setTimeout(resolve))
+      expect(types()).toEqual(["agent_prompt", "agent_cancel"])
+      deliver(
+        gotIt === "after"
+          ? dispatched(prompt.turnId)
+          : {
+              v: EXPECTED_MCP_VERSION,
+              type: "agent_turn_end",
+              conversationId: "c1",
+              turnId: prompt.turnId,
+              result: {
+                outcome: "completed",
+                stopReason: "cancelled",
+                usage: null,
+                dispatched: false,
+              },
+            },
+      )
+    }
     await expect(turn).resolves.toMatchObject({ stopReason: "cancelled" })
-    const acceptedByGrace = onAccepted.mock.calls.length
 
-    // When the bridge says that the agent has the stopped prompt
-    deliver(dispatched(prompt.turnId))
+    // Then the next prompt goes out, after the Stop
+    await vi.waitFor(() =>
+      expect(types()).toEqual(["agent_prompt", "agent_cancel", "agent_prompt"]),
+    )
+    expect(onAccepted).toHaveBeenCalledTimes(accepted)
 
-    // Then it counts: the local grace alone did not
-    expect(acceptedByGrace).toBe(0)
-    expect(onAccepted).toHaveBeenCalledOnce()
-  } finally {
-    channel.dispose()
-    vi.useRealTimers()
-  }
-})
+    // And it is answered once the bridge has let it go on
+    const second = sent.at(-1)
+    if (second?.type !== "agent_prompt") throw new Error("Expected a prompt")
+    if (gotIt !== "never") deliver(turnEnd(prompt.turnId))
+    deliver(dispatched(second.turnId))
+    deliver(turnEnd(second.turnId))
+    await expect(next.turn).resolves.toMatchObject({ stopReason: "end_turn" })
+  },
+)
 
 const runningTurnOf = (captured: ToolRequestTurn | undefined) => {
   if (captured?.stopped !== false) throw new Error("Expected a running turn")
@@ -331,28 +363,23 @@ it("cancels a notebook request captured for the stopped turn", async () => {
 })
 
 it("refuses notebook requests that reach a stopped turn until the agent ends it", async () => {
-  vi.useFakeTimers()
   const { channel, client, deliver, sent } = connect()
-  try {
-    const controller = new AbortController()
-    const { turn } = startTurn(channel, controller.signal)
-    const [prompt] = sent
-    if (prompt?.type !== "agent_prompt") throw new Error("Expected a prompt")
-    controller.abort()
+  const controller = new AbortController()
+  const { turn } = startTurn(channel, controller.signal)
+  const [prompt] = sent
+  if (prompt?.type !== "agent_prompt") throw new Error("Expected a prompt")
+  controller.abort()
 
-    // In transit when Stop was sent.
-    expect(channel.captureToolRequest(client, "c1")).toEqual({ stopped: true })
+  // In transit when Stop was sent.
+  expect(channel.captureToolRequest(client, "c1")).toEqual({ stopped: true })
 
-    // The local grace ended before the agent confirmed the cancel.
-    await vi.advanceTimersByTimeAsync(5000)
-    await turn
-    expect(channel.captureToolRequest(client, "c1")).toEqual({ stopped: true })
+  // The agent had the prompt, and did not end it yet.
+  deliver(dispatched(prompt.turnId))
+  await turn
+  expect(channel.captureToolRequest(client, "c1")).toEqual({ stopped: true })
 
-    deliver(turnEnd(prompt.turnId))
-    expect(channel.captureToolRequest(client, "c1")).toBeUndefined()
-  } finally {
-    vi.useRealTimers()
-  }
+  deliver(turnEnd(prompt.turnId))
+  expect(channel.captureToolRequest(client, "c1")).toBeUndefined()
 })
 
 // A turn whose answer shows the agent's suggest_query.
@@ -434,114 +461,103 @@ it("shows the suggestion of a message that waited for a stopped turn in that mes
   expect(waiting.onSuggestedQuery.mock.calls).toEqual([["SELECT 1"]])
 })
 
-it.each([1000, 6000])(
-  "replays Stop on reconnect at %i ms and clears it on matching end",
-  async (reconnectAt) => {
-    vi.useFakeTimers()
+it.each([
+  ["the agent had it", true, "before"],
+  ["the agent did not have it", false, "before"],
+  ["the agent had it and the socket was closed", true, "after"],
+] as const)(
+  "replays Stop on reconnect until the agent ends the message: %s",
+  async (_, isDispatched, stop) => {
+    // Given a message the user stops around a reconnect
     const { channel, sent, deliver, setConnected } = connect()
-    try {
-      const controller = new AbortController()
-      const { turn } = startTurn(channel, controller.signal)
-      const settled = vi.fn()
-      void turn.then(settled)
-      const [prompt] = sent
-      if (prompt?.type !== "agent_prompt") throw new Error("Expected a prompt")
-      controller.abort()
-      setConnected(false)
-      await vi.advanceTimersByTimeAsync(reconnectAt)
-      expect(settled).toHaveBeenCalledTimes(reconnectAt < 5000 ? 0 : 1)
-      deliver(turnEnd("older-turn"))
-      setConnected(true)
-      channel.resume()
-      expect(sent.map((message) => message.type)).toEqual([
-        "agent_prompt",
-        "agent_cancel",
-        "agent_cancel",
-      ])
-      await vi.advanceTimersByTimeAsync(Math.max(0, 5000 - reconnectAt))
-      await expect(turn).resolves.toMatchObject({ stopReason: "cancelled" })
-      deliver(turnEnd(prompt.turnId))
-      channel.resume()
-      expect(sent).toHaveLength(3)
-    } finally {
-      channel.dispose()
-      vi.useRealTimers()
-    }
+    const controller = new AbortController()
+    const { turn } = startTurn(channel, controller.signal)
+    const settled = vi.fn()
+    void turn.then(settled)
+    const [prompt] = sent
+    if (prompt?.type !== "agent_prompt") throw new Error("Expected a prompt")
+    if (isDispatched) deliver(dispatched(prompt.turnId))
+    if (stop === "before") controller.abort()
+    setConnected(false)
+    if (stop === "after") controller.abort()
+    deliver(turnEnd("older-turn"))
+    await new Promise((resolve) => setTimeout(resolve))
+    // The next message must not overtake a Stop that was not written
+    expect(settled).toHaveBeenCalledTimes(
+      isDispatched && stop === "before" ? 1 : 0,
+    )
+
+    // When the bridge is back
+    setConnected(true)
+    channel.resume()
+
+    // Then it gets the Stop (again), and no more once the turn has ended
+    const cancels = stop === "before" ? 2 : 1
+    const types = [
+      "agent_prompt",
+      ...Array.from({ length: cancels }, () => "agent_cancel"),
+    ]
+    expect(sent.map(({ type }) => type)).toEqual(types)
+    deliver(turnEnd(prompt.turnId))
+    await turn
+    channel.resume()
+    expect(sent.map(({ type }) => type)).toEqual(types)
   },
 )
 
-it.each([false, true])(
-  "retires Stop when the next prompt is sent (reconnect first: %s)",
-  async (reconnectFirst) => {
-    vi.useFakeTimers()
-    const { channel, sent, deliver, setConnected } = connect()
-    try {
-      const controller = new AbortController()
-      const stopped = startTurn(channel, controller.signal)
-      const [first] = sent
-      if (first?.type !== "agent_prompt") throw new Error("Expected a prompt")
-      const pending = question("stopped-question")
-      deliver(pending)
-      expect(channel.getSnapshot().questions).toEqual([pending])
-      controller.abort()
-      await vi.advanceTimersByTimeAsync(5000)
-      await expect(stopped.turn).resolves.toMatchObject({
-        stopReason: "cancelled",
-      })
-      expect(channel.getSnapshot().questions).toEqual([])
-      if (reconnectFirst) {
-        setConnected(false)
-        await expect(startTurn(channel).turn).resolves.toMatchObject({
-          outcome: "failed",
-        })
-        setConnected(true)
-        channel.resume()
-      }
+it("keeps asking the bridge on reconnect to stop a message the next one waits behind", async () => {
+  // Given a stopped message whose question is still open
+  const { channel, sent, deliver } = connect()
+  const controller = new AbortController()
+  const stopped = startTurn(channel, controller.signal)
+  const [first] = sent
+  if (first?.type !== "agent_prompt") throw new Error("Expected a prompt")
+  deliver(dispatched(first.turnId))
+  const pending = question("stopped-question")
+  deliver(pending)
+  expect(channel.getSnapshot().questions).toEqual([pending])
+  controller.abort()
+  await expect(stopped.turn).resolves.toMatchObject({ stopReason: "cancelled" })
+  expect(channel.getSnapshot().questions).toEqual([])
 
-      const next = startTurn(channel)
-      const second = sent.at(-1)
-      if (second?.type !== "agent_prompt")
-        throw new Error("Expected a follow-up prompt")
-      channel.resume()
-      expect(sent.map((message) => message.type)).toEqual([
-        "agent_prompt",
-        "agent_cancel",
-        ...(reconnectFirst ? ["agent_cancel"] : []),
-        "agent_prompt",
-      ])
+  // When the next message is written, and the bridge reconnects: the first
+  // Stop can have been lost with the old socket
+  const next = startTurn(channel)
+  const second = sent.at(-1)
+  if (second?.type !== "agent_prompt")
+    throw new Error("Expected a follow-up prompt")
+  channel.resume()
 
-      // Until the bridge reports the next turn running, a question is the
-      // stopped turn's: the bridge rejects the next prompt while that runs.
-      deliver({
-        v: first.v,
-        type: "agent_update",
-        conversationId: "c1",
-        turnId: second.turnId,
-        update: { kind: "thought_chunk", text: "Reading" },
-      })
-      const nextQuestion = question("next-question")
-      deliver(nextQuestion)
-      deliver(turnEnd(first.turnId))
-      deliver({
-        v: first.v,
-        type: "agent_question_closed",
-        requestId: pending.requestId,
-      })
-      expect(channel.getSnapshot().questions).toEqual([nextQuestion])
-      expect(
-        channel.answerQuestion("next-question", { database: "questdb" }),
-      ).toBe(true)
-      expect(next.onUpdate).toHaveBeenCalledWith(
-        expect.objectContaining({ kind: "question_record" }),
-      )
-      deliver(turnEnd(second.turnId))
-      await expect(next.turn).resolves.toMatchObject({ stopReason: "end_turn" })
-    } finally {
-      channel.dispose()
-      vi.useRealTimers()
-    }
-  },
-)
+  // Then only the stopped message is cancelled again
+  expect(
+    sent.map((msg) => [msg.type, "turnId" in msg ? msg.turnId : null]),
+  ).toEqual([
+    ["agent_prompt", first.turnId],
+    ["agent_cancel", first.turnId],
+    ["agent_prompt", second.turnId],
+    ["agent_cancel", first.turnId],
+  ])
+
+  // And once the agent has the next message, questions are that one's
+  deliver(dispatched(second.turnId))
+  const nextQuestion = question("next-question")
+  deliver(nextQuestion)
+  deliver(turnEnd(first.turnId))
+  deliver({
+    v: first.v,
+    type: "agent_question_closed",
+    requestId: pending.requestId,
+  })
+  expect(channel.getSnapshot().questions).toEqual([nextQuestion])
+  expect(channel.answerQuestion("next-question", { database: "questdb" })).toBe(
+    true,
+  )
+  expect(next.onUpdate).toHaveBeenCalledWith(
+    expect.objectContaining({ kind: "question_record" }),
+  )
+  deliver(turnEnd(second.turnId))
+  await expect(next.turn).resolves.toMatchObject({ stopReason: "end_turn" })
+})
 
 // The bridge sends these with the conversation ID and no turn ID. A new such
 // message in the protocol must be added to `refusesUntagged`.
@@ -577,30 +593,31 @@ const thought = (turnId: string): AgentOutboundMessage => ({
   update: { kind: "thought_chunk", text: "Reading" },
 })
 
-// Stops a turn, lets the local grace end it, and writes the next prompt
-// before the agent has ended the stopped turn.
-const sendAfterUnconfirmedStop = async (
+// Stops a turn the agent has, and writes the next prompt before the agent has
+// ended the stopped turn.
+const sendWhileStopping = async (
   bridge: ReturnType<typeof connect>,
-  whileStopping?: (stoppedTurnId: string) => void,
+  {
+    whileStopping,
+    signal,
+  }: {
+    whileStopping?: (stoppedTurnId: string) => void
+    signal?: AbortSignal
+  } = {},
 ) => {
   const controller = new AbortController()
   const stopped = startTurn(bridge.channel, controller.signal)
   const stoppedPrompt = bridge.sent.at(-1)
+  if (stoppedPrompt?.type !== "agent_prompt")
+    throw new Error("Expected a prompt")
+  bridge.deliver(dispatched(stoppedPrompt.turnId))
   controller.abort()
-  if (stoppedPrompt?.type === "agent_prompt") {
-    whileStopping?.(stoppedPrompt.turnId)
-  }
-  await vi.advanceTimersByTimeAsync(5000)
+  whileStopping?.(stoppedPrompt.turnId)
   await expect(stopped.turn).resolves.toMatchObject({ stopReason: "cancelled" })
-  const next = startTurn(bridge.channel)
+  const next = startTurn(bridge.channel, signal)
   const nextPrompt = bridge.sent.at(-1)
-  if (
-    stoppedPrompt?.type !== "agent_prompt" ||
-    nextPrompt?.type !== "agent_prompt" ||
-    nextPrompt === stoppedPrompt
-  ) {
+  if (nextPrompt?.type !== "agent_prompt" || nextPrompt === stoppedPrompt)
     throw new Error("Expected two prompts")
-  }
   return {
     stoppedTurnId: stoppedPrompt.turnId,
     nextTurnId: nextPrompt.turnId,
@@ -616,7 +633,7 @@ describe.each(
     const bridge = connect()
     try {
       // Given the next prompt went out before the agent ended the stopped turn
-      const { stoppedTurnId } = await sendAfterUnconfirmedStop(bridge)
+      const { stoppedTurnId } = await sendWhileStopping(bridge)
 
       // When the agent still sends the message, then ends the stopped turn
       const refusedBeforeEnd = refusesUntagged[type](bridge)
@@ -631,14 +648,14 @@ describe.each(
     }
   })
 
-  it("is refused after the bridge rejects the next prompt", async () => {
+  it("is refused after the next prompt failed", async () => {
     vi.useFakeTimers()
     const bridge = connect()
     try {
       // Given the next prompt went out before the agent ended the stopped turn
-      const { nextTurnId, next } = await sendAfterUnconfirmedStop(bridge)
+      const { nextTurnId, next } = await sendWhileStopping(bridge)
 
-      // When the bridge rejects it, and the stopped turn sends the message
+      // When that fails, and the stopped turn sends the message
       bridge.deliver({
         v: EXPECTED_MCP_VERSION,
         type: "agent_turn_end",
@@ -646,7 +663,7 @@ describe.each(
         turnId: nextTurnId,
         result: {
           outcome: "failed",
-          error: "The agent is still answering the previous message.",
+          error: "The reply expired while the Console was disconnected.",
         },
       })
       await expect(next.turn).resolves.toMatchObject({ outcome: "failed" })
@@ -664,7 +681,7 @@ describe.each(
     const bridge = connect()
     try {
       // Given the next prompt went out before the agent ended the stopped turn
-      const { nextTurnId, next } = await sendAfterUnconfirmedStop(bridge)
+      const { nextTurnId, next } = await sendWhileStopping(bridge)
 
       // When the bridge reports the next turn running
       bridge.deliver(thought(nextTurnId))
@@ -685,10 +702,11 @@ describe.each(
     vi.useFakeTimers()
     const bridge = connect()
     try {
-      // Given the stopped turn streamed once more before the grace ended
-      await sendAfterUnconfirmedStop(bridge, (stoppedTurnId) =>
-        bridge.deliver(thought(stoppedTurnId)),
-      )
+      // Given the stopped turn streamed once more after Stop
+      await sendWhileStopping(bridge, {
+        whileStopping: (stoppedTurnId) =>
+          bridge.deliver(thought(stoppedTurnId)),
+      })
 
       // When it sends the message after the next prompt
       const refused = refusesUntagged[type](bridge)
@@ -702,93 +720,59 @@ describe.each(
   })
 })
 
-it.each([
-  [
-    "the agent still runs a stopped turn",
-    true,
-    "Claude Code is still stopping the previous answer. Send your message again in a moment.",
-  ],
-  [
-    "no stopped turn runs",
-    false,
-    "The agent is still answering the previous message.",
-  ],
-])(
-  "explains a prompt the bridge refuses when %s",
-  async (_, stopFirst, error) => {
-    vi.useFakeTimers()
-    const bridge = connect()
-    try {
-      // Given a prompt written to the bridge
-      const next = stopFirst
-        ? (await sendAfterUnconfirmedStop(bridge)).next
-        : startTurn(bridge.channel)
-      const prompt = bridge.sent.at(-1)
-      if (prompt?.type !== "agent_prompt") throw new Error("Expected a prompt")
-
-      // When the bridge refuses it
-      bridge.deliver(failedEnd(prompt.turnId))
-
-      // Then
-      await expect(next.turn).resolves.toEqual({ outcome: "failed", error })
-    } finally {
-      bridge.channel.dispose()
-      vi.useRealTimers()
-    }
-  },
-)
-
-it("hands a stopped turn the agent has not ended to the channel that replaces it", async () => {
-  vi.useFakeTimers()
+it("hands a stopped turn and the message waiting behind it to the channel that replaces it", async () => {
   const bridge = connect()
   const replacement = connect()
-  try {
-    // Given the bridge rejected the next prompt: the stopped turn still runs
-    const { stoppedTurnId, nextTurnId, next } =
-      await sendAfterUnconfirmedStop(bridge)
-    bridge.deliver({
-      v: EXPECTED_MCP_VERSION,
-      type: "agent_turn_end",
-      conversationId: "c1",
-      turnId: nextTurnId,
-      result: { outcome: "failed", error: "Still answering" },
-    })
-    await next.turn
+  // Given a prompt that the bridge holds until the agent ends the stopped turn
+  const { stoppedTurnId, nextTurnId, next } = await sendWhileStopping(bridge)
 
-    // When a new channel replaces it, and the bridge reconnects
-    const left = bridge.channel.unfinishedTurns()
-    bridge.channel.dispose()
-    replacement.channel.stopTurnsLeftBy(left)
-    replacement.channel.resume()
+  // When a new channel replaces it, and the bridge reconnects
+  const left = bridge.channel.unfinishedTurns()
+  bridge.channel.dispose()
+  await expect(next.turn).resolves.toMatchObject({ connectionLost: true })
+  replacement.channel.stopTurnsLeftBy(left)
+  replacement.channel.resume()
 
-    // Then the new channel cancels the stopped turn, also on reconnect, and
-    // refuses its tool calls until the agent ends it
-    expect(left).toEqual(new Map([["c1", stoppedTurnId]]))
-    const cancel = {
-      v: EXPECTED_MCP_VERSION,
-      type: "agent_cancel",
-      conversationId: "c1",
-      turnId: stoppedTurnId,
-    }
-    expect(replacement.sent).toEqual([cancel, cancel])
-    const { channel, client } = replacement
-    expect(channel.captureToolRequest(client, "c1")).toEqual({ stopped: true })
-    replacement.deliver(turnEnd(stoppedTurnId))
-    expect(channel.captureToolRequest(client, "c1")).toBeUndefined()
-  } finally {
-    bridge.channel.dispose()
-    replacement.channel.dispose()
-    vi.useRealTimers()
-  }
+  // Then the new channel cancels both, also on reconnect, and refuses tool
+  // calls until the agent ends the stopped turn
+  const cancels = [stoppedTurnId, nextTurnId].map((turnId) => ({
+    v: EXPECTED_MCP_VERSION,
+    type: "agent_cancel",
+    conversationId: "c1",
+    turnId,
+  }))
+  expect(replacement.sent).toEqual([...cancels, ...cancels])
+  const { channel, client } = replacement
+  replacement.deliver(turnEnd(nextTurnId))
+  expect(channel.captureToolRequest(client, "c1")).toEqual({ stopped: true })
+  replacement.deliver(turnEnd(stoppedTurnId))
+  expect(channel.captureToolRequest(client, "c1")).toBeUndefined()
+  channel.dispose()
+})
+
+it("stops both a stopped turn and the message waiting behind it when the user disconnects", async () => {
+  // Given a prompt that the bridge holds until the agent ends the stopped turn
+  const bridge = connect()
+  const { stoppedTurnId, nextTurnId } = await sendWhileStopping(bridge)
+  bridge.sent.length = 0
+
+  // When
+  bridge.channel.cancelUnfinishedTurns()
+
+  // Then
+  expect(bridge.sent).toEqual([
+    expect.objectContaining({ type: "agent_cancel", turnId: stoppedTurnId }),
+    expect.objectContaining({ type: "agent_cancel", turnId: nextTurnId }),
+  ])
+  bridge.channel.dispose()
 })
 
 it("sends turnId on agent_cancel and clears a stale stopped turn when a later turn completes without output", async () => {
   vi.useFakeTimers()
   const bridge = connect()
   try {
-    // Given a stopped turn whose cancel was never acknowledged before a follow-up prompt
-    const { stoppedTurnId, nextTurnId, next } =
-      await sendAfterUnconfirmedStop(bridge)
+    // Given a stopped turn that did not end before a follow-up prompt
+    const { stoppedTurnId, nextTurnId, next } = await sendWhileStopping(bridge)
     expect(bridge.sent).toContainEqual({
       v: EXPECTED_MCP_VERSION,
       type: "agent_cancel",
@@ -818,90 +802,43 @@ it("sends turnId on agent_cancel and clears a stale stopped turn when a later tu
   }
 })
 
-it("preserves an earlier stopped turn when a steered follow-up is stopped before its refusal arrives", async () => {
-  vi.useFakeTimers()
+it("keeps refusing a stopped turn's calls after the message waiting behind it is stopped too", async () => {
+  // Given a stopped turn the agent has not ended, and a prompt behind it
   const bridge = connect()
-  try {
-    // Given T1 was stopped and outlived the 5s grace with an uncalled accept callback
-    const stopT1 = new AbortController()
-    const onT1Accepted = vi.fn()
-    const t1 = bridge.channel.prompt({
-      conversationId: "c1",
-      text: "First turn",
-      notebookRead: { bufferId: 7, readSeq: 3 },
-      signal: stopT1.signal,
-      onAccepted: onT1Accepted,
-      onUpdate: vi.fn(),
-      onToolStatus: vi.fn(),
-    })
-    const [p1] = bridge.sent
-    if (p1?.type !== "agent_prompt") throw new Error("Expected prompt 1")
-    stopT1.abort()
-    await vi.advanceTimersByTimeAsync(5000)
-    await expect(t1).resolves.toMatchObject({ stopReason: "cancelled" })
+  const stopNext = new AbortController()
+  const { stoppedTurnId, nextTurnId, next } = await sendWhileStopping(bridge, {
+    signal: stopNext.signal,
+  })
 
-    // When T2 is sent and stopped before the bridge refuses T2, then T3 is refused while T1 still runs
-    const stopT2 = new AbortController()
-    const t2 = startTurn(bridge.channel, stopT2.signal)
-    const p2 = bridge.sent.at(-1)
-    if (p2?.type !== "agent_prompt") throw new Error("Expected prompt 2")
-    stopT2.abort()
-    bridge.deliver(failedEnd(p2.turnId))
-    await t2.turn
+  // When the user stops that one as well, and the bridge ends it at once
+  stopNext.abort()
+  bridge.deliver(turnEnd(nextTurnId))
+  await next.turn
 
-    expect(bridge.channel.captureToolRequest(bridge.client, "c1")).toEqual({
-      stopped: true,
-    })
-
-    const t3 = startTurn(bridge.channel)
-    const p3 = bridge.sent.at(-1)
-    if (p3?.type !== "agent_prompt") throw new Error("Expected prompt 3")
-    bridge.deliver(failedEnd(p3.turnId))
-
-    // Then T3 is still classified as refused-while-stopping, and T1's late dispatch still invokes its accept callback
-    await expect(t3.turn).resolves.toEqual({
-      outcome: "failed",
-      error:
-        "Claude Code is still stopping the previous answer. Send your message again in a moment.",
-    })
-    expect(onT1Accepted).not.toHaveBeenCalled()
-    expect(bridge.onNotebookRead).not.toHaveBeenCalled()
-
-    bridge.deliver(dispatched(p1.turnId))
-    bridge.deliver(turnEnd(p1.turnId))
-    expect(onT1Accepted).toHaveBeenCalledOnce()
-    expect(bridge.onNotebookRead).toHaveBeenCalledWith("c1", {
-      bufferId: 7,
-      readSeq: 3,
-    })
-    expect(
-      bridge.channel.captureToolRequest(bridge.client, "c1"),
-    ).toBeUndefined()
-  } finally {
-    bridge.channel.dispose()
-    vi.useRealTimers()
-  }
+  // Then the stopped turn still owns what names no turn, until it ends
+  const { channel, client } = bridge
+  expect(channel.captureToolRequest(client, "c1")).toEqual({ stopped: true })
+  bridge.deliver(turnEnd(stoppedTurnId))
+  expect(channel.captureToolRequest(client, "c1")).toBeUndefined()
+  channel.dispose()
 })
 
 it("does not replay a Stop after the channel is disposed", async () => {
-  vi.useFakeTimers()
-  const { channel, sent } = connect()
-  try {
-    const controller = new AbortController()
-    const { turn } = startTurn(channel, controller.signal)
-    controller.abort()
-    await vi.advanceTimersByTimeAsync(5000)
-    await expect(turn).resolves.toMatchObject({ stopReason: "cancelled" })
+  const { channel, sent, deliver } = connect()
+  const controller = new AbortController()
+  const { turn } = startTurn(channel, controller.signal)
+  const [prompt] = sent
+  if (prompt?.type !== "agent_prompt") throw new Error("Expected a prompt")
+  deliver(dispatched(prompt.turnId))
+  controller.abort()
+  await expect(turn).resolves.toMatchObject({ stopReason: "cancelled" })
 
-    channel.dispose()
-    channel.resume()
-    expect(sent.map((message) => message.type)).toEqual([
-      "agent_prompt",
-      "agent_cancel",
-    ])
-  } finally {
-    vi.useRealTimers()
-  }
+  channel.dispose()
+  channel.resume()
+  expect(sent.map((message) => message.type)).toEqual([
+    "agent_prompt",
+    "agent_cancel",
+  ])
 })
 
 it("does not send a deferred follow-up through a disposed channel", async () => {
@@ -925,7 +862,7 @@ it("settles a follow-up immediately when cancelled while the previous turn is st
   vi.useFakeTimers()
   const bridge = connect()
   try {
-    // Given a stopped turn still unwinding within its 5 s cancel grace
+    // Given a stopped turn that the agent may not have
     const stopFirst = new AbortController()
     const first = startTurn(bridge.channel, stopFirst.signal)
     const [firstPrompt] = bridge.sent
@@ -951,11 +888,11 @@ it("settles a follow-up immediately when cancelled while the previous turn is st
     await vi.advanceTimersByTimeAsync(200)
     expect(settled).toBe(false)
 
-    // When the user cancels the follow-up before the stopped turn ends
+    // When the user cancels the follow-up before the bridge answers
     stopFollowUp.abort()
     await vi.advanceTimersByTimeAsync(0)
 
-    // Then the follow-up settles immediately without sending a prompt or waiting on grace
+    // Then the follow-up settles immediately without sending a prompt
     expect(settled).toBe(true)
     await expect(followUp).resolves.toEqual({
       outcome: "completed",
@@ -998,22 +935,21 @@ it("settles a follow-up immediately when cancelled while the previous turn is st
 })
 
 describe("a follow-up waiting on a stopped turn while the bridge reconnects", () => {
-  // Stops a turn, sends a follow-up, and drops the transport before the
-  // local grace ends.
+  // Drops the transport, stops a turn the agent has, and sends a follow-up.
   const waitThroughReconnect = async () => {
     const bridge = connect()
     const controller = new AbortController()
-    const stopped = startTurn(bridge.channel, controller.signal)
+    startTurn(bridge.channel, controller.signal)
+    const [prompt] = bridge.sent
+    if (prompt?.type !== "agent_prompt") throw new Error("Expected a prompt")
+    bridge.deliver(dispatched(prompt.turnId))
+    bridge.setConnected(false)
     controller.abort()
     const followUpController = new AbortController()
     const followUp = startTurn(bridge.channel, followUpController.signal)
     const settled = vi.fn()
     void followUp.turn.then(settled)
-    bridge.setConnected(false)
-    await vi.advanceTimersByTimeAsync(5000)
-    await expect(stopped.turn).resolves.toMatchObject({
-      stopReason: "cancelled",
-    })
+    await vi.advanceTimersByTimeAsync(0)
     return { bridge, followUp, settled, stopFollowUp: followUpController }
   }
 
@@ -1021,14 +957,15 @@ describe("a follow-up waiting on a stopped turn while the bridge reconnects", ()
     vi.useFakeTimers()
     const { bridge, followUp, settled } = await waitThroughReconnect()
     try {
-      // When the grace has ended while the bridge reconnects, then it is back
+      // When the bridge is back
       const sentWhileReconnecting = bridge.sent.map(({ type }) => type)
       const settledWhileReconnecting = settled.mock.calls.length
       bridge.setConnected(true)
+      bridge.channel.resume()
       await vi.advanceTimersByTimeAsync(0)
 
-      // Then the follow-up waited for the transport, and goes out on it
-      expect(sentWhileReconnecting).toEqual(["agent_prompt", "agent_cancel"])
+      // Then the follow-up waited for the transport, and goes out after the Stop
+      expect(sentWhileReconnecting).toEqual(["agent_prompt"])
       expect(settledWhileReconnecting).toBe(0)
       expect(bridge.sent.map(({ type }) => type)).toEqual([
         "agent_prompt",
@@ -1068,10 +1005,7 @@ describe("a follow-up waiting on a stopped turn while the bridge reconnects", ()
                 connectionLost: true,
               },
         )
-        expect(bridge.sent.map(({ type }) => type)).toEqual([
-          "agent_prompt",
-          "agent_cancel",
-        ])
+        expect(bridge.sent.map(({ type }) => type)).toEqual(["agent_prompt"])
         expect(bridge.statusListeners.size).toBe(0)
       } finally {
         bridge.channel.dispose()
@@ -1227,20 +1161,15 @@ describe("LocalAgentChannel session reset notifications", () => {
   })
 
   it("resets the conversation on needsHistory for active or stopped turns, not ordinary failures", async () => {
-    vi.useFakeTimers()
     const { channel, sent, deliver, onSessionReset } = connect()
     try {
-      // Given an active turn in c1, a stopped turn past grace in c2, and an active turn in c3
+      // Given an active turn in c1, a stopped turn in c2, and an active turn in c3
       const activeC1 = startTurn(channel, undefined, "c1")
       const p1 = sent.at(-1)
       const stopC2 = new AbortController()
       const stoppedC2 = startTurn(channel, stopC2.signal, "c2")
       const p2 = sent.at(-1)
       stopC2.abort()
-      await vi.advanceTimersByTimeAsync(5000)
-      await expect(stoppedC2.turn).resolves.toMatchObject({
-        stopReason: "cancelled",
-      })
       const activeC3 = startTurn(channel, undefined, "c3")
       const p3 = sent.at(-1)
       if (

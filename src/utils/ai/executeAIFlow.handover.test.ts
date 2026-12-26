@@ -76,7 +76,6 @@ afterEach(() => {
     channel.dispose()
   }
   channel = null
-  vi.useRealTimers()
   vi.unstubAllGlobals()
 })
 
@@ -188,10 +187,7 @@ const CANCELLED: AgentTurnResult = {
   stopReason: "cancelled",
   usage: null,
 }
-const REFUSED: AgentTurnResult = {
-  outcome: "failed",
-  error: "The agent is still answering the previous message.",
-}
+const STOPPED_BEFORE: AgentTurnResult = { ...CANCELLED, dispatched: false }
 
 // The chat's transcript, kept as the conversation provider keeps it.
 const chatOf = (history: ConversationMessage[]) => {
@@ -271,15 +267,13 @@ const answered = async (
   await flow
 }
 
-// The user stops a turn before the agent's first update. The local grace
-// settles it when the agent does not end it within 5 s.
+// The user stops a turn before the agent's first update.
 const stopped = async (
   agent: Agent,
   chat: Chat,
   request: string,
-  agentEnds: "before the grace" | "after the grace" | "never",
+  reply: (prompt: AgentPromptMessage) => void,
 ) => {
-  vi.useFakeTimers()
   const abort = new AbortController()
   const flow = executeAIFlow(
     chatTurn(chat, request, { signal: abort.signal }),
@@ -287,10 +281,8 @@ const stopped = async (
   )
   const prompt = agent.lastPrompt()
   abort.abort()
-  if (agentEnds === "before the grace") agent.end(prompt, CANCELLED)
-  await vi.advanceTimersByTimeAsync(5_000)
+  reply(prompt)
   await flow
-  if (agentEnds === "after the grace") agent.end(prompt, CANCELLED)
 }
 
 it.each<{
@@ -306,31 +298,37 @@ it.each<{
     readHistory: true,
   },
   {
-    name: "a turn stopped before its first update, which the agent ends before the grace",
+    name: "a turn stopped before its first update, which the agent had",
     run: (agent, chat) =>
-      stopped(agent, chat, "Count trades", "before the grace"),
+      stopped(agent, chat, "Count trades", (prompt) =>
+        agent.end(prompt, CANCELLED),
+      ),
     readHistory: true,
   },
   {
-    name: "a turn stopped before its first update, which the agent ends after the grace",
-    run: (agent, chat) =>
-      stopped(agent, chat, "Count trades", "after the grace"),
+    name: "a turn stopped before its first update, which the agent has not ended",
+    run: (agent, chat) => stopped(agent, chat, "Count trades", agent.dispatch),
     readHistory: true,
   },
   {
-    name: "a turn stopped before its first update, which the agent never ends",
-    run: (agent, chat) => stopped(agent, chat, "Count trades", "never"),
+    name: "a turn stopped before the agent got it",
+    run: (agent, chat) =>
+      stopped(agent, chat, "Count trades", (prompt) =>
+        agent.end(prompt, STOPPED_BEFORE),
+      ),
     readHistory: false,
     undelivered: ["User: Count trades"],
   },
   {
-    name: "a turn the bridge refused while a stopped turn still ran",
+    name: "a turn stopped while it waited for the one before it",
     run: async (agent, chat) => {
-      await stopped(agent, chat, "Count trades", "never")
-      await answered(agent, chat, chatTurn(chat, "Chart trades", {}), REFUSED)
+      await stopped(agent, chat, "Count trades", agent.dispatch)
+      await stopped(agent, chat, "Chart trades", (prompt) =>
+        agent.end(prompt, STOPPED_BEFORE),
+      )
     },
-    readHistory: false,
-    undelivered: ["User: Count trades", "User: Chart trades"],
+    readHistory: true,
+    undelivered: ["User: Chart trades"],
   },
   {
     name: "a turn that failed once the agent had it",
@@ -388,7 +386,14 @@ it.each<{
     // agent has not read it, and the turns that did not reach the agent
     expect(
       priorText(chat.messages, agent.channel.sessionId, agent.channel),
-    ).toBe(readHistory ? null : earlier(...apiHandOver, ...undelivered))
+    ).toBe(
+      readHistory && undelivered.length === 0
+        ? null
+        : earlier(
+            ...(readHistory ? [UNDELIVERED] : apiHandOver),
+            ...undelivered,
+          ),
+    )
   },
 )
 
@@ -527,7 +532,6 @@ const NOT_STARTED: AgentTurnResult = {
   outcome: "failed",
   error: "Open Claude Code in your terminal and sign in, then try again.",
 }
-const STOPPED_BEFORE: AgentTurnResult = { ...CANCELLED, dispatched: false }
 const LONG_TEXT = `${"log line ".repeat(400)}Exclude the TEST venue.`
 const LONG_SQL = `SELECT ${"x".repeat(12_000)}`
 const image = (name: string) => ({ mimeType: "image/png", data: name })
@@ -1057,15 +1061,10 @@ it("tells the user nothing about a quick action or a command, which take no hist
   expect(noticesOf(chat, 30)).toEqual([[], [], [`${LACKS_PART} ${TOO_LONG}`]])
 })
 
-it.each([
-  "the restored prompt runs",
-  "the user stops it before",
-  "the user stopped it long before",
-] as const)(
+it.each(["the restored prompt runs", "the user stops it before"] as const)(
   "forgets how full a lost session was as soon as the bridge says so: %s",
   async (end) => {
     // Given a chat that nearly filled its agent session
-    vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] })
     let agent = connectAgent()
     const { sessionId } = agent.channel
     const chat = chatOf([])
@@ -1080,10 +1079,6 @@ it.each([
     const flow = executeAIFlow(config, chat.callbacks)
     const refused = agent.lastPrompt()
     if (end !== "the restored prompt runs") abort.abort()
-    if (end === "the user stopped it long before") {
-      await vi.advanceTimersByTimeAsync(5_000)
-      await flow
-    }
     expect(shown()).toMatchObject({ used: 90 })
     agent.end(refused, {
       outcome: "failed",

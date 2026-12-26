@@ -1412,9 +1412,8 @@ export async function executeAIFlow(
   // provider call or bridge turn still winds down. Whatever that call still
   // reports is dropped (see ownsLiveFlow above).
   const stopTranscript = () => {
-    // The agent can still run a stopped prompt until it ends the turn: its
-    // digest stays open until the turn settles (finally below), and the
-    // bridge may accept it later still (onPromptAccepted).
+    // The agent may have received a stopped prompt: its digest stays open until
+    // the bridge says so (onPromptAccepted) or the turn settles (finally below).
     if (!usesLocalAgent) capturedDigest?.finish(false)
     cancellationResult = processResult({
       type: config.type,
@@ -1468,7 +1467,7 @@ export async function executeAIFlow(
     if (!usesLocalAgent && !abortSignal?.aborted) capturedDigest?.finish(true)
     // The hand-over below depends on whether the agent received a turn that
     // is still stopping.
-    const stoppedTurn = localAgentChannel?.stoppedTurnEnded(
+    const stoppedTurn = localAgentChannel?.stoppedTurnSettled(
       conversationId,
       abortSignal,
     )
@@ -1586,10 +1585,10 @@ export async function executeAIFlow(
               capturedDigest?.finish(true)
               if (localAgentSessionId === undefined) return
               // The agent has the prompt once the bridge runs it, even if the
-              // turn is then stopped or fails. The bridge refuses a prompt
-              // while a stopped turn still runs, and may run a stopped turn
-              // after the user left the chat. A reload can come before this
-              // turn is saved, so what arrived is marked at once.
+              // turn is then stopped or fails. The bridge holds a prompt while
+              // a stopped turn still runs, and the user can leave the chat
+              // meanwhile. A reload can come before this turn is saved, so what
+              // arrived is marked at once.
               const receipt = {
                 sessionId: localAgentSessionId,
                 messageIds: [

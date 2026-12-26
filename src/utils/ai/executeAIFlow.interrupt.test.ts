@@ -294,6 +294,15 @@ describe("an agent prompt the user stops before the agent answers", () => {
       onNotebookRead: () => undefined,
     })
     registerLocalAgentChannel(channel)
+    // The bridge says that the agent has the prompt.
+    const dispatch = (prompt: AgentPromptMessage) =>
+      deliver({
+        v: EXPECTED_MCP_VERSION,
+        type: "agent_update",
+        conversationId: prompt.conversationId,
+        turnId: prompt.turnId,
+        update: { kind: "dispatched" },
+      })
     // The agent ran the prompt to its end, or until it saw the cancel. A
     // prompt stopped during setup ends without being dispatched.
     const end = (
@@ -301,14 +310,7 @@ describe("an agent prompt the user stops before the agent answers", () => {
       stopReason: string,
       dispatched = true,
     ) => {
-      if (dispatched)
-        deliver({
-          v: EXPECTED_MCP_VERSION,
-          type: "agent_update",
-          conversationId: prompt.conversationId,
-          turnId: prompt.turnId,
-          update: { kind: "dispatched" },
-        })
+      if (dispatched) dispatch(prompt)
       deliver({
         v: EXPECTED_MCP_VERSION,
         type: "agent_turn_end",
@@ -322,18 +324,9 @@ describe("an agent prompt the user stops before the agent answers", () => {
         },
       } as AgentOutboundMessage)
     }
-    // The bridge refuses a prompt while the agent still runs a stopped turn.
-    const refuse = (prompt: AgentPromptMessage) =>
-      deliver({
-        v: EXPECTED_MCP_VERSION,
-        type: "agent_turn_end",
-        conversationId: prompt.conversationId,
-        turnId: prompt.turnId,
-        result: { outcome: "failed", error: "A turn is still running." },
-      } as AgentOutboundMessage)
     const text = (prompt: AgentPromptMessage) =>
       prompt.prompt.map((block) => (block.type === "text" ? block.text : ""))
-    return { prompts, end, refuse, text }
+    return { prompts, dispatch, end, text }
   }
 
   it.each([
@@ -367,39 +360,38 @@ describe("an agent prompt the user stops before the agent answers", () => {
       undelivered: ["First"],
     },
     {
-      agent: "ends it after the Stop grace, before the next prompt",
-      ends: "after the grace, before the next prompt",
+      agent: "has it, and goes on after the next prompt is written",
+      ends: "after the next prompt",
       dispatched: true,
       editAfterStop: false,
       told: null,
     },
     {
-      agent: "ends it after the Stop grace and the user resends",
-      ends: "after the grace, refusing the next prompt",
+      agent: "has it, and goes on after the next prompt, written after an edit",
+      ends: "after the next prompt",
       dispatched: true,
-      editAfterStop: false,
-      told: null,
-      undelivered: ["Second"],
+      editAfterStop: true,
+      told: "cell-B",
     },
     {
-      agent: "ends it after the Stop grace and the user resends after an edit",
-      ends: "after the grace, refusing the next prompt",
+      agent: "ends the stopped one after the user also stopped the next one",
+      ends: "after the user stopped the next prompt",
       dispatched: true,
       editAfterStop: true,
       told: "cell-B",
       undelivered: ["Second"],
-    },
-    {
-      agent: "never runs it, ends it after the Stop grace and the user resends",
-      ends: "after the grace, refusing the next prompt",
-      dispatched: false,
-      editAfterStop: false,
-      told: "cell-A",
-      undelivered: ["First", "Second"],
+      lastMessage: "Third",
     },
   ])(
     "tells each action once when the agent $agent",
-    async ({ ends, dispatched, editAfterStop, told, undelivered = [] }) => {
+    async ({
+      ends,
+      dispatched,
+      editAfterStop,
+      told,
+      undelivered = [],
+      lastMessage = "Second",
+    }) => {
       // Given a cell edit the agent was not told about
       vi.useFakeTimers()
       const agent = connectAgent()
@@ -431,8 +423,7 @@ describe("an agent prompt the user stops before the agent answers", () => {
       await vi.waitFor(() => expect(agent.prompts).toHaveLength(1))
 
       // When the user stops the prompt and sends the next one, and the agent
-      // ends the stopped prompt before or after that, within the local Stop
-      // grace (5 s) or after it
+      // ends the stopped prompt before or after that
       abort.abort()
       if (editAfterStop) {
         actions.apply({
@@ -441,39 +432,33 @@ describe("an agent prompt the user stops before the agent answers", () => {
           cellId: "cell-B",
         })
       }
-      if (ends === "after the grace, before the next prompt") {
-        await vi.advanceTimersByTimeAsync(6_000)
-      }
-      if (ends.endsWith("before the next prompt")) {
+      if (ends === "before the next prompt") {
         agent.end(agent.prompts[0], "cancelled", dispatched)
       }
-      let next = send("Second")
+      const abortNext = new AbortController()
+      const turns = [stopped, send("Second", abortNext.signal)]
       if (ends === "with the next prompt") {
         agent.end(agent.prompts[0], "cancelled", dispatched)
+      } else if (ends !== "before the next prompt") {
+        agent.dispatch(agent.prompts[0])
       }
-      if (ends === "after the grace, refusing the next prompt") {
-        // The grace ends, the next prompt goes out, and the bridge refuses
-        // it: the agent still runs the stopped prompt, which it ends later.
-        await vi.advanceTimersByTimeAsync(5_000)
-        expect(agent.prompts).toHaveLength(2)
-        agent.refuse(agent.prompts[1])
-        expect((await next).error).toMatch(/still stopping/)
-        await vi.advanceTimersByTimeAsync(1_000)
-        agent.end(agent.prompts[0], "cancelled", dispatched)
-        next = send("Second")
+      await vi.waitFor(() => expect(agent.prompts).toHaveLength(2))
+      if (ends === "after the user stopped the next prompt") {
+        abortNext.abort()
+        turns.push(send(lastMessage))
+        agent.end(agent.prompts[1], "cancelled", false)
+        await vi.waitFor(() => expect(agent.prompts).toHaveLength(3))
       }
-      const promptCount =
-        ends === "after the grace, refusing the next prompt" ? 3 : 2
-      await vi.waitFor(() => expect(agent.prompts).toHaveLength(promptCount))
-      const nextPromptSent = agent.prompts[promptCount - 1]
+      const nextPromptSent = agent.prompts[agent.prompts.length - 1]
+      if (ends.startsWith("after")) agent.end(agent.prompts[0], "cancelled")
       agent.end(nextPromptSent, "end_turn")
-      await Promise.all([stopped, next])
+      await Promise.all(turns)
 
       // Then the next prompt tells only what the agent was not told, with the
       // messages it did not get, and the chat keeps the prompt the user sent
       const nextPrompt = told
-        ? `<user_events since_last_turn="true">\n  edited: [${told}]\n</user_events>\n\nSecond`
-        : "Second"
+        ? `<user_events since_last_turn="true">\n  edited: [${told}]\n</user_events>\n\n${lastMessage}`
+        : lastMessage
       expect(agent.text(agent.prompts[0]).join("")).toContain(
         "edited: [cell-A]",
       )
@@ -487,8 +472,9 @@ describe("an agent prompt the user stops before the agent answers", () => {
         undelivered.length ? handedOver + nextPrompt : nextPrompt,
       ])
       expect(
-        messages.findLast((message) => message.displayUserMessage === "Second")
-          ?.content,
+        messages.findLast(
+          (message) => message.displayUserMessage === lastMessage,
+        )?.content,
       ).toBe(nextPrompt)
     },
   )
@@ -505,7 +491,7 @@ describe("an agent prompt the user stops before the agent answers", () => {
   ])(
     "settles a cancelled follow-up immediately without LOCAL_AGENT_TURN telemetry when $path",
     async ({ withPendingDigest }) => {
-      // Given a stopped local-agent turn T1 still unwinding within its 5 s cancel grace
+      // Given a stopped local-agent turn T1 that the agent may not have
       vi.useFakeTimers()
       vi.setSystemTime(1_000)
       const agent = connectAgent()
@@ -563,7 +549,7 @@ describe("an agent prompt the user stops before the agent answers", () => {
       abortT2.abort()
       await vi.advanceTimersByTimeAsync(0)
 
-      // Then T2 settles immediately without waiting for T1's grace,
+      // Then T2 settles immediately without waiting for T1,
       // sends no prompt, and emits no LOCAL_AGENT_TURN telemetry
       expect(t2Settled).toBe(true)
       await expect(t2).resolves.toEqual({
