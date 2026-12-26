@@ -709,6 +709,13 @@ const ConversationInput = forwardRef<ChatInputHandle, ChatInputProps>(
     const [refusedImage, setRefusedImage] = useState<"attach" | "send" | null>(
       null,
     )
+    // Why the draft cannot join the queued message.
+    const [queueRefusal, setQueueRefusal] = useState<string | null>(null)
+    useLayoutEffect(
+      () => setQueueRefusal(null),
+      // Undefined once no message is queued.
+      [queuedHold?.blocksDispatch, attachments.length],
+    )
     useLayoutEffect(
       () => setRefusedImage(null),
       [imagesSupported, selectedAgent?.state, attachments.length > 0],
@@ -760,6 +767,7 @@ const ConversationInput = forwardRef<ChatInputHandle, ChatInputProps>(
       setDismissedAt(null)
       setAttachError(null)
       setRefusedImage(null)
+      setQueueRefusal(null)
       setHighlighted(0)
     }
 
@@ -893,11 +901,9 @@ const ConversationInput = forwardRef<ChatInputHandle, ChatInputProps>(
               },
         }
       })
-      if (!submitted) {
-        setAttachError(error)
-        return false
-      }
       setAttachError(null)
+      setQueueRefusal(error)
+      if (!submitted) return false
       clearInput()
       setAttachments([])
       return true
@@ -1206,7 +1212,7 @@ const ConversationInput = forwardRef<ChatInputHandle, ChatInputProps>(
           }
         }}
       >
-        {queued && queueRow && (!sendingImmediately || attachError) && (
+        {queued && queueRow && (!sendingImmediately || queueRefusal) && (
           <QueuedMessage
             text={queued.text}
             imageCount={queued.images.length}
@@ -1462,9 +1468,9 @@ const ConversationInput = forwardRef<ChatInputHandle, ChatInputProps>(
                 {combinedSendHint}
               </ComposerNote>
             )}
-            {(attachError ?? refusal) && (
+            {(attachError ?? refusal ?? queueRefusal) && (
               <AttachError role="alert" data-hook="chat-attach-error">
-                {attachError ?? refusal}
+                {attachError ?? refusal ?? queueRefusal}
               </AttachError>
             )}
           </>

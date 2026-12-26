@@ -215,6 +215,25 @@ it("keeps saying that an agent reads no images after it stopped, until a model r
   expect(alertText()).toBeNull()
 })
 
+it("drops the alert about the queued message once that message is sent", async () => {
+  // Given a message that waits for the answer, and a command it cannot take
+  await openChatWithAgent()
+  report("ready", supported)
+  await sendMessage("Show my tables")
+  const first = await sentPrompt(1)
+  await sendMessage("Group them by size")
+  await sendMessage("/review")
+  expect(alertText()).toBe("Agent commands must send separately.")
+
+  // When the answer ends
+  endTurn(first)
+
+  // Then the waiting message is sent, and the command stays as a draft
+  await sentPrompt(2)
+  await waitFor(() => expect(alertText()).toBeNull())
+  expect(getByHook("chat-input-textarea")).toHaveValue("/review")
+})
+
 it.each([
   { kind: "image", state: "starting", reason: "Waiting for Claude Code" },
   { kind: "command", state: "starting", reason: "Waiting for Claude Code" },

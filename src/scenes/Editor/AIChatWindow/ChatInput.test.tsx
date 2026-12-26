@@ -1,8 +1,8 @@
 // @vitest-environment jsdom
 import React, { useState } from "react"
 import userEvent from "@testing-library/user-event"
-import { afterEach, beforeEach, expect, it, vi } from "vitest"
-import { act, fireEvent, screen } from "@testing-library/react"
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest"
+import { act, fireEvent, screen, waitFor } from "@testing-library/react"
 import { getHook, queryHook, renderComponent } from "../../../test/component"
 import {
   AIOperationStatus,
@@ -192,6 +192,7 @@ it("cannot send now, or add to, a queued image an API model does not read", asyn
   // And it can go once the agent is selected again
   configure(AIOperationStatus.Processing, LOCAL_AGENT_MODEL, { steerOperation })
   view.rerender()
+  expect(queryHook("chat-attach-error")).not.toBeInTheDocument()
   await userEvent.click(getHook("chat-queued-send-now"))
   expect(steerOperation).toHaveBeenCalledOnce()
 })
@@ -996,6 +997,82 @@ const baseEntry = (overrides: Partial<QueuedEntry> = {}): QueuedEntry => ({
   images: [],
   agentCommand: false,
   ...overrides,
+})
+
+describe("the alert that a draft cannot join the queued message", () => {
+  const refusal = "Edit or remove the queued message before sending."
+  const alertText = () => queryHook("chat-attach-error")?.textContent ?? null
+  const refuse = async () => {
+    configure(null, LOCAL_AGENT_MODEL)
+    renderInput(fakeChannel("agent"), undefined, undefined, {
+      c1: baseEntry({ queuedForLocalAgent: true, holdReason: "failed" }),
+    })
+    await userEvent.type(
+      getHook("chat-input-textarea"),
+      "Only for BTC-USD{Enter}",
+    )
+    expect(alertText()).toBe(refusal)
+  }
+
+  it.each(["Edit", "Remove queued message", "Send now"])(
+    "goes with that message on %s",
+    async (action) => {
+      // Given a held message, and a draft that was refused
+      await refuse()
+
+      // When
+      await userEvent.click(screen.getByRole("button", { name: action }))
+
+      // Then
+      expect(alertText()).toBeNull()
+    },
+  )
+
+  it("leaves an alert about an image alone", async () => {
+    // Given a refused draft, and then a file that is not an image
+    await refuse()
+    fireEvent.drop(getHook("chat-input-textarea"), {
+      dataTransfer: {
+        types: ["Files"],
+        files: [new File(["SELECT 1"], "query.sql", { type: "text/plain" })],
+      },
+    })
+    const imageAlert = "Attach PNG, JPEG, GIF or WebP images."
+    await waitFor(() => expect(alertText()).toBe(imageAlert))
+
+    // When
+    await userEvent.click(
+      screen.getByRole("button", { name: "Remove queued message" }),
+    )
+
+    // Then
+    expect(alertText()).toBe(imageAlert)
+  })
+
+  it("goes when the user removes the image that did not fit", async () => {
+    // Given a waiting message with all images it can take, and a draft with one
+    configure(AIOperationStatus.Processing, LOCAL_AGENT_MODEL)
+    const image = { mimeType: "image/png", data: "c2FtcGxl" } as const
+    renderInput(fakeChannel("agent"), undefined, undefined, {
+      c1: baseEntry({
+        queuedForLocalAgent: true,
+        images: [image, image, image, image],
+      }),
+    })
+    await userEvent.upload(
+      getHook("chat-attach-image-input"),
+      new File(["chart"], "chart.png", { type: "image/png" }),
+    )
+    const remove = await screen.findByRole("button", { name: "Remove image 1" })
+    await userEvent.type(getHook("chat-input-textarea"), "Compare{Enter}")
+    expect(alertText()).toMatch(/^A message takes up to 4 images/)
+
+    // When
+    await userEvent.click(remove)
+
+    // Then
+    expect(alertText()).toBeNull()
+  })
 })
 
 const abortedSignal = () => {
