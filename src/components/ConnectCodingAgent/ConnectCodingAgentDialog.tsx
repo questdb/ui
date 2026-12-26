@@ -98,10 +98,11 @@ export const ConnectCodingAgentDialog = ({
   const bridge = useMCPBridge()
   const { pairedAgent, status } = bridge
   const localAgent = useLocalAgent()
-  const { label, chatLede, inAnotherTab } = agentStatusOf(bridge, localAgent)
-  const offlineAgent = status === "disconnected" ? (pairedAgent ?? null) : null
-  const showOfflineRestart =
-    Boolean(offlineAgent) && !connectAnother && !inAnotherTab
+  const { label, chatLede, chatAction } = agentStatusOf(bridge, localAgent)
+  const offlineAgent = chatAction === "restart" ? pairedAgent : null
+  const showOfflineRestart = Boolean(offlineAgent) && !connectAnother
+  // Nothing to start: the agent connects, or another tab has it.
+  const showStatusOnly = chatAction === null || chatAction === "retry"
   const agentName =
     showOfflineRestart && offlineAgent
       ? chatAgentNames(offlineAgent.label).inline
@@ -147,7 +148,7 @@ export const ConnectCodingAgentDialog = ({
               <ChatsCircleIcon size={28} weight="duotone" />
             </IconBadge>
             <Title>
-              {inAnotherTab
+              {showStatusOnly
                 ? label
                 : showOfflineRestart
                   ? `Start ${agentName} again`
@@ -155,57 +156,60 @@ export const ConnectCodingAgentDialog = ({
             </Title>
             <Description asChild>
               <Lede>
-                {inAnotherTab || showOfflineRestart ? chatLede : AGENT_VALUE}
+                {showStatusOnly || showOfflineRestart ? chatLede : AGENT_VALUE}
               </Lede>
             </Description>
           </Hero>
 
-          <Body>
-            <Field>
-              {inAnotherTab ? (
-                <RetryAgentButton />
-              ) : showOfflineRestart && offlineAgent ? (
-                <AgentRestartInstructions
-                  agentInfo={offlineAgent}
-                  labelAs={FieldLabel}
-                  onCopy={() =>
-                    void trackEvent(ConsoleEvent.LOCAL_AGENT_COMMAND_COPY, {
-                      source: "dialog",
-                      agent: chatAgentOf(offlineAgent)?.id ?? null,
-                    })
-                  }
-                />
-              ) : (
-                <>
-                  <FieldLabel>Start {agentName}</FieldLabel>
-                  <CopyableCommand
-                    command={command}
+          {chatAction === "retry" && (
+            <Body>
+              <RetryAgentButton />
+            </Body>
+          )}
+          {!showStatusOnly && (
+            <Body>
+              <Field>
+                {showOfflineRestart && offlineAgent ? (
+                  <AgentRestartInstructions
+                    agentInfo={offlineAgent}
+                    labelAs={FieldLabel}
                     onCopy={() =>
                       void trackEvent(ConsoleEvent.LOCAL_AGENT_COMMAND_COPY, {
                         source: "dialog",
-                        agent: chatAgent?.id ?? null,
+                        agent: chatAgentOf(offlineAgent)?.id ?? null,
                       })
                     }
                   />
-                </>
+                ) : (
+                  <>
+                    <FieldLabel>Start {agentName}</FieldLabel>
+                    <CopyableCommand
+                      command={command}
+                      onCopy={() =>
+                        void trackEvent(ConsoleEvent.LOCAL_AGENT_COMMAND_COPY, {
+                          source: "dialog",
+                          agent: chatAgent?.id ?? null,
+                        })
+                      }
+                    />
+                  </>
+                )}
+              </Field>
+              {offlineAgent && (
+                <DisclosureToggle
+                  type="button"
+                  onClick={() => setConnectAnother((value) => !value)}
+                  data-hook={
+                    showOfflineRestart
+                      ? "connect-agent-different"
+                      : "connect-agent-restart"
+                  }
+                >
+                  {showOfflineRestart
+                    ? "Connect a different agent"
+                    : `Start ${chatAgentNames(offlineAgent.label).inline} again`}
+                </DisclosureToggle>
               )}
-            </Field>
-            {offlineAgent && !inAnotherTab && (
-              <DisclosureToggle
-                type="button"
-                onClick={() => setConnectAnother((value) => !value)}
-                data-hook={
-                  showOfflineRestart
-                    ? "connect-agent-different"
-                    : "connect-agent-restart"
-                }
-              >
-                {showOfflineRestart
-                  ? "Connect a different agent"
-                  : `Start ${chatAgentNames(offlineAgent.label).inline} again`}
-              </DisclosureToggle>
-            )}
-            {!inAnotherTab && (
               <DisclosureToggle
                 type="button"
                 aria-expanded={showTroubles}
@@ -214,42 +218,47 @@ export const ConnectCodingAgentDialog = ({
               >
                 Having trouble?
               </DisclosureToggle>
-            )}
-            {!inAnotherTab && showTroubles && (
-              <Troubles data-hook="connect-agent-troubles">
-                <li>
-                  <strong>npx: command not found</strong>: install Node.js from{" "}
-                  <a href="https://nodejs.org" target="_blank" rel="noreferrer">
-                    nodejs.org
-                  </a>
-                  , then run the command again.
-                </li>
-                <li>
-                  <strong>No new tab opens</strong>: open the link the terminal
-                  shows, and accept the connection there.
-                </li>
-                <li>
-                  <strong>npm cannot reach the internet</strong>: download the
-                  .mjs file from the{" "}
-                  <a href={MCP_RELEASES_URL} target="_blank" rel="noreferrer">
-                    GitHub releases
-                  </a>{" "}
-                  and run it with Node.js. Claude Code, Codex and Pi still need
-                  npm to install their adapters on first use.
-                  {/* The restart command has its own switch. */}
-                  {!showOfflineRestart && (
-                    <>
-                      {" "}
-                      <CommandChannelSwitch
-                        channel={channel}
-                        onChange={setChannel}
-                      />
-                    </>
-                  )}
-                </li>
-              </Troubles>
-            )}
-          </Body>
+              {showTroubles && (
+                <Troubles data-hook="connect-agent-troubles">
+                  <li>
+                    <strong>npx: command not found</strong>: install Node.js
+                    from{" "}
+                    <a
+                      href="https://nodejs.org"
+                      target="_blank"
+                      rel="noreferrer"
+                    >
+                      nodejs.org
+                    </a>
+                    , then run the command again.
+                  </li>
+                  <li>
+                    <strong>No new tab opens</strong>: open the link the
+                    terminal shows, and accept the connection there.
+                  </li>
+                  <li>
+                    <strong>npm cannot reach the internet</strong>: download the
+                    .mjs file from the{" "}
+                    <a href={MCP_RELEASES_URL} target="_blank" rel="noreferrer">
+                      GitHub releases
+                    </a>{" "}
+                    and run it with Node.js. Claude Code, Codex and Pi still
+                    need npm to install their adapters on first use.
+                    {/* The restart command has its own switch. */}
+                    {!showOfflineRestart && (
+                      <>
+                        {" "}
+                        <CommandChannelSwitch
+                          channel={channel}
+                          onChange={setChannel}
+                        />
+                      </>
+                    )}
+                  </li>
+                </Troubles>
+              )}
+            </Body>
+          )}
 
           <Actions>
             <AlertDialog.Cancel asChild>

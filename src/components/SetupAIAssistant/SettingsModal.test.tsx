@@ -504,6 +504,27 @@ describe("the coding agent tab", () => {
     }
   })
 
+  it("asks for no command while a terminal agent connects", async () => {
+    // Given
+    modelServer()
+    agentBridge.status = "connecting"
+    agentBridge.mcpClient = mcpClientOf("claude-code")
+    renderAISettings(
+      <SettingsModal open onOpenChange={() => undefined} />,
+      configuredOpenAI,
+    )
+
+    // When
+    const tab = getByHook("ai-settings-provider-local-agent")
+    await userEvent.click(tab)
+
+    // Then
+    expect(tab).toHaveAccessibleName("Claude Code Connecting")
+    expect(getByHook("ai-settings-connect-agent")).toHaveTextContent(
+      /^Claude Code connecting…Connecting to Claude Code\.$/,
+    )
+  })
+
   it("says that another browser tab has the agent, and removes it only from this one", async () => {
     // Given a duplicated tab whose agent stays connected to the first one
     modelServer().reply = () => Response.json({ data: [] })

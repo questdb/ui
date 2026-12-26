@@ -1341,7 +1341,7 @@ export const SettingsModal = ({ open, onOpenChange }: SettingsModalProps) => {
                             data-hook="ai-settings-disconnect-agent"
                             onClick={handleDisconnectAgent}
                           >
-                            {agentStatus.inAnotherTab
+                            {agentStatus.chatAction === "retry"
                               ? REMOVE_FROM_TAB
                               : "Disconnect agent"}
                           </ProviderRemovalButton>

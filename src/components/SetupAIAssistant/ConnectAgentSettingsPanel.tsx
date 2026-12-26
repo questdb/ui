@@ -83,42 +83,37 @@ export const ConnectAgentSettingsPanel = ({
 }: ConnectAgentSettingsPanelProps) => {
   const { mcpClient } = useMCPBridge()
   const [connectAnother, setConnectAnother] = useState(false)
-  const { label, chatLede, inAnotherTab } = agentStatus
-  const isOffline = agentStatus.tone === "error"
+  const { label, chatLede, chatAction } = agentStatus
 
   useEffect(() => {
     setConnectAnother(false)
   }, [pairedAgent?.id, pairedAgent?.cwd, label])
 
-  if (inAnotherTab || (pairedAgent && !connectAnother)) {
+  if (chatAction !== "connect" && !connectAnother) {
     return (
       <Panel data-hook="ai-settings-connect-agent">
         <Intro>
           <Title>{label}</Title>
           <Lede>{chatLede}</Lede>
         </Intro>
-        {inAnotherTab ? (
-          <RetryAgentButton />
-        ) : (
-          pairedAgent &&
-          isOffline && (
-            <>
-              <Field>
-                <AgentRestartInstructions
-                  agentInfo={pairedAgent}
-                  onCopy={trackCopy}
-                  labelAs={FieldLabel}
-                />
-              </Field>
-              <SwitchAgentButton
-                type="button"
-                onClick={() => setConnectAnother(true)}
-                data-hook="ai-settings-connect-different-agent"
-              >
-                Connect a different agent
-              </SwitchAgentButton>
-            </>
-          )
+        {chatAction === "retry" && <RetryAgentButton />}
+        {chatAction === "restart" && pairedAgent && (
+          <>
+            <Field>
+              <AgentRestartInstructions
+                agentInfo={pairedAgent}
+                onCopy={trackCopy}
+                labelAs={FieldLabel}
+              />
+            </Field>
+            <SwitchAgentButton
+              type="button"
+              onClick={() => setConnectAnother(true)}
+              data-hook="ai-settings-connect-different-agent"
+            >
+              Connect a different agent
+            </SwitchAgentButton>
+          </>
         )}
       </Panel>
     )
@@ -135,7 +130,7 @@ export const ConnectAgentSettingsPanel = ({
     <Panel data-hook="ai-settings-connect-agent">
       <Intro>
         <Title>Use your agent in the AI Assistant</Title>
-        <Lede>{pairedAgent ? AGENT_VALUE : chatLede}</Lede>
+        <Lede>{connectAnother ? AGENT_VALUE : chatLede}</Lede>
       </Intro>
       <Field>
         <FieldLabel>

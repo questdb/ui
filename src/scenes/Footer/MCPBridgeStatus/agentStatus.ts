@@ -18,8 +18,9 @@ export type AgentStatus = {
   chatStatus: string
   // What the settings and the connect dialog say: how to chat here.
   chatLede: string
-  // The agent still runs, so nothing may ask to start it again.
-  inAnotherTab: boolean
+  // What the settings and the connect dialog offer for a chat. An agent that
+  // still runs, or is about to connect, must not be started again.
+  chatAction: "connect" | "restart" | "retry" | null
 }
 
 // "Disconnect" would read as ending the other tab's connection.
@@ -36,7 +37,7 @@ const inAnotherTabStatus = (names: {
     description: text,
     chatStatus: "In another tab",
     chatLede: text,
-    inAnotherTab: true,
+    chatAction: "retry",
   }
 }
 
@@ -62,23 +63,23 @@ export const chatAgentStatusOf = ({
     label: string,
     chatStatus: string,
     description: string,
-    chatLede = description,
   ): AgentStatus => ({
     tone,
     label: `${agentLabel} ${label}`,
     description,
     chatStatus,
-    chatLede,
-    inAnotherTab: false,
+    chatLede: description,
+    chatAction: null,
   })
-  const offline = (label: string, chatStatus: string, description: string) =>
-    status(
-      "error",
-      label,
-      chatStatus,
-      description,
-      `${description} Start it again in the same workspace, or connect a different agent.`,
-    )
+  const offline = (
+    label: string,
+    chatStatus: string,
+    description: string,
+  ): AgentStatus => ({
+    ...status("error", label, chatStatus, description),
+    chatLede: `${description} Start it again in the same workspace, or connect a different agent.`,
+    chatAction: "restart",
+  })
   if (versionMismatch === "major") {
     return offline(
       "needs an update",
@@ -171,7 +172,7 @@ export const mcpAgentStatusOf = ({
     description,
     chatStatus,
     chatLede,
-    inAnotherTab: false,
+    chatAction: "connect",
   })
   // It works, but a chat needs an agent that the console's command starts.
   const notInChat = (description: string) =>
@@ -195,12 +196,13 @@ export const mcpAgentStatusOf = ({
         "Not connected",
         "Connect your coding agent to this console.",
       )
-    case "connecting":
-      return status(
-        `${names.label} connecting…`,
-        "Connecting",
-        `Connecting to ${names.inline}.`,
-      )
+    case "connecting": {
+      const text = `Connecting to ${names.inline}.`
+      return {
+        ...status(`${names.label} connecting…`, "Connecting", text, text),
+        chatAction: null,
+      }
+    }
     case "connected":
       return notInChat(`${names.subject} works from your terminal.`)
     case "warning":

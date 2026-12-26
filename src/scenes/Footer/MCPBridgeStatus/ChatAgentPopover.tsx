@@ -230,7 +230,7 @@ export const ChatAgentPopover = forwardRef<HTMLDivElement, Props>(
         {status !== "connecting" &&
           status !== "reconnecting" &&
           versionMismatch !== "major" &&
-          !agentStatus.inAnotherTab &&
+          agentStatus.chatAction !== "retry" &&
           (lastError || (status === "disconnected" && retryAttempt > 0)) && (
             <StatusRow
               $tone="danger"
@@ -263,7 +263,7 @@ export const ChatAgentPopover = forwardRef<HTMLDivElement, Props>(
           <StatusRow $tone="info" data-hook="agent-popover-reconnect">
             <ChatsCircleIcon size={16} weight="duotone" />
             <StatusText>
-              {agentStatus.inAnotherTab ? (
+              {agentStatus.chatAction === "retry" ? (
                 <RetryAgentButton />
               ) : (
                 <AgentRestartInstructions agentInfo={agentInfo} />
@@ -281,7 +281,9 @@ export const ChatAgentPopover = forwardRef<HTMLDivElement, Props>(
               onClick={disconnectAgent}
               dataHook="agent-popover-disconnect"
             >
-              {agentStatus.inAnotherTab ? REMOVE_FROM_TAB : "Disconnect"}
+              {agentStatus.chatAction === "retry"
+                ? REMOVE_FROM_TAB
+                : "Disconnect"}
             </Button>
           )}
           <RightActions>

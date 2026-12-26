@@ -304,6 +304,43 @@ describe("connecting a coding agent", () => {
     },
   )
 
+  it.each([
+    {
+      mode: "chat",
+      pairedAgent: { id: "claude", label: "Claude Code", cwd: "/tmp" },
+      description: "Connecting to Claude Code on your computer.",
+    },
+    {
+      mode: "terminal",
+      pairedAgent: null,
+      description: "Connecting to Claude Code.",
+    },
+  ])(
+    "asks for no command while the $mode agent connects again",
+    ({ mode, pairedAgent, description }) => {
+      // Given "Try again" is connecting
+      offlineBridge.status = "connecting"
+      offlineBridge.pairedAgent = pairedAgent
+      offlineBridge.mcpClient =
+        mode === "terminal" ? mcpClientOf("claude-code") : null
+
+      // When
+      renderComponent(
+        <ConnectCodingAgentDialog
+          open
+          onOpenChange={vi.fn()}
+          chatAgent={null}
+        />,
+      )
+
+      // Then
+      const dialog = screen.getByRole("alertdialog")
+      expect(dialog).toHaveAccessibleName("Claude Code connecting…")
+      expect(dialog).toHaveAccessibleDescription(description)
+      expect(within(dialog).queryByRole("code")).not.toBeInTheDocument()
+    },
+  )
+
   it("auto-closes when the bridge transitions to connected while open", () => {
     // Given the dialog is open while disconnected
     offlineBridge.status = "disconnected"

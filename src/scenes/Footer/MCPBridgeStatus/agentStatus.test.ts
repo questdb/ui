@@ -197,68 +197,88 @@ describe("agentStatusOf", () => {
   const outdated = { ...offline, versionMismatch: "major" as const }
 
   it.each([
-    ["Connect agent", "Not connected", { url: null, token: null }, null],
-    ["Claude Code connected", "Connected", chat, agent("ready")],
-    ["Claude Code starting…", "Starting", chat, agent("starting")],
-    ["Claude Code unavailable", "Unavailable", chat, agent("error")],
+    [
+      "Connect agent",
+      "Not connected",
+      "connect",
+      { url: null, token: null },
+      null,
+    ],
+    ["Claude Code connected", "Connected", null, chat, agent("ready")],
+    ["Claude Code starting…", "Starting", null, chat, agent("starting")],
+    ["Claude Code unavailable", "Unavailable", null, chat, agent("error")],
     [
       "Claude Code connecting…",
       "Connecting",
+      null,
       { ...chat, status: "reconnecting" as const },
       agent("ready"),
     ],
-    ["Claude Code disconnected", "Disconnected", { ...chat, ...offline }, null],
+    [
+      "Claude Code disconnected",
+      "Disconnected",
+      "restart",
+      { ...chat, ...offline },
+      null,
+    ],
     [
       "Claude Code needs an update",
       "Needs an update",
+      "restart",
       { ...chat, ...outdated },
       null,
     ],
     [
       "Claude Code in another tab",
       "In another tab",
+      "retry",
       { ...chat, ...elsewhere },
       null,
     ],
-    ["Claude Code connected", "Not in chat", terminal, null],
+    ["Claude Code connected", "Not in chat", "connect", terminal, null],
     [
       "Claude Code connected",
       "Not in chat",
+      "connect",
       { ...terminal, versionMismatch: "minor" as const },
       null,
     ],
-    ["Agent connected", "Not in chat", {}, null],
+    ["Agent connected", "Not in chat", "connect", {}, null],
     [
       "Claude Code connecting…",
       "Connecting",
+      null,
       { ...terminal, status: "connecting" as const },
       null,
     ],
     [
       "Claude Code disconnected",
       "Disconnected",
+      "connect",
       { ...terminal, ...offline },
       null,
     ],
     [
       "Claude Code needs an update",
       "Needs an update",
+      "connect",
       { ...terminal, ...outdated },
       null,
     ],
     [
       "Claude Code in another tab",
       "In another tab",
+      "retry",
       { ...terminal, ...elsewhere },
       null,
     ],
   ])(
-    "says %j in the bottom bar and %j in the settings",
-    (label, chatStatus, bridge, snapshot) => {
+    "says %j in the bottom bar and %j in the settings, and offers %j",
+    (label, chatStatus, chatAction, bridge, snapshot) => {
       expect(agentStatusOf({ ...paired, ...bridge }, snapshot)).toMatchObject({
         label,
         chatStatus,
-        inAnotherTab: chatStatus === "In another tab",
+        chatAction,
       })
     },
   )
