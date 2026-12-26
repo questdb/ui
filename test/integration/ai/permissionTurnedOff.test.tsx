@@ -7,11 +7,12 @@ import {
   openChat,
   queryByHook,
   renderChat,
+  seedChat,
   sendMessage,
   settingsWithRead,
 } from "./support/chatHarness"
-import { expect, it } from "vitest"
-import { act, fireEvent, waitFor } from "@testing-library/react"
+import { expect, it, vi } from "vitest"
+import { act, fireEvent, screen, waitFor } from "@testing-library/react"
 import userEvent from "@testing-library/user-event"
 import { StoreKey } from "../../../src/utils/localStorage/types"
 import { getValue, setValue } from "../../../src/utils/localStorage"
@@ -176,5 +177,67 @@ it.each([
         ),
       { timeout: 5000 },
     )
+  },
+)
+
+it.each([
+  { chat: "an older console saved without schema access", saved: {} },
+  {
+    chat: "had schema access before",
+    saved: { schemaAccess: "granted" as const },
+  },
+])(
+  "tells the user once that a model at None does not get a chat that $chat",
+  async ({ saved }) => {
+    // Given that chat, and a model whose permissions are None
+    const message = { timestamp: 1, readAccess: "restricted" as const }
+    await seedChat("Sampling", {
+      messages: [
+        {
+          ...message,
+          ...saved,
+          id: "question",
+          role: "user",
+          content: "How do I sample?",
+        },
+        {
+          ...message,
+          ...saved,
+          id: "answer",
+          role: "assistant",
+          content: "Use SAMPLE BY.",
+        },
+      ],
+    })
+    const server = chatServer("openai", [
+      fixtures.createFinalResponse("openai", "First reply."),
+      fixtures.createFinalResponse("openai", "Second reply."),
+    ])
+    const settings = settingsWith(false)
+    settings.providers.openai!.grantSchemaAccess = false
+    renderChat("openai", undefined, settings)
+    await openChat()
+    await screen.findByText("Use SAMPLE BY.")
+
+    // When the user asks two follow-ups
+    await sendMessage("And per hour?")
+    await screen.findByText("First reply.")
+    await waitFor(() => expect(getByHook("chat-model-picker")).toBeEnabled())
+    vi.setSystemTime(Date.now() + 3000)
+    await sendMessage("And per day?")
+    await screen.findByText("Second reply.")
+
+    // Then the model gets only those, and its first answer says why
+    const requests = server.requests.map(({ body }) => JSON.stringify(body))
+    expect(requests).toHaveLength(2)
+    expect(requests.join()).not.toContain("How do I sample?")
+    expect(requests[1]).toContain("And per hour?")
+    expect(getByHook("chat-notice")).toHaveTextContent(
+      "GPT 5 Mini can't see your earlier conversation" +
+        "Its Schema access permission is off. You can turn it on in Assistant settings.",
+    )
+    expect(
+      getByHook("chat-notice").closest('[data-hook="chat-message-assistant"]'),
+    ).toHaveTextContent("First reply.")
   },
 )

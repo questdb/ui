@@ -3,8 +3,9 @@ import type { ConversationMessage } from "../../providers/AIConversationProvider
 import { buildContinuationPrompt } from "../../providers/AIConversationProvider/utils"
 import { toApiMessages } from "../ai/contextCompaction"
 import {
+  leftOutNotice,
+  projectApiHistory,
   SCHEMA_CONTEXT_WITHHELD,
-  withheldAgentChatNotice,
   withheldContextNotice,
 } from "../ai/historyAccess"
 import { AIOperationStatus } from "../../providers/AIStatusProvider"
@@ -903,154 +904,399 @@ describe("priorConversationFor for an agent without Read", () => {
   })
 })
 
-describe("withheldAgentChatNotice", () => {
+describe("leftOutNotice", () => {
   const noAccess = { canRead: false, canAccessSchema: false }
   const stamps = ({ canRead, canAccessSchema }: typeof fullAccess) =>
     ({
       readAccess: canRead ? "granted" : "restricted",
       schemaAccess: canAccessSchema ? "granted" : "restricted",
     }) as const
-  const agentTurn = (access: typeof fullAccess) =>
-    (["user", "assistant"] as const).map((role) =>
-      message({
-        role,
-        content: "The top price is 42.",
-        addressedToLocalAgentSessionId: "session-a",
-        ...stamps(access),
-      }),
-    )
-  // An API model's turn, with the notice it showed.
-  const apiTurn = (
-    model: string,
-    access: typeof fullAccess,
-    title?: string,
-  ) => [
-    message({ role: "user", content: "Next", ...stamps(access) }),
-    message({
-      role: "assistant",
-      content: "Done.",
-      model,
-      ...stamps(access),
-      operationHistory: title
-        ? [
-            {
-              type: AIOperationStatus.GeneratingResponse,
-              timestamp: 0,
-              transcriptBlock: {
-                kind: "notice",
-                notice: {
-                  severity: "info",
-                  title,
-                  description: turnOn("Read"),
-                },
-              },
-            },
-          ]
-        : [],
-    }),
-  ]
   const turnOn = (permission: string) =>
     `Its ${permission} permission is off. You can turn it on in Assistant settings.`
-  const NONE = "GPT 5 can't see your earlier conversation with the agent"
-  const PART = "GPT 5 can't see all of your earlier conversation with the agent"
-  const readTurn = agentTurn(fullAccess)
+  const TOO_LONG =
+    "It is too long to hand over in full. Repeat what matters in your next message."
+  const AGENT = "Claude Code"
+  const SESSION = "session-a"
 
-  it.each([
-    { state: "after an agent with Read", history: readTurn, title: NONE },
+  const noticeFor = (
+    reader: string,
+    history: ConversationMessage[],
+    access: typeof fullAccess,
+    restoreSession = false,
+  ) => {
+    if (reader !== AGENT) {
+      const { messages } = projectApiHistory(history, access)
+      const carried = new Set(messages.map(({ id }) => id))
+      return leftOutNotice(history, carried, access, { name: reader })
+    }
+    const { carried } = priorConversationFor(
+      history,
+      SESSION,
+      access,
+      undefined,
+      restoreSession,
+    )
+    return leftOutNotice(history, carried, access, {
+      name: AGENT,
+      agentSessionId: SESSION,
+    })
+  }
+
+  type Turn = (history: ConversationMessage[]) => ConversationMessage[]
+  // A turn, with the notice its answer starts with.
+  const turn =
+    (
+      reader: string,
+      access: typeof fullAccess,
+      text = "The top price is 42.",
+    ): Turn =>
+    (history) => {
+      const notice = noticeFor(reader, history, access)
+      const { messageIds } = priorConversationFor(history, SESSION, access)
+      const added = (["user", "assistant"] as const).map((role) =>
+        message({
+          role,
+          content: text,
+          ...stamps(access),
+          ...(reader === AGENT && { addressedToLocalAgentSessionId: SESSION }),
+          ...(role === "assistant" && {
+            model: reader,
+            operationHistory: notice
+              ? [
+                  {
+                    type: AIOperationStatus.GeneratingResponse,
+                    timestamp: 0,
+                    transcriptBlock: { kind: "notice", notice },
+                  },
+                ]
+              : [],
+          }),
+        }),
+      )
+      const next = [...history, ...added]
+      return reader === AGENT
+        ? withReceipt(next, {
+            sessionId: SESSION,
+            messageIds: [...messageIds, ...added.map(({ id }) => id)],
+            replacesLostSession: false,
+          })
+        : next
+    }
+  const agentTurn = (access: typeof fullAccess, text?: string) =>
+    turn(AGENT, access, text)
+  const apiTurn = (access: typeof fullAccess, text?: string) =>
+    turn("GPT 5", access, text)
+  const times = (count: number, next: Turn): Turn[] =>
+    Array.from({ length: count }, () => next)
+  // A turn of a console that did not save what an answer could have seen.
+  const unstamped: Turn = (history) => [
+    ...history,
+    message({ role: "user", content: "Which tables are there?" }),
+    message({ role: "assistant", content: "Only trades.", model: "GPT 5" }),
+  ]
+  // A model with this access shortened the chat.
+  const summarized =
+    (access: typeof fullAccess, summary = "The top price is 42."): Turn =>
+    (history) => [
+      ...history.map((m) => ({ ...m, isCompacted: true })),
+      message({
+        role: "user",
+        content: buildContinuationPrompt(summary),
+        hideFromUI: true,
+        ...stamps(access),
+      }),
+    ]
+  const stopped: Turn = (history) => [
+    ...history,
+    message({
+      role: "user",
+      content: "Count trades",
+      addressedToLocalAgentSessionId: SESSION,
+      receivedBy: [],
+      ...stamps(fullAccess),
+    }),
+  ]
+  const hidden: Turn = (history) => [
+    ...history,
+    message({
+      role: "user",
+      content: "User accepted the change",
+      hideFromUI: true,
+      ...stamps(fullAccess),
+    }),
+    message({ role: "tool", content: "42", ...stamps(fullAccess) }),
+    message({ role: "assistant", content: null, ...stamps(fullAccess) }),
+  ]
+
+  it.each<{
+    state: string
+    turns: Turn[]
+    access?: typeof fullAccess
+    // Null for a chat the model has in full.
+    says?: { all?: false; why: string } | null
+  }>([
+    {
+      state: "after an agent with Read",
+      turns: [agentTurn(fullAccess)],
+      says: { why: turnOn("Read") },
+    },
     {
       state: "after a message the agent never got",
-      history: readTurn.slice(0, 1),
-      title: NONE,
+      turns: [stopped],
+      says: { why: turnOn("Read") },
     },
     {
       state: "after an agent with only schema access, for a model without it",
-      history: agentTurn(schemaOnly),
+      turns: [agentTurn(schemaOnly)],
       access: noAccess,
-      title: NONE,
-      permission: "Schema access",
+      says: { why: turnOn("Schema access") },
     },
     {
       state: "for a model without schema access, when the chat needs Read",
-      history: [...agentTurn(schemaOnly), ...readTurn],
+      turns: [agentTurn(schemaOnly), agentTurn(fullAccess)],
       access: noAccess,
-      title: NONE,
+      says: { why: turnOn("Read") },
     },
     {
       state: "when the agent got Read midway",
-      history: [...agentTurn(schemaOnly), ...readTurn],
-      title: PART,
+      turns: [agentTurn(schemaOnly), agentTurn(fullAccess)],
+      says: { all: false, why: turnOn("Read") },
     },
     {
       state: "in a summary another model made with Read",
-      history: [
-        ...agentTurn(schemaOnly).map((m) => ({ ...m, isCompacted: true })),
-        message({
-          role: "user",
-          content: buildContinuationPrompt("The top price is 42."),
-          hideFromUI: true,
-          ...stamps(fullAccess),
-        }),
-        ...apiTurn("Claude", fullAccess),
-      ],
-      title: NONE,
+      turns: [agentTurn(schemaOnly), summarized(fullAccess)],
+      says: { why: turnOn("Read") },
     },
-    { state: "for a model with Read", history: readTurn, access: fullAccess },
+    {
+      state: "in a chat of an older console, without schema access",
+      turns: [unstamped],
+      access: noAccess,
+      says: { why: turnOn("Read") },
+    },
+    {
+      state: "after its own turns, once schema access is off",
+      turns: [apiTurn(schemaOnly)],
+      access: noAccess,
+      says: { why: turnOn("Schema access") },
+    },
+    {
+      state: "for a model with Read",
+      turns: [agentTurn(fullAccess)],
+      access: fullAccess,
+    },
     {
       state: "after an agent with only schema access",
-      history: agentTurn(schemaOnly),
-    },
-    { state: "without an agent", history: apiTurn("GPT 5 Mini", fullAccess) },
-    {
-      state: "again in the same run of messages",
-      history: [
-        ...readTurn,
-        ...apiTurn("GPT 5", schemaOnly, NONE),
-        ...apiTurn("GPT 5", schemaOnly),
-      ],
+      turns: [agentTurn(schemaOnly)],
     },
     {
-      state: "when schema access goes too, and Read is still what is missing",
-      history: [...readTurn, ...apiTurn("GPT 5", schemaOnly, NONE)],
+      state: "in a long chat, which it gets in full",
+      turns: times(30, apiTurn(schemaOnly, "x".repeat(5_000))),
+    },
+    { state: "when the user cannot see what it lacks", turns: [hidden] },
+    {
+      state: "again with its next answers",
+      turns: [agentTurn(fullAccess), ...times(2, apiTurn(schemaOnly))],
+    },
+    {
+      state: "when schema access goes too, and with it its own turn",
+      turns: [agentTurn(fullAccess), apiTurn(schemaOnly)],
       access: noAccess,
+      says: { why: turnOn("Read") },
     },
     {
       state: "after another agent turn",
-      history: [
-        ...readTurn,
-        ...apiTurn("GPT 5", schemaOnly, NONE),
-        ...readTurn,
+      turns: [
+        agentTurn(fullAccess),
+        apiTurn(schemaOnly),
+        agentTurn(fullAccess),
       ],
-      title: NONE,
+      says: { all: false, why: turnOn("Read") },
     },
     {
-      state: "after another model",
-      history: [
-        ...readTurn,
-        ...apiTurn("GPT 5", schemaOnly, NONE),
-        ...apiTurn("Claude", schemaOnly, "Claude can't see it"),
+      state: "again after another model, which was told the same",
+      turns: [
+        agentTurn(fullAccess),
+        apiTurn(schemaOnly),
+        turn("Claude", schemaOnly),
       ],
-      title: NONE,
+    },
+    {
+      state: "when only another model was told",
+      turns: [agentTurn(fullAccess), turn("Claude", schemaOnly)],
+      says: { all: false, why: turnOn("Read") },
     },
     {
       state: "after Read was on for a while",
-      history: [
-        ...readTurn,
-        ...apiTurn("GPT 5", schemaOnly, NONE),
-        ...apiTurn("GPT 5", fullAccess),
-      ],
-      title: NONE,
+      turns: [agentTurn(fullAccess), apiTurn(schemaOnly), apiTurn(fullAccess)],
+      says: { all: false, why: turnOn("Read") },
     },
   ])(
-    "says what an API model cannot see once per switch: $state",
-    ({ history, access = schemaOnly, title, permission = "Read" }) => {
+    "says once what an API model cannot see: $state",
+    ({ turns, access = schemaOnly, says }) => {
       // Given the chat before the model's next answer
+      const history = turns.reduce(
+        (chat, next) => next(chat),
+        [] as ConversationMessage[],
+      )
+
       // When the console decides what to tell the user
-      const notice = withheldAgentChatNotice(history, access, "GPT 5")
+      const notice = noticeFor("GPT 5", history, access)
 
       // Then it names the model and the permission to turn on
-      expect(notice).toEqual(
-        title
-          ? { severity: "info", title, description: turnOn(permission) }
+      expect(notice && [notice.title, notice.description]).toEqual(
+        says
+          ? [
+              `GPT 5 can't see ${says.all === false ? "all of " : ""}your earlier conversation`,
+              says.why,
+            ]
+          : null,
+      )
+    },
+  )
+
+  it.each<{
+    state: string
+    turns: Turn[]
+    access?: typeof fullAccess
+    sessionLost?: boolean
+    says?: { all?: false; why: string } | null
+  }>([
+    {
+      state: "more messages than a hand-over takes",
+      turns: times(11, apiTurn(schemaOnly)),
+      says: { all: false, why: TOO_LONG },
+    },
+    {
+      state: "more text than a hand-over takes",
+      turns: times(8, apiTurn(schemaOnly, "x".repeat(1_500))),
+      says: { all: false, why: TOO_LONG },
+    },
+    {
+      state: "a message that is cut",
+      turns: [apiTurn(schemaOnly, "x".repeat(2_500))],
+      says: { all: false, why: TOO_LONG },
+    },
+    {
+      state: "a message that lost only the data of an image",
+      turns: [
+        apiTurn(
+          schemaOnly,
+          `![chart](data:image/png;base64,${"A".repeat(5_000)})`,
+        ),
+      ],
+    },
+    { state: "a short chat", turns: times(3, apiTurn(schemaOnly)) },
+    { state: "messages the user cannot see", turns: [hidden] },
+    {
+      state: "a command to another agent",
+      turns: [
+        (history) => [
+          ...history,
+          message({ role: "user", content: "/review", agentCommand: true }),
+        ],
+      ],
+    },
+    {
+      state: "messages it can lack or have",
+      turns: [
+        (history) =>
+          [...agentTurn(fullAccess)(history)].map(
+            ({ receivedBy: _, ...unknown }) => unknown,
+          ),
+      ],
+      access: schemaOnly,
+    },
+    {
+      state: "a long chat it was told about",
+      turns: [...times(11, apiTurn(schemaOnly)), agentTurn(fullAccess)],
+    },
+    {
+      state: "a long chat it was told about, after another model",
+      turns: [
+        ...times(11, apiTurn(schemaOnly)),
+        agentTurn(fullAccess),
+        apiTurn(schemaOnly),
+      ],
+    },
+    {
+      state: "a chat of a model with Read",
+      turns: [apiTurn(fullAccess)],
+      access: schemaOnly,
+      says: { why: turnOn("Read") },
+    },
+    {
+      state: "a chat of a model with Read, with its next answers",
+      turns: [apiTurn(fullAccess), ...times(2, agentTurn(schemaOnly))],
+      access: schemaOnly,
+    },
+    {
+      state: "a long chat, partly withheld",
+      turns: [apiTurn(fullAccess), ...times(11, apiTurn(schemaOnly))],
+      access: schemaOnly,
+      says: { all: false, why: `${turnOn("Read")} ${TOO_LONG}` },
+    },
+    {
+      state: "a long chat it was only told is withheld, once Read is on",
+      turns: [...times(11, apiTurn(fullAccess)), agentTurn(schemaOnly)],
+      says: { all: false, why: TOO_LONG },
+    },
+    {
+      state: "its own turns, once Read is off",
+      turns: [agentTurn(fullAccess)],
+      access: schemaOnly,
+    },
+    {
+      state: "its own turns, once Read is off and the session is lost",
+      turns: [agentTurn(fullAccess)],
+      access: schemaOnly,
+      sessionLost: true,
+      says: { why: turnOn("Read") },
+    },
+    {
+      state: "its own turns, restored in full",
+      turns: times(3, agentTurn(fullAccess)),
+      sessionLost: true,
+    },
+    {
+      state: "its own turns, restored in part",
+      turns: times(11, agentTurn(fullAccess)),
+      sessionLost: true,
+      says: { all: false, why: TOO_LONG },
+    },
+    {
+      state: "a chat with its summary",
+      turns: [...times(11, apiTurn(schemaOnly)), summarized(schemaOnly)],
+    },
+    {
+      state: "a chat with a summary that is cut",
+      turns: [apiTurn(schemaOnly), summarized(schemaOnly, "x".repeat(6_500))],
+      says: { all: false, why: TOO_LONG },
+    },
+    {
+      state: "a chat with a summary that needs Read",
+      turns: [apiTurn(schemaOnly), summarized(fullAccess)],
+      access: schemaOnly,
+      says: { why: turnOn("Read") },
+    },
+  ])(
+    "says once what an agent lacks of the chat: $state",
+    ({ turns, access = fullAccess, sessionLost, says }) => {
+      // Given the chat before the agent's next answer
+      const history = turns.reduce(
+        (chat, next) => next(chat),
+        [] as ConversationMessage[],
+      )
+
+      // When the console decides what to tell the user
+      const notice = noticeFor(AGENT, history, access, sessionLost)
+
+      // Then it names the agent, the reason and what helps
+      expect(notice && [notice.title, notice.description]).toEqual(
+        says
+          ? [
+              `Claude Code can't see ${says.all === false ? "all of " : ""}your earlier conversation`,
+              says.why,
+            ]
           : null,
       )
     },

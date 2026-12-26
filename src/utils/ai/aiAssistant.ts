@@ -1,4 +1,4 @@
-import { projectHistory } from "./historyAccess"
+import { projectApiHistory } from "./historyAccess"
 import { onAiAssistantSettingsChanged } from "../localStorage"
 import type { QuestionRecord } from "../localAgent/questionTranscript"
 import { readLiveAiAssistantSettings } from "./settings"
@@ -589,9 +589,8 @@ export const continueConversation = async ({
           write: aiPerms.write,
         })
 
-        const visibleHistory = conversationHistory.filter((m) => !m.isCompacted)
-        const { messages: replayable, withheld } = projectHistory(
-          visibleHistory,
+        const { messages: replayable, withheld } = projectApiHistory(
+          conversationHistory,
           {
             canRead: turnRead,
             canAccessSchema: turnSchema,

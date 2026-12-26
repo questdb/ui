@@ -4,6 +4,9 @@ export type NoticeRecord = {
   severity: AgentNoticeSeverity
   title: string
   description: string | null
+  // The messages it says the answer lacks, so that it is not repeated: withheld
+  // by the permissions, or left out because the chat is too long.
+  leftOut?: { id: string; isWithheld: boolean }[]
 }
 
 // Why a turn that did not end normally ended, for the user; null for a turn

@@ -37,60 +37,86 @@ export const projectHistory = (
   return { messages, withheld }
 }
 
-// Tells the user, not the model, which permission keeps their conversation with
-// an agent from an API model. Null when nothing is kept from it, or when the
-// chat has said so since this model took over.
-export const withheldAgentChatNotice = (
+// What an API model reads of the chat. A summary stands for what it compacted.
+export const projectApiHistory = (
   history: ConversationMessage[],
   access: HistoryAccess,
-  model: string,
+) =>
+  projectHistory(
+    history.filter((message) => !message.isCompacted),
+    access,
+  )
+
+const isShownInChat = ({
+  hideFromUI,
+  role,
+  content,
+  sql,
+}: ConversationMessage): boolean =>
+  !hideFromUI &&
+  (role === "user" ||
+    (role === "assistant" && Boolean(content?.trim() || sql?.trim())))
+
+// Tells the user, not the model, that its answer lacks a part of the chat they
+// see, why, and what helps. `carried` has the IDs of the messages and summaries
+// it has in full. Null when it lacks nothing, or when earlier answers of the
+// same model or agent said so for these messages, with the same reason.
+export const leftOutNotice = (
+  history: ConversationMessage[],
+  carried: ReadonlySet<string>,
+  access: HistoryAccess,
+  { name, agentSessionId }: { name: string; agentSessionId?: string },
 ): NoticeRecord | null => {
-  // A model reads a compacted message only in the summary after it, which can
-  // need more access than the message did.
-  const agentMessages = history.flatMap((message, index) => {
-    if (message.addressedToLocalAgentSessionId === undefined) return []
+  const shown = history.flatMap((message, index) => {
+    if (!isShownInChat(message)) return []
+    // A compacted message is read only in the summary after it, which can
+    // need more access than the message did.
     const summary =
       message.isCompacted &&
       history
         .slice(index)
         .find((later) => isCompactionSummary(later) && !later.isCompacted)
-    return summary || message
+    const readAs = summary || message
+    return {
+      id: message.id,
+      readAs,
+      isCarried: carried.has(message.id) || carried.has(readAs.id),
+      isWithheld: !canReplayMessage(readAs, access),
+    }
   })
-  const withheld = agentMessages.filter(
-    (message) => !canReplayMessage(message, access),
+  const missing = shown.filter(({ isCarried }) => !isCarried)
+  const told = history.flatMap(
+    ({ addressedToLocalAgentSessionId: address, model, operationHistory }) =>
+      address === agentSessionId &&
+      (agentSessionId !== undefined || model === name)
+        ? (operationHistory ?? []).flatMap(({ transcriptBlock: block }) =>
+            block?.kind === "notice" ? (block.notice.leftOut ?? []) : [],
+          )
+        : [],
   )
-  if (withheld.length === 0) return null
-  const part = withheld.length < agentMessages.length ? "all of " : ""
+  const isTold = missing.every(({ id, isWithheld }) =>
+    told.some(
+      (earlier) => earlier.id === id && earlier.isWithheld === isWithheld,
+    ),
+  )
+  if (isTold) return null
+  const withheld = missing.filter(({ isWithheld }) => isWithheld)
   const permission =
     !access.canRead &&
-    withheld.some((message) => message.readAccess !== "restricted")
+    withheld.some(({ readAs }) => readAs.readAccess !== "restricted")
       ? "Read"
       : "Schema access"
-  const notice: NoticeRecord = {
+  return {
     severity: "info",
-    title: `${model} can't see ${part}your earlier conversation with the agent`,
-    description: `Its ${permission} permission is off. You can turn it on in Assistant settings.`,
+    title: `${name} can't see ${withheld.length < shown.length ? "all of " : ""}your earlier conversation`,
+    description: [
+      withheld.length > 0 &&
+        `Its ${permission} permission is off. You can turn it on in Assistant settings.`,
+      withheld.length < missing.length &&
+        "It is too long to hand over in full. Repeat what matters in your next message.",
+    ]
+      .filter(Boolean)
+      .join(" "),
+    leftOut: missing.map(({ id, isWithheld }) => ({ id, isWithheld })),
   }
-  // Back to the last message to an agent, or answer of another model.
-  for (const answer of [...history].reverse()) {
-    if (answer.addressedToLocalAgentSessionId !== undefined) break
-    if (!answer.model) continue
-    const seen = {
-      canRead: answer.readAccess === "granted",
-      canAccessSchema: answer.schemaAccess === "granted",
-    }
-    if (
-      answer.model !== model ||
-      withheld.some((message) => canReplayMessage(message, seen))
-    )
-      break
-    const isTold = answer.operationHistory?.some(
-      ({ transcriptBlock: block }) =>
-        block?.kind === "notice" &&
-        block.notice.title === notice.title &&
-        block.notice.description === notice.description,
-    )
-    if (isTold) return null
-  }
-  return notice
 }

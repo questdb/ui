@@ -105,9 +105,14 @@ const shownRequestText: Record<
 const visibleText = (
   message: ConversationMessage,
   access: HistoryAccess,
-): { text: string | null; withheld: boolean } => {
+): {
+  text: string | null
+  withheld: boolean
+  // The parts of the text that the chat shows, uncut.
+  shown: (string | null | undefined)[]
+} => {
   if (message.hideFromUI || message.isCompacted) {
-    return { text: null, withheld: false }
+    return { text: null, withheld: false, shown: [] }
   }
   if (message.role === "user") {
     const text = message.displayType
@@ -119,6 +124,7 @@ const visibleText = (
       return {
         text: `(sent the previous agent's command ${text})`,
         withheld: false,
+        shown: [text],
       }
     }
     const sql = message.sql?.trim()
@@ -130,6 +136,7 @@ const visibleText = (
         .filter(Boolean)
         .join("\n"),
       withheld: false,
+      shown: [text, sql],
     }
   }
   if (message.role === "assistant") {
@@ -155,6 +162,7 @@ const visibleText = (
           .filter(Boolean)
           .join("\n"),
         withheld: !previousSQLAllowed,
+        shown: [text],
       }
     }
     return {
@@ -166,9 +174,10 @@ const visibleText = (
         .filter(Boolean)
         .join("\n"),
       withheld: false,
+      shown: [text, message.sql],
     }
   }
-  return { text: null, withheld: false }
+  return { text: null, withheld: false, shown: [] }
 }
 
 // What a prompt gave an agent session. After a session was lost, the prompt that
@@ -306,6 +315,7 @@ const handOverUndelivered = (
 // withhold and an undelivered message that has to wait for room. Older messages
 // that are only counted are covered: the agent knows that they are missing.
 // Applies the same permission filter as for a model, including summaries.
+// `carried` has what the session has in full with this prompt.
 export const priorConversationFor = (
   history: ConversationMessage[],
   sessionId: string,
@@ -325,8 +335,9 @@ export const priorConversationFor = (
   text: string | null
   images: AgentPromptImage[]
   messageIds: string[]
+  carried: ReadonlySet<string>
 } => {
-  const { missing } = splitHistoryFor(history, sessionId, recorded)
+  const { received, missing } = splitHistoryFor(history, sessionId, recorded)
   const { texts, images } = handOverUndelivered(
     missing.filter(isUndelivered),
     access,
@@ -342,6 +353,13 @@ export const priorConversationFor = (
   const messageIds = unseen.flatMap(({ id }) =>
     texts.get(id) === null ? [] : id,
   )
+  // Counts what it may have too: nothing shows that the session lacks it.
+  const mayHave = missing.filter((message) =>
+    receiptsOf(message).includes(unknownReceipt(sessionId)),
+  )
+  const carried = new Set(
+    restoreSession ? [] : [...received, ...mayHave].map(({ id }) => id),
+  )
   const lines: string[] = []
   // Compaction already keeps the old turns out of the live context. Carry
   // their summary separately so a busy recent tail cannot crowd it out.
@@ -353,11 +371,19 @@ export const priorConversationFor = (
       typeof message.content === "string" &&
       message.content.startsWith(SUMMARY_PREFIX) &&
       message.content.endsWith(SUMMARY_SUFFIX),
-  )?.content
-  const carriedSummary =
-    typeof summary === "string"
-      ? `Summary of older turns: ${truncate(withoutInlineImages(summary.slice(SUMMARY_PREFIX.length, -SUMMARY_SUFFIX.length)).trim(), MAX_TOTAL_CHARS / 2)}`
+  )
+  const summaryText =
+    typeof summary?.content === "string"
+      ? withoutInlineImages(
+          summary.content.slice(SUMMARY_PREFIX.length, -SUMMARY_SUFFIX.length),
+        ).trim()
       : null
+  const carriedSummary =
+    summaryText === null
+      ? null
+      : `Summary of older turns: ${truncate(summaryText, MAX_TOTAL_CHARS / 2)}`
+  if (summary && summaryText && carriedSummary?.endsWith(summaryText))
+    carried.add(summary.id)
   const rawSQL = typeof currentSQL === "string" ? currentSQL : currentSQL?.sql
   const canonical = rawSQL?.trim()
   const currentSQLAccess =
@@ -385,7 +411,10 @@ export const priorConversationFor = (
     const message = unseen[i]
     const ownText = texts.get(message.id)
     if (ownText) lines.unshift(`User: ${ownText}`)
-    if (ownText !== undefined) continue
+    if (ownText !== undefined) {
+      if (ownText !== null) carried.add(message.id)
+      continue
+    }
     const visible = visibleText(message, access)
     if (visible.withheld) previousSQLWithheld = true
     const text = withoutInlineImages(visible.text ?? "").trim()
@@ -402,6 +431,10 @@ export const priorConversationFor = (
       continue
     }
     lines.unshift(line)
+    const isWhole = visible.shown.every((part) =>
+      line.includes(withoutInlineImages(part ?? "").trim()),
+    )
+    if (isWhole) carried.add(message.id)
     answered++
     total += line.length
   }
@@ -438,7 +471,7 @@ export const priorConversationFor = (
       ? withheldContextNotice(access)
       : null)
   const text = [effectiveWithheld, prior].filter(Boolean).join("\n\n") || null
-  return { text, images, messageIds }
+  return { text, images, messageIds, carried }
 }
 
 const MAX_TITLE_LENGTH = 48

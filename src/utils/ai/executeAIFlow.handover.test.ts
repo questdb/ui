@@ -919,20 +919,41 @@ it.each(
   },
 )
 
-it("does not hand a long chat over in pieces", async () => {
-  // Given 30 messages of another model's chat
-  const agent = connectAgent()
-  const chat = chatOf(
-    Array.from({ length: 30 }, (_, i) => ({
-      ...apiTurns[i % 2],
-      id: `api-${i}`,
-      content: `Message ${i}.`,
-    })),
-  )
+// What each answer after the first `from` messages says it lacks of the chat.
+const noticesOf = (chat: Chat, from = 0) =>
+  chat.messages
+    .slice(from)
+    .filter(({ role }) => role === "assistant")
+    .map(({ operationHistory = [] }) =>
+      operationHistory.flatMap(({ transcriptBlock: block }) =>
+        block?.kind === "notice"
+          ? `${block.notice.title}. ${block.notice.description}`
+          : [],
+      ),
+    )
+const LACKS_ALL = "Claude Code can't see your earlier conversation."
+const LACKS_PART = "Claude Code can't see all of your earlier conversation."
+const READ_OFF =
+  "Its Read permission is off. You can turn it on in Assistant settings."
+const TOO_LONG =
+  "It is too long to hand over in full. Repeat what matters in your next message."
+// Another model's chat of 30 messages.
+const longChat = () =>
+  Array.from({ length: 30 }, (_, i) => ({
+    ...apiTurns[i % 2],
+    id: `api-${i}`,
+    content: `Message ${i}.`,
+  }))
 
-  // When the user sends the agent three messages
+it("does not hand a long chat over in pieces, and tells the user once", async () => {
+  // Given 30 messages of another model's chat
+  let agent = connectAgent()
+  const chat = chatOf(longChat())
+
+  // When the user sends the agent three messages, the last after a reload
   const carried: string[][] = []
   for (const request of ["First", "Second", "Third"]) {
+    if (request === "Third") agent = reload(agent)
     await answered(agent, chat, chatTurn(chat, request, {}), COMPLETED)
     carried.push(promptText(agent).match(/Message \d+|\d+ earlier.*/g) ?? [])
   }
@@ -945,6 +966,49 @@ it("does not hand a long chat over in pieces", async () => {
     [],
     [],
   ])
+  expect(noticesOf(chat, 30)).toEqual([[`${LACKS_PART} ${TOO_LONG}`], [], []])
+})
+
+it("tells the user what a new session lacks of the chat, once and for the prompt it ran", async () => {
+  // Given a chat with turns the agent and another model answered with Read
+  let agent = connectAgent()
+  const chat = chatOf([])
+  await answered(agent, chat, chatTurn(chat, "Top price?", {}), COMPLETED)
+  chat.messages.push(...grantedApiTurns)
+
+  // When Read is off, the session is lost, and the user goes on
+  agent.bridge.read = false
+  await answeredByNewSession(agent, chat, chatTurn(chat, "Next", {}))
+  await answered(agent, chat, chatTurn(chat, "Later", {}), COMPLETED)
+  agent = reload(agent)
+  await answeredByNewSession(agent, chat, chatTurn(chat, "Lost again", {}))
+
+  // Then an answer has one notice, for the prompt that ran, and the next has
+  // none until a new session lacks more: here the two turns since
+  const notice = `${LACKS_ALL} ${READ_OFF}`
+  expect(noticesOf(chat, 4)).toEqual([[notice], [], [notice]])
+  const leftOut = chat.messages
+    .flatMap(({ operationHistory = [] }) => operationHistory)
+    .map(({ transcriptBlock: block }) =>
+      block?.kind === "notice" ? block.notice.leftOut?.length : null,
+    )
+  expect(leftOut).toEqual([3, 5])
+})
+
+it("tells the user nothing about a quick action or a command, which take no history along", async () => {
+  // Given a long chat of another model
+  const agent = connectAgent()
+  const chat = chatOf(longChat())
+
+  // When the user sends both, and then the session is lost
+  await answered(agent, chat, schemaExplanation(chat), COMPLETED)
+  const command = chatTurn(chat, "/review", { agentCommand: true })
+  await answered(agent, chat, command, COMPLETED)
+  expect(noticesOf(chat, 30)).toEqual([[], []])
+  await answeredByNewSession(agent, chat, schemaExplanation(chat))
+
+  // Then only the action that restored the chat says what was left out
+  expect(noticesOf(chat, 30)).toEqual([[], [], [`${LACKS_PART} ${TOO_LONG}`]])
 })
 
 it("does not repeat what it saw the agent receive when that could not be saved", async () => {

@@ -1401,7 +1401,7 @@ it("does not replay to an API model without Read what an agent answered with Rea
   const expectNotice = () => {
     expect(getAllByHook("chat-notice").map((note) => note.textContent)).toEqual(
       [
-        "GPT 5 can't see your earlier conversation with the agent" +
+        "GPT 5 can't see your earlier conversation" +
           "Its Read permission is off. You can turn it on in Assistant settings.",
       ],
     )
@@ -1423,5 +1423,49 @@ it("does not replay to an API model without Read what an agent answered with Rea
   await userEvent.click(getByHook("chat-window-history"))
   await userEvent.click(await screen.findByText("How many trades are there?"))
   await screen.findByText(reply)
+  expectNotice()
+})
+
+it("tells the user that an agent does not get all of a long chat, also in the reopened chat", async () => {
+  // Given a chat of 11 questions with an API model, on an agent now
+  await seedChat("Trades", {
+    messages: Array.from({ length: 22 }, (_, i) => ({
+      id: `message-${i}`,
+      role: i % 2 ? ("assistant" as const) : ("user" as const),
+      content: i % 2 ? `Answer ${i}.` : `Question ${i}?`,
+      timestamp: i,
+      ...(i % 2 && { model: "GPT 5" }),
+    })),
+  })
+  await openChatWithAgent(
+    { model: null, effort: null },
+    { ...gpt5Selected(), selectedModel: LOCAL_AGENT_MODEL },
+  )
+  await screen.findByText("Answer 1.")
+
+  // When the user sends a message
+  await sendMessage("Go on")
+  const prompt = await completeAgentTurn("Going on.")
+
+  // Then the agent's answer says what the prompt left out
+  expect(JSON.stringify(prompt)).toContain(
+    "2 earlier messages are not included.",
+  )
+  const expectNotice = () => {
+    expect(getByHook("chat-notice")).toHaveTextContent(
+      "Claude Code can't see all of your earlier conversation" +
+        "It is too long to hand over in full. Repeat what matters in your next message.",
+    )
+    expect(
+      getByHook("chat-notice").closest('[data-hook="chat-message-assistant"]'),
+    ).toHaveTextContent("Going on.")
+  }
+  expectNotice()
+  await waitFor(() => expect(getByHook("chat-window-new")).toBeEnabled())
+  await userEvent.click(getByHook("chat-window-new"))
+  await waitFor(() => expect(getByHook("chat-blank-state")).toBeVisible())
+  await userEvent.click(getByHook("chat-window-history"))
+  await userEvent.click(await screen.findByText("Trades"))
+  await screen.findByText("Going on.")
   expectNotice()
 })

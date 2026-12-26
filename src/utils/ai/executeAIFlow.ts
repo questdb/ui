@@ -2,8 +2,8 @@ import { READ_DETAILS_WITHHELD } from "../tools/agentReadPolicy"
 import { hasLiveAiRead } from "./settings"
 import {
   canReplayMessage,
-  projectHistory,
-  withheldAgentChatNotice,
+  leftOutNotice,
+  projectApiHistory,
   type HistoryAccess,
 } from "./historyAccess"
 import { normalizeQueryText } from "../../scenes/Editor/Monaco/utils"
@@ -28,6 +28,7 @@ import type {
   OperationHistory,
   StatusEntry,
   StatusArgs,
+  TranscriptBlock,
 } from "../../providers/AIStatusProvider"
 import {
   AIOperationStatus,
@@ -415,10 +416,7 @@ const modelHasQuery = (
   sql: string,
 ): boolean => {
   const query = normalizeQueryText(sql)
-  return projectHistory(
-    history.filter((message) => !message.isCompacted),
-    access,
-  ).messages.some(
+  return projectApiHistory(history, access).messages.some(
     ({ content, isRejected, sql: ownSQL = "" }) =>
       (!isRejected && normalizeQueryText(ownSQL) === query) ||
       Array.from(
@@ -1081,17 +1079,17 @@ export async function executeAIFlow(
       void generateChatTitleIfNeeded(config, titleInput, callbacks)
   }
 
-  const appendTranscriptBlock = (
-    transcriptBlock: NonNullable<OperationHistory[number]["transcriptBlock"]>,
-  ) => {
+  const transcriptEntry = (transcriptBlock: TranscriptBlock) => ({
+    type: AIOperationStatus.GeneratingResponse,
+    transcriptBlock,
+    timestamp: Date.now(),
+  })
+
+  const appendTranscriptBlock = (block: TranscriptBlock) => {
     if (!ownsLiveFlow()) return
     transcriptBlocks.push({
       after: dropTransientTail(latestOperationHistory).length,
-      entry: {
-        type: AIOperationStatus.GeneratingResponse,
-        transcriptBlock,
-        timestamp: Date.now(),
-      },
+      entry: transcriptEntry(block),
     })
     publishHistory()
   }
@@ -1430,12 +1428,34 @@ export async function executeAIFlow(
     stoppedTranscript = finishTranscript()
   }
 
-  const withheldNotice =
-    config.type === "chat" && !usesLocalAgent
-      ? withheldAgentChatNotice(config.conversationHistory, access, modelLabel)
-      : null
-  if (withheldNotice)
-    appendTranscriptBlock({ kind: "notice", notice: withheldNotice })
+  // The answer starts with what its model lacks of the chat. The prompt that
+  // restores a lost session takes along other messages than the one before it.
+  const tellLeftOut = (carried: ReadonlySet<string>) => {
+    const first = transcriptBlocks[0]?.entry.transcriptBlock
+    const isTold = first?.kind === "notice" && first.notice.leftOut
+    if (isTold) transcriptBlocks.shift()
+    const notice = leftOutNotice(
+      config.conversationHistory ?? [],
+      carried,
+      access,
+      {
+        name: localAgentChannel?.info.label ?? modelLabel,
+        agentSessionId: localAgentSessionId,
+      },
+    )
+    if (notice) {
+      transcriptBlocks.unshift({
+        after: 0,
+        entry: transcriptEntry({ kind: "notice", notice }),
+      })
+    }
+    if (isTold || notice) publishHistory()
+  }
+
+  if (config.type === "chat" && !usesLocalAgent) {
+    const { messages } = projectApiHistory(config.conversationHistory, access)
+    tellLeftOut(new Set(messages.map(({ id }) => id)))
+  }
   setStatusWithHistory(AIOperationStatus.Processing)
 
   // Until the turn succeeds: a throw leaves it failed too.
@@ -1513,6 +1533,7 @@ export async function executeAIFlow(
         },
       )
       carriedIds = prior.messageIds
+      tellLeftOut(prior.carried)
       return {
         userMessage: prior.text
           ? `${prior.text}\n\n${userMsg.content}`
