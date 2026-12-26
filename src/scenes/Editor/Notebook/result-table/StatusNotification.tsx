@@ -5,7 +5,11 @@ import { Box, Text } from "../../../../components"
 import { useDelayedFlag, useHeldFlag } from "../../../../hooks"
 import Notification from "../../../Notifications/Notification"
 import { NotificationType } from "../../../../store/Query/types"
-import type { SingleQueryResult } from "../../../../store/notebook"
+import type {
+  CancelReason,
+  SingleQueryResult,
+} from "../../../../store/notebook"
+import { RUN_TIMED_OUT } from "../runCancellation"
 import QueryResult from "../../QueryResult"
 import { QueryInNotification } from "../../Monaco/query-in-notification"
 import {
@@ -22,6 +26,17 @@ const REFRESHING_MIN_VISIBLE_MS = 250
 // once the round outlasts this delay, so fast polls never flash a button.
 export const BACKGROUND_STOP_DELAY_MS = 1000
 export const BACKGROUND_STOP_MIN_VISIBLE_MS = 500
+
+const cancelledText = (reason?: CancelReason): string => {
+  switch (reason) {
+    case "priorFailure":
+      return "Skipped: a previous query failed"
+    case "deadline":
+      return RUN_TIMED_OUT
+    default:
+      return "Cancelled by user"
+  }
+}
 
 // Announcements ride on TEXT CHANGES: a steady-state poll that reverifies the
 // same rows keeps the message identical, so the screen reader stays quiet.
@@ -45,6 +60,8 @@ const liveRegionMessage = (
     case "queued":
       return "Query queued"
     case "cancelled":
+      if (result.reason === "deadline")
+        return `Query cancelled: ${RUN_TIMED_OUT}`
       return result.reason === "priorFailure"
         ? "Query skipped: a previous query failed"
         : "Query cancelled by user"
@@ -209,11 +226,7 @@ export const StatusNotification: React.FC<Props> = ({
       <Notification
         {...baseProps}
         content={steadyContent(
-          <span>
-            {activeResult.reason === "priorFailure"
-              ? "Skipped: a previous query failed"
-              : "Cancelled by user"}
-          </span>,
+          <span>{cancelledText(activeResult.reason)}</span>,
         )}
         type={NotificationType.ERROR}
       />

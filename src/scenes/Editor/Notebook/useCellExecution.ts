@@ -34,6 +34,7 @@ import {
 import { runHistoryPatch } from "./runHistory"
 import {
   cancelledResult,
+  cancelReasonOf,
   runCancellationOf,
   type RunCancellation,
   type RunCancelReason,
@@ -347,9 +348,9 @@ export const useCellExecution = ({
       let failedCount = 0
       let cancelledCount = 0
       const runSucceeded = () => failedCount === 0 && cancelledCount === 0
-      const cancelFrom = (index: number) => {
+      const cancelFrom = (index: number, signal: AbortSignal) => {
         for (let j = index; j < queries.length; j++) {
-          const cancelled = cancelledResult(queries[j], "user")
+          const cancelled = cancelledResult(queries[j], cancelReasonOf(signal))
           finalResults[j] = cancelled
           updateCellResult(cellId, j, cancelled)
         }
@@ -360,7 +361,7 @@ export const useCellExecution = ({
         for (let i = 0; i < queries.length; i++) {
           const perQuery = controllers[i]
           if (perQuery.signal.aborted) {
-            cancelFrom(i)
+            cancelFrom(i, perQuery.signal)
             break
           }
 
@@ -386,21 +387,21 @@ export const useCellExecution = ({
             }
           }
           if (!launch.launched) {
-            cancelFrom(i)
+            cancelFrom(i, perQuery.signal)
             break
           }
           const result = launch.exec
-          const landed = singleResultFromExec(result, sql)
+          const landed = singleResultFromExec(result, sql, perQuery.signal)
           finalResults[i] = landed
           updateCellResult(cellId, i, landed)
           publishSchemaIfMutating(result)
 
           if (result.type === "error") {
             failedCount++
-            // An aborted statement ends the script by the user's hand, not by
-            // a failure: the rest is cancelled, not skipped.
+            // An aborted statement was stopped, it did not fail: the rest is
+            // cancelled, not skipped.
             if (perQuery.signal.aborted) {
-              cancelFrom(i + 1)
+              cancelFrom(i + 1, perQuery.signal)
             } else {
               for (let j = i + 1; j < queries.length; j++) {
                 const skipped = cancelledResult(queries[j], "priorFailure")
@@ -576,7 +577,10 @@ export const useCellExecution = ({
       const runSucceeded = () => failedCount === 0 && cancelledCount === 0
       const cancelStatement = (index: number, sql: string) => {
         cancelledCount++
-        const cancelled = cancelledResult(sql, "user")
+        const cancelled = cancelledResult(
+          sql,
+          cancelReasonOf(controllers[index].signal),
+        )
         finalResults[index] = cancelled
         if (isCurrentRun()) updateCellResult(cellId, index, cancelled)
       }
@@ -616,7 +620,7 @@ export const useCellExecution = ({
               return
             }
             const result = launch.exec
-            const mapped = singleResultFromExec(result, sql)
+            const mapped = singleResultFromExec(result, sql, perQuery.signal)
             const landed =
               perQuery.signal.aborted && mapped.type === "error"
                 ? { ...mapped, stoppedByUser: true as const }
@@ -895,8 +899,8 @@ export const useCellExecution = ({
           return { ok, superseded: false, cellChanged: true }
         }
         const recorded = launch.launched
-          ? singleResultFromExec(launch.exec, recordedQuery)
-          : cancelledResult(recordedQuery, "user")
+          ? singleResultFromExec(launch.exec, recordedQuery, ac.signal)
+          : cancelledResult(recordedQuery, cancelReasonOf(ac.signal))
         const cellResult: CellResult = {
           results: [
             ac.signal.aborted && recorded.type === "error"

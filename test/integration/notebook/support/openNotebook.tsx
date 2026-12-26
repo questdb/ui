@@ -18,6 +18,7 @@ import {
 } from "../../../../src/utils/notebooks/notebookController"
 import { questExecution } from "../../../../src/utils/questdb/queryExecution"
 import { Client, type QueryId } from "../../../../src/utils/questdb/client"
+import { CANCELLED_BY_USER } from "../../../../src/utils/questdb/cancellation"
 import * as QuestDB from "../../../../src/utils/questdb/types"
 
 // The console's open notebook, mounted the way scenes/Editor/Notebook mounts
@@ -108,10 +109,15 @@ export const holdServer = (
             : { type: QuestDB.Type.ERROR, query: sql, error, position: 0 },
         )
       })
-      // The client fails the request once it is aborted, as a fetch does.
+      // The client's failure of a request once it is aborted.
       queryFailures.set(queryId, () => {
         queryFailures.delete(queryId)
-        reject(aborted())
+        reject({
+          type: QuestDB.Type.ERROR,
+          query: sql,
+          error: CANCELLED_BY_USER,
+          position: -1,
+        })
       })
     })
     const promise = mapResult

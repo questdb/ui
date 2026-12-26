@@ -2,6 +2,13 @@ import type {
   CancelledQueryResult,
   CancelReason,
 } from "../../../store/notebook"
+import { TOOL_DEADLINE_REASON } from "../../../utils/tools/toolStatus"
+
+// What a statement says when the deadline of the agent's tool call stopped it.
+export const RUN_TIMED_OUT = "The agent's tool call timed out"
+
+export const cancelReasonOf = (signal: AbortSignal): CancelReason =>
+  signal.reason === TOOL_DEADLINE_REASON ? "deadline" : "user"
 
 export const cancelledResult = (
   query: string,
