@@ -531,6 +531,8 @@ export type ChatMessagesProps = {
   queryNotifications?: Record<QueryKey, QueryNotifications>
   // Whether an AI operation is in progress
   isOperationInProgress?: boolean
+  // Another tab saved this chat after its messages were loaded here
+  isOutdated?: boolean
   // Current SQL in editor (acceptedSQL) - used to hide Apply button when suggestion matches editor
   editorSQL?: string
   isStreaming: boolean
@@ -612,6 +614,7 @@ export const ChatMessages: React.FC<ChatMessagesProps> = ({
   runningQueryKey,
   queryNotifications,
   isOperationInProgress,
+  isOutdated = false,
   editorSQL,
   isStreaming,
   isLoadingMessages,
@@ -932,11 +935,12 @@ export const ChatMessages: React.FC<ChatMessagesProps> = ({
 
   const lastAssistantMessageIndex = lastAssistantAnchorIndex
 
-  // A reload during an agent's answer keeps only the question. Another tab
-  // can still be running the answer: nothing saved says so.
+  // A reload during an agent's answer keeps only the question. While another
+  // tab still runs the answer, nothing saved says so.
   const lostAnswerTo =
     lastVisibleEntry?.type === "user" &&
     !isOperationInProgress &&
+    !isOutdated &&
     lastVisibleEntry.message.receivedBy?.length
       ? lastVisibleEntry.message.id
       : null

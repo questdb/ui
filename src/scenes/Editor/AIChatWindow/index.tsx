@@ -98,6 +98,7 @@ import { ConsoleEvent } from "../../../modules/ConsoleEventTracker/events"
 import { actions, selectors } from "../../../store"
 import { NotificationType } from "../../../store/Query/types"
 import type { QueryKey } from "../../../store/Query/types"
+import { savedRevisionOf } from "../../../store/aiConversations"
 import { eventBus } from "../../../modules/EventBus"
 import { EventType } from "../../../modules/EventBus/types"
 import { Stop } from "../../../components/icons"
@@ -1519,6 +1520,10 @@ const AIChatWindow: React.FC = () => {
                   runningQueryKey={runningQueryKey}
                   queryNotifications={queryNotifications}
                   isOperationInProgress={isBlockingAIStatus(aiStatus)}
+                  isOutdated={
+                    savedRevisionOf(messages) !==
+                    conversationMeta?.messagesRevision
+                  }
                   editorSQL={queryInfo.queryText}
                   isStreaming={isStreaming}
                   isLoadingMessages={isLoadingMessages}

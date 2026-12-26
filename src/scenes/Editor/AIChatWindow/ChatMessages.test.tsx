@@ -710,6 +710,7 @@ it.each<{
   question?: Partial<ConversationMessage>
   after?: ConversationMessage[]
   isAnswering?: boolean
+  isOutdated?: boolean
   marked: boolean
 }>([
   {
@@ -752,6 +753,12 @@ it.each<{
     marked: false,
   },
   {
+    label: "another tab saved the chat since",
+    question: { receivedBy: ["agent-session:1"] },
+    isOutdated: true,
+    marked: false,
+  },
+  {
     label: "the question has an answer",
     question: { receivedBy: ["agent-session:1"] },
     after: [
@@ -761,7 +768,7 @@ it.each<{
   },
 ])(
   "shows whether the answer to a chat's last question was cut off: $label",
-  ({ question, after = [], isAnswering = false, marked }) => {
+  ({ question, after = [], isAnswering = false, isOutdated, marked }) => {
     // Given a saved chat with this ending, and a command's note below it
     renderComponent(
       <ChatMessages
@@ -795,6 +802,7 @@ it.each<{
         onOpenInEditor={vi.fn()}
         onScrollToMessageComplete={vi.fn()}
         isOperationInProgress={isAnswering}
+        isOutdated={isOutdated}
         isStreaming={isAnswering}
       />,
     )

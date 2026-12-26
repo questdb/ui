@@ -37,6 +37,10 @@ const savedTranscripts = new WeakMap<
   { conversationId: ConversationId; revision?: string }
 >()
 
+// The messagesRevision of the saved chat that these messages are.
+export const savedRevisionOf = (messages: ConversationMessage[]) =>
+  savedTranscripts.get(messages)?.revision
+
 // Only the transcript goes through JSON, which drops undefined properties.
 // IndexedDB stores the payloads separately, without that normalization.
 // receivedBy is no edit of the message: mergeReceivedBy merges it.

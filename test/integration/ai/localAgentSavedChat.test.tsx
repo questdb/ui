@@ -1035,6 +1035,55 @@ it.each(
   },
 )
 
+it("does not say that an answer was cut off once another tab saved it", async () => {
+  // Given a chat whose question the agent received, open without its answer
+  const chat = await seedChat("Trades", {
+    messages: [
+      {
+        id: "q",
+        role: "user",
+        content: "Create a chart",
+        timestamp: 1,
+        receivedBy: ["agent-session:1"],
+      },
+    ],
+  })
+  renderChat()
+  await openChat()
+  await waitFor(() =>
+    expect(getByHook("assistant-interrupted")).toBeInTheDocument(),
+  )
+
+  // When another tab renames the chat
+  await act(() =>
+    aiConversationStore.updateMeta(chat.id, { conversationName: "Charts" }),
+  )
+
+  // Then the answer still counts as cut off
+  await waitFor(() =>
+    expect(getByHook("ai-chat-window")).toHaveTextContent("Charts"),
+  )
+  expect(getByHook("assistant-interrupted")).toBeInTheDocument()
+
+  // When the other tab saves the answer
+  const question = await aiConversationStore.openMessages(chat.id)
+  await act(() =>
+    aiConversationStore.saveMessages(
+      chat.id,
+      [
+        ...question,
+        { id: "a", role: "assistant", content: "The chart.", timestamp: 2 },
+      ],
+      { basedOn: question },
+    ),
+  )
+
+  // Then this one no longer says so
+  await waitFor(() =>
+    expect(queryByHook("assistant-interrupted")).not.toBeInTheDocument(),
+  )
+})
+
 it.each([
   { retries: "a retry", steps: [{ to: "claude", arrives: false }] },
   {
