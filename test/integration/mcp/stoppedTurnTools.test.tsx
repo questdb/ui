@@ -1819,41 +1819,72 @@ it("rejects chat-mode tool calls without an active turn or conversation binding 
   }
 })
 
-it.each(["chat", "terminal"])(
-  "tells the %s agent that a permission is back after a call was refused without it",
-  async (mode) => {
-    // Given an agent with Write that has made a call
-    stubQueries()
-    writePermissions({ grantSchemaAccess: true, read: true, write: true })
-    const terminal = mode === "terminal"
-    const socket = await connectLocalAgent(false, { terminal })
-    const query = async (requestId: string, sql: string) => {
-      const { conversationId, ...call } = runQueryCall(requestId, sql)
-      const turn = terminal ? null : startStoppableTurn(socket)
-      act(() => socket.receive(terminal ? call : { ...call, conversationId }))
-      await act(flush)
-      turn?.end()
-      return resultOf(socket, requestId)?.content[0].text
-    }
-    await query("first", "SELECT 1")
+describe.each(["chat", "terminal"])("a %s agent", (mode) => {
+  it.each([
+    ["write", "read", "INSERT INTO trades VALUES (1)", true],
+    ["read", "schema", "SELECT 1", true],
+    ["read", "schema", "SELECT 1", false],
+    ["write", "schema", "SELECT 1", false],
+    ["read", "none", "SELECT 1", false],
+  ] as const)(
+    "hears that %s is back after a call was refused with %s only (%s, called before: %s)",
+    async (level, lowered, sql, calledBefore) => {
+      // Given an agent connected with a permission
+      stubQueries()
+      vi.mocked(questClient).validateQuery.mockImplementation((query) =>
+        Promise.resolve(
+          query.startsWith("INSERT")
+            ? { queryType: "INSERT" }
+            : { query, columns: [], timestamp: -1 },
+        ),
+      )
+      const permissions = {
+        write: { grantSchemaAccess: true, read: true, write: true },
+        read: { grantSchemaAccess: true, read: true, write: false },
+        schema: { grantSchemaAccess: true, read: false, write: false },
+        none: { grantSchemaAccess: false, read: false, write: false },
+      }
+      const button = {
+        write: "Grant write",
+        read: "Grant read",
+        schema: "Revoke read",
+        none: "Revoke schema",
+      }
+      const noticeOf = (name: typeof level | typeof lowered) => {
+        const { grantSchemaAccess, read, write } = permissions[name]
+        return `[Permissions updated since last call: grantSchemaAccess=${grantSchemaAccess}, read=${read}, write=${write}.]`
+      }
+      writePermissions(permissions[level])
+      const terminal = mode === "terminal"
+      const socket = await connectLocalAgent(false, { terminal })
+      const query = async (requestId: string, sql: string) => {
+        const { conversationId, ...call } = runQueryCall(requestId, sql)
+        const turn = terminal ? null : startStoppableTurn(socket)
+        act(() => socket.receive(terminal ? call : { ...call, conversationId }))
+        await act(flush)
+        turn?.end()
+        return resultOf(socket, requestId)!.content[0].text
+      }
+      if (calledBefore) await query("first", "SELECT 1")
 
-    // When the user takes Write away, a write is refused, and Write is back
-    await userEvent.click(screen.getByRole("button", { name: "Grant read" }))
-    vi.spyOn(questClient, "validateQuery").mockResolvedValueOnce({
-      queryType: "INSERT",
-    } as never)
-    const refused = await query("refused", "INSERT INTO trades VALUES (1)")
-    await userEvent.click(screen.getByRole("button", { name: "Grant write" }))
-    const granted = await query("granted", "SELECT 2")
-    const later = await query("later", "SELECT 3")
+      // When the user lowers it, a call is refused, and the user grants it
+      // again
+      await userEvent.click(
+        screen.getByRole("button", { name: button[lowered] }),
+      )
+      const refused = await query("refused", sql)
+      await userEvent.click(screen.getByRole("button", { name: button[level] }))
+      const granted = await query("granted", "SELECT 2")
+      const later = await query("later", "SELECT 3")
 
-    // Then both changes reach the agent, each once
-    expect(refused).toMatch(/^PERMISSION_DENIED: this SQL is 'INSERT'/)
-    expect(refused).toContain("read=true, write=false.]")
-    expect(granted).toMatch(PERMISSIONS_NOTICE)
-    expect(later).not.toContain("Permissions updated")
-  },
-)
+      // Then both changes reach the agent, each once
+      expect(refused).toMatch(/^PERMISSION_DENIED/)
+      expect(refused).toContain(noticeOf(lowered))
+      expect(granted.startsWith(noticeOf(level))).toBe(true)
+      expect(later).not.toContain("Permissions updated")
+    },
+  )
+})
 
 it("resets the permission-change notice baseline on disconnect and new connection", async () => {
   // Given a terminal bridge paired with Read that already executed a call

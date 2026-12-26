@@ -295,10 +295,8 @@ const dispatchCtxFor = (freshness: NotebookFreshness, conversationId = "c1") =>
         Promise.resolve({ query: "", columns: [], timestamp: 0 }),
     },
     {
-      permissionsNotice: createPermissionsNoticeState(DEFAULT_GRANTED).of(
-        conversationId,
-        (live) => live,
-      ),
+      permissionsNotice:
+        createPermissionsNoticeState(DEFAULT_GRANTED).of(conversationId),
       userActions: { capture: () => undefined },
       isOriginalConnection: () => true,
     },

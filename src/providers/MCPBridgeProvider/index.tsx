@@ -634,10 +634,7 @@ export const MCPBridgeProvider: React.FC<{ children: React.ReactNode }> = ({
           signal: work.signal,
         },
         {
-          permissionsNotice: permissionsNoticeRef.current.of(
-            conversationId,
-            limitToTurn,
-          ),
+          permissionsNotice: permissionsNoticeRef.current.of(conversationId),
           userActions,
           isOriginalConnection: () =>
             handshake.connection === requestConnection,

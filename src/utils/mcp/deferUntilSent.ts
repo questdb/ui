@@ -4,20 +4,18 @@ import type { DispatchContext } from "./dispatchMCPTool"
 
 type Told = (sent: boolean) => void
 
-// The permissions a call sees: a chat's turn caps them to its ceiling.
-type PermissionsLimit = (live: Permissions) => Permissions
-
 const samePermissions = (a: Permissions, b: Permissions) =>
   a.grantSchemaAccess === b.grantSchemaAccess &&
   a.read === b.read &&
   a.write === b.write
 
-// The permissions each agent was last told it has, by the chat it works in;
-// an agent that names no chat (MCP mode) is told the live ones. A change is
-// news to an agent once its calls see it: a Read grant during a turn started
-// without Read is told by the first call of a turn that can read. Once a result
-// may have shown a change, what the agent believes is unknown (null) until a
-// sent notice settles it, also when the user undoes the change.
+// The permissions each agent was last told it has, by the chat it works in; an
+// agent that names no chat (MCP mode) is told the live ones. Until a first
+// notice they are the ones it connected with. A change is news to an agent once
+// its calls see it: a Read grant during a turn started without Read is told by
+// the first call of a turn that can read. Once a result may have shown a
+// change, what the agent believes is unknown (null) until a sent notice settles
+// it, also when the user undoes the change.
 export const createPermissionsNoticeState = (initial: Permissions) => {
   let captures = 0
   const told = new Map<
@@ -25,10 +23,10 @@ export const createPermissionsNoticeState = (initial: Permissions) => {
     { at: number; seen: Permissions | null }
   >()
   return {
-    of: (conversationId: string | undefined, limit: PermissionsLimit) => ({
+    of: (conversationId: string | undefined) => ({
       capture(seen: Permissions): { due: boolean; finish: Told } {
         const at = ++captures
-        const last = told.get(conversationId) ?? { at: 0, seen: limit(initial) }
+        const last = told.get(conversationId) ?? { at: 0, seen: initial }
         const due = last.seen === null || !samePermissions(seen, last.seen)
         if (due) told.set(conversationId, { at: last.at, seen: null })
         return {

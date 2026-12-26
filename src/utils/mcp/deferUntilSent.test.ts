@@ -28,7 +28,6 @@ vi.mock("../tools/dispatch", async (importOriginal) => ({
 const WRITE: Permissions = { grantSchemaAccess: true, read: true, write: true }
 const READ_ONLY: Permissions = { ...WRITE, write: false }
 const NO_READ: Permissions = { ...WRITE, read: false, write: false }
-const unlimited = (live: Permissions) => live
 const NOTICE =
   /^\[Permissions updated since last call: grantSchemaAccess=true, read=true, write=true\./
 
@@ -54,10 +53,8 @@ const prepareCall = (name: string, isOriginalConnection = true) => {
   const freshness = createNotebookFreshness()
   freshness.recordRead(1, getBufferActionSeq(1))
   const recordRead = vi.spyOn(freshness, "recordRead")
-  const permissionsNotice = createPermissionsNoticeState(READ_ONLY).of(
-    undefined,
-    unlimited,
-  )
+  const permissionsNotice =
+    createPermissionsNoticeState(READ_ONLY).of(undefined)
   const userActions = createUserActionDigestState()
   userActions.apply({ kind: "user_added_cell", bufferId: 1, cellId: "u1" })
   const deferred = deferUntilSent(
@@ -209,10 +206,7 @@ it.each([
 
 it("keeps a permission change made while a result was in flight for the next one", () => {
   // Given a result that captured the notice of a write grant
-  const notice = createPermissionsNoticeState(READ_ONLY).of(
-    undefined,
-    unlimited,
-  )
+  const notice = createPermissionsNoticeState(READ_ONLY).of(undefined)
   const inFlight = notice.capture(WRITE)
 
   // When the user changes the permissions again before that result is sent
@@ -226,7 +220,7 @@ it("keeps a permission change made while a result was in flight for the next one
 it("keeps the notice due after a change that may not have reached the agent was undone", () => {
   // Given a result that saw write taken away and was dropped, while an older
   // result of a call from before the change is still on its way
-  const notice = createPermissionsNoticeState(WRITE).of(undefined, unlimited)
+  const notice = createPermissionsNoticeState(WRITE).of(undefined)
   const older = notice.capture(WRITE)
   notice.capture(READ_ONLY).finish(false)
   older.finish(true)
@@ -258,10 +252,7 @@ const deferSuggestion = (onSuggestedQuery?: (sql: string) => void) =>
       onSuggestedQuery,
     },
     {
-      permissionsNotice: createPermissionsNoticeState(WRITE).of(
-        undefined,
-        unlimited,
-      ),
+      permissionsNotice: createPermissionsNoticeState(WRITE).of(undefined),
       userActions: createUserActionDigestState(),
       isOriginalConnection: () => true,
     },
@@ -299,10 +290,7 @@ it("offers no suggestion to a call whose turn takes none", () => {
 it("tells each chat's agent of a Read grant with its first call that can read", async () => {
   // Given chat agents whose calls are sent, as the bridge makes them
   const notice = createPermissionsNoticeState(NO_READ)
-  const send = async (
-    conversationId: string,
-    limit: (live: Permissions) => Permissions = unlimited,
-  ) => {
+  const send = async (conversationId: string, seen = READ_ONLY) => {
     const deferred = deferUntilSent(
       {
         modelToolsClient: {} as ModelToolsClient,
@@ -312,12 +300,12 @@ it("tells each chat's agent of a Read grant with its first call that can read", 
           getWorkspace: () => null,
           getDigest: () => null,
         },
-        getPermissions: () => limit(READ_ONLY),
+        getPermissions: () => seen,
         validateSql: () =>
           Promise.resolve({ query: "", columns: [], timestamp: 0 }),
       },
       {
-        permissionsNotice: notice.of(conversationId, limit),
+        permissionsNotice: notice.of(conversationId),
         userActions: createUserActionDigestState(),
         isOriginalConnection: () => true,
       },
@@ -337,15 +325,10 @@ it("tells each chat's agent of a Read grant with its first call that can read", 
     deferred.settle(true)
     return result.content.map(textOf).join("\n")
   }
-  const withoutRead = (live: Permissions) => ({
-    ...live,
-    read: false,
-    write: false,
-  })
 
   // When the user grants Read while chat 1's turn started without it runs,
   // that turn makes a call, chat 2's next turn makes one, and then chat 1's
-  const turnWithoutRead = await send("chat-1", withoutRead)
+  const turnWithoutRead = await send("chat-1", NO_READ)
   const otherChat = await send("chat-2")
   const nextTurn = await send("chat-1")
 
