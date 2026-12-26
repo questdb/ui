@@ -5,6 +5,7 @@ import {
   attachedImagesNote,
   INCOMPLETE_REPLY_NOTE,
   isIncompleteReply,
+  suggestionText,
 } from "../localAgent/priorConversation"
 import { getSelectedModel } from "./index"
 import type { AIProvider, Message } from "./index"
@@ -62,16 +63,18 @@ Format your response as:
 Keep total summary under 1000 words. Focus on SQL code (if any generated) and outcomes, not process details.`
 
 // A local agent's suggestion lives on the reply, separate from its prose.
-// API turns already replay the query in their tool calls.
+// API turns already replay the query in their tool calls, and the note about
+// an accepted one quotes it.
 const replyContent = (message: ConversationMessage): string | null => {
   // The model sees placeholders; the summary's source is the actual reply.
   const content = message.content && withoutInlineImages(message.content)
-  if (message.isAccepted || message.isRejected || message.tool_calls?.length) {
+  if (message.isAccepted || message.tool_calls?.length) return content
+  const sql = message.sql?.trim()
+  // A rejected query needs its label, also when the prose quotes it.
+  if (sql && !message.isRejected && content?.includes(sql.replace(/;$/, ""))) {
     return content
   }
-  const sql = message.sql?.trim()
-  if (!sql || content?.includes(sql.replace(/;$/, ""))) return content
-  return [content, `Suggested SQL:\n${sql}`].filter(Boolean).join("\n\n")
+  return [content, suggestionText(message)].filter(Boolean).join("\n\n")
 }
 
 const apiContent = (message: ConversationMessage): string | null => {

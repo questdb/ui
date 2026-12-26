@@ -319,6 +319,88 @@ it.each(["send", "retry"])(
   },
 )
 
+it.each(
+  [
+    { query: "from the editor", bound: true },
+    { query: "of its own", bound: false },
+  ].flatMap((chat) =>
+    [
+      { decision: "accept", granted: true, held: true },
+      { decision: "reject", granted: true, held: true },
+      { decision: "accept", granted: false, held: false },
+      { decision: "reject", granted: false, held: false },
+    ].map((row) => ({ ...chat, ...row })),
+  ),
+)(
+  "gives an API model the query an agent suggested, or says that it lacks it: chat with a query $query, $decision, access granted: $granted",
+  async ({ bound, decision, granted, held }) => {
+    // Given an agent's suggestion, made with Read and Schema access
+    const buffer = { id: 42, label: "Query", value: "SELECT 0", position: 0 }
+    editorAdapter.overrides = {
+      buffers: [buffer],
+      activeBuffer: buffer,
+      addBuffer: vi.fn().mockResolvedValue({ ...buffer, id: 43 }),
+      applyAISQLChange: ({ newSQL }) => ({
+        success: true,
+        finalQueryKey: createQueryKey(newSQL, 0),
+      }),
+    }
+    const access = { readAccess: "granted", schemaAccess: "granted" } as const
+    await seedChat("Agent", {
+      ...(bound && {
+        bufferId: buffer.id,
+        queryKey: createQueryKey(buffer.value, 0),
+        queryKeyReadAccess: "restricted",
+        queryKeySchemaAccess: "restricted",
+      }),
+      currentSQL: "SELECT 42",
+      messages: [
+        {
+          id: "agent",
+          role: "assistant",
+          receivedBy: ["local"],
+          content: "Here is a query.",
+          sql: "SELECT 42",
+          previousSQL: bound ? buffer.value : "",
+          timestamp: Date.now(),
+          ...access,
+        },
+      ],
+    })
+    const settings = settingsWithRead()
+    settings.providers.openai!.read = granted
+    settings.providers.openai!.grantSchemaAccess = granted
+    const server = chatServer("openai", [
+      fixtures.createFinalResponse("openai", "Noted."),
+    ])
+    renderChat("openai", undefined, settings)
+    await openChat()
+    await finishTurn("Here is a query.")
+
+    // When the user decides on it and goes on with an API model
+    await userEvent.click(getByHook(`message-action-${decision}`))
+    await waitFor(() =>
+      expect(getByHook(`diff-status-${decision}ed`)).toBeVisible(),
+    )
+    await sendMessage("Why that query?")
+    await screen.findByText("Noted.")
+
+    // Then the request has the query once with the decision, or the answer
+    // says that the model lacks it
+    const input = JSON.stringify(server.requests[0].body.input)
+    expect(input.split("SELECT 42")).toHaveLength(held ? 2 : 1)
+    if (held)
+      expect(input).toContain(
+        decision === "accept"
+          ? "User accepted your SQL change. Now the query is:"
+          : "Suggested SQL (the user rejected it):\\nSELECT 42",
+      )
+    expect(queryByHook("chat-notice")?.textContent ?? "").toMatch(
+      held ? /^$/ : /can't see (all of )?your earlier conversation/,
+    )
+  },
+)
+
 it("shows a rejected suggestion as accepted once the user applies it", async () => {
   // Given a suggestion the user rejected
   const buffer = { id: 42, label: "Query", value: "SELECT 0", position: 0 }

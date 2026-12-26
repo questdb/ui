@@ -1164,6 +1164,42 @@ it.each(readers)(
   },
 )
 
+it.each(
+  readers.flatMap(({ reader, replay }) =>
+    [
+      { outcome: "did not decide on", label: "Suggested SQL" },
+      {
+        outcome: "rejected",
+        decision: { isRejected: true },
+        label: "Suggested SQL (the user rejected it)",
+      },
+      {
+        outcome: "rejected, quoted in the reply",
+        decision: { isRejected: true, content: "Try SELECT 42." },
+        label: "Suggested SQL (the user rejected it)",
+      },
+      {
+        outcome: "rejected, in a reply without text",
+        decision: { isRejected: true, content: null },
+        label: "Suggested SQL (the user rejected it)",
+      },
+    ].map((row) => ({ reader, replay, ...row })),
+  ),
+)(
+  "gives $reader the query that an agent suggested and the user $outcome",
+  ({ replay, decision, label }) => {
+    const reply: ConversationMessage = {
+      id: "reply",
+      role: "assistant",
+      content: "Here is a query.",
+      sql: "SELECT 42;",
+      timestamp: 1,
+      ...decision,
+    }
+    expect(replay([reply])).toContain(`${label}:\nSELECT 42;`)
+  },
+)
+
 it.each(readers)(
   "tells $reader that an agent reply cut off at its output limit is unfinished",
   async ({ replay }) => {

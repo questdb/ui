@@ -46,6 +46,23 @@ const SUMMARY_SUFFIX =
 export const INCOMPLETE_REPLY_NOTE =
   "(This reply was cut off before it finished.)"
 
+// What a reply suggested and what became of it, for every assistant that reads
+// it back.
+export const suggestionText = ({
+  sql,
+  isAccepted,
+  isRejected,
+}: ConversationMessage): string | null => {
+  const query = sql?.trim()
+  if (!query) return null
+  const outcome = isRejected
+    ? " (the user rejected it)"
+    : isAccepted
+      ? " (the user accepted it)"
+      : ""
+  return `Suggested SQL${outcome}:\n${query}`
+}
+
 export const isIncompleteReply = (message: ConversationMessage): boolean =>
   message.role === "assistant" &&
   Boolean(message.incomplete || message.interrupted)
@@ -143,6 +160,7 @@ const visibleText = (
   }
   if (message.role === "assistant") {
     const text = typeof message.content === "string" ? message.content : ""
+    const suggestion = suggestionText(message)
     if (message.isRejected) {
       const rawPreviousSQL = message.previousSQL?.trim()
       const previousSQLAllowed =
@@ -157,24 +175,18 @@ const visibleText = (
       const previousSQL = previousSQLAllowed ? rawPreviousSQL : undefined
       return {
         text: [
-          "The user rejected this SQL suggestion and reverted to the previous version.",
+          suggestion,
           previousSQL && `Restored SQL at that point:\n${previousSQL}`,
           text && `Historical reply (not an accepted draft):\n${text}`,
         ]
           .filter(Boolean)
           .join("\n"),
         withheld: !previousSQLAllowed,
-        shown: [text],
+        shown: [text, message.sql],
       }
     }
     return {
-      text: [
-        text,
-        message.sql &&
-          `${message.isAccepted ? "SQL accepted at that point" : "Suggested SQL"}:\n${message.sql}`,
-      ]
-        .filter(Boolean)
-        .join("\n"),
+      text: [text, suggestion].filter(Boolean).join("\n"),
       withheld: false,
       shown: [text, message.sql],
     }

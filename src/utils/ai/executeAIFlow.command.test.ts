@@ -330,12 +330,12 @@ describe("an agent's command", () => {
     )
     const block = prompt[0]
     const text = block?.type === "text" ? block.text : ""
-    expect(text).toContain("rejected this SQL suggestion and reverted")
-    expect(text).toContain("Restored SQL at that point:\nSELECT 22;")
+    expect(text).toContain(
+      "Suggested SQL (the user rejected it):\nSELECT 33;\nRestored SQL at that point:\nSELECT 22;",
+    )
     expect(text).toContain(
       "Current canonical SQL (use this version, not historical SQL above):\nSELECT 22;",
     )
-    expect(text).not.toContain("SELECT 33;")
   })
 
   it("sends the newly applied SQL on a same-channel follow-up", async () => {

@@ -216,12 +216,10 @@ describe("priorConversationFor", () => {
       }),
     ]
     const prior = priorText(history, "session-a", fullAccess, "SELECT 44;")
-    expect(prior).toContain("SQL accepted at that point:\nSELECT 22;")
+    expect(prior).toContain("Suggested SQL (the user accepted it):\nSELECT 22;")
     expect(prior).toContain(
-      "rejected this SQL suggestion and reverted to the previous version",
+      "Suggested SQL (the user rejected it):\nSELECT 33;\nRestored SQL at that point:\nSELECT 22;",
     )
-    expect(prior).toContain("Restored SQL at that point:\nSELECT 22;")
-    expect(prior).not.toContain("SELECT 33;")
     expect(prior).toContain(
       "Current canonical SQL (use this version, not historical SQL above):\nSELECT 44;",
     )
@@ -815,7 +813,7 @@ describe("priorConversationFor for an agent without Read", () => {
 
       // Then previousSQL is serialized only when its provenance fits the agent's access
       expect(prior).toContain(
-        "The user rejected this SQL suggestion and reverted to the previous version.",
+        "Suggested SQL (the user rejected it):\nSELECT 2\n",
       )
       expect(prior).toContain(
         "Historical reply (not an accepted draft):\nSuggested a simpler query.",
