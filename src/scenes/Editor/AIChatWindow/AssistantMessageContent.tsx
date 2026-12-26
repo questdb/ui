@@ -84,12 +84,13 @@ export const AssistantMessageContent = memo<AssistantMessageContentProps>(
     onScrollNeeded,
     onOpenInEditor,
   }) => {
-    // Older stopped replies recorded only the cancellation error. A tool
-    // can still be outstanding in an earlier block of an interleaved turn.
-    const interrupted =
+    // Older stopped replies recorded only the cancellation error.
+    const stopped =
       !!anchorMessage.interrupted ||
       anchorMessage.error === AIOperationStatus.Aborted
-    const turnFailed = Boolean(anchorMessage.error) && !interrupted
+    const turnFailed = Boolean(anchorMessage.error) && !stopped
+    // An agent can also end its reply early, without an error.
+    const interrupted = stopped || (!!anchorMessage.incomplete && !turnFailed)
 
     const fullHistory = useMemo(
       () =>

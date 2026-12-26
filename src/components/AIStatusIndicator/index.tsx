@@ -233,6 +233,7 @@ export const AIStatusIndicator: React.FC = () => {
     status,
     operationId,
     operationFailed,
+    operationStoppedEarly,
     currentOperation,
     abortOperation,
     clearOperation,
@@ -246,6 +247,7 @@ export const AIStatusIndicator: React.FC = () => {
   } | null>(null)
   const isCompleted = status === null && currentOperation.length > 0
   const isAborted = status === AIOperationStatus.Aborted
+  const interrupted = isAborted || operationStoppedEarly
   const assistantModesRef = useRef<HTMLDivElement | null>(null)
   const activeSidebar = useSelector(selectors.console.getActiveSidebar)
   const statusRef = useRef<AIOperationStatus | null>(status)
@@ -272,10 +274,10 @@ export const AIStatusIndicator: React.FC = () => {
         currentOperation,
         status,
         status !== null,
-        undefined,
+        interrupted,
         operationFailed,
       ),
-    [currentOperation, status, operationFailed],
+    [currentOperation, status, interrupted, operationFailed],
   )
 
   const handleToggleExpand = () => {
@@ -376,7 +378,9 @@ export const AIStatusIndicator: React.FC = () => {
               : isCompleted
                 ? operationFailed
                   ? "Failed"
-                  : "Completed"
+                  : operationStoppedEarly
+                    ? "Stopped early"
+                    : "Completed"
                 : pendingQuestion
                   ? "Input requested"
                   : "Working..."}
@@ -432,6 +436,7 @@ export const AIStatusIndicator: React.FC = () => {
             operationHistory={currentOperation}
             status={status}
             isLive={status !== null}
+            interrupted={interrupted}
             turnFailed={operationFailed}
             onScrollNeeded={handleScrollNeeded}
           />

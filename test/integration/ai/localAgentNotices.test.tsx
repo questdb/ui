@@ -1,4 +1,5 @@
 // @vitest-environment jsdom
+import React from "react"
 import { act, waitFor } from "@testing-library/react"
 import userEvent from "@testing-library/user-event"
 import { expect, it, vi } from "vitest"
@@ -12,6 +13,7 @@ import {
   sendMessage,
   waitForAgentPrompt,
 } from "./support/chatHarness"
+import { AIStatusIndicator } from "../../../src/components/AIStatusIndicator"
 import { aiConversationStore } from "../../../src/store/aiConversations"
 import {
   LocalAgentChannel,
@@ -280,6 +282,104 @@ it.each([
       await userEvent.click(getByHook("assistant-mode-processing-collapsed"))
       expect(getByHook("assistant-mode-thinking")).toBeVisible()
       expect(fetch).not.toHaveBeenCalled()
+    } finally {
+      unregisterLocalAgentChannel(channel)
+      bridge.channel = null
+      channel.dispose()
+    }
+  },
+)
+
+it.each([
+  { stopReason: "end_turn", shown: "Completed" },
+  { stopReason: "max_tokens", shown: "Stopped early" },
+  { stopReason: "max_turn_requests", shown: "Stopped early" },
+  { stopReason: "refusal", shown: "Stopped early" },
+])(
+  "says $shown when the agent ends its reply with $stopReason, and sends the queued message",
+  async ({ stopReason, shown }) => {
+    // Given an agent that answers while another message waits
+    const sent: AgentInboundMessage[] = []
+    let deliver!: (message: AgentOutboundMessage) => void
+    const channel = new LocalAgentChannel(
+      {
+        canSendAgentMessage: () => true,
+        on: (event: string, handler: typeof deliver) => {
+          if (event === "agentMessage") deliver = handler
+          return () => undefined
+        },
+        sendAgentMessage: (message: AgentInboundMessage) => {
+          sent.push(message)
+          return true
+        },
+      } as unknown as MCPBridgeClient,
+      {
+        info: { id: "claude", label: "Mock local agent", cwd: "/tmp" },
+        onNotebookRead: vi.fn(),
+      },
+    )
+    bridge.channel = channel
+    registerLocalAgentChannel(channel)
+    const prompts = () =>
+      sent.filter((message) => message.type === "agent_prompt")
+    const endReply = async (text: string) => {
+      const { v, conversationId, turnId } = prompts().at(-1)!
+      await act(async () => {
+        deliver({
+          v,
+          conversationId,
+          turnId,
+          type: "agent_update",
+          update: { kind: "message_chunk", messageId: turnId, text },
+        })
+        deliver({
+          v,
+          conversationId,
+          turnId,
+          type: "agent_turn_end",
+          result: { outcome: "completed", stopReason, usage: null },
+        })
+        await Promise.resolve()
+      })
+    }
+    try {
+      deliver({
+        v: "0.6.0",
+        type: "agent_status",
+        state: "ready",
+        config: null,
+        error: null,
+      })
+      renderChat("openai", <AIStatusIndicator />, {
+        ...(JSON.parse(
+          fixtures.getOpenAIConfiguredSettings()["ai.assistant.settings"],
+        ) as import("../../../src/providers/LocalStorageProvider/types").AiAssistantSettings),
+        selectedModel: "local-agent",
+      })
+      await openChat()
+      await sendMessage("Show a sample query")
+      await waitForAgentPrompt(sent)
+      await sendMessage("Explain it")
+      expect(getByHook("chat-queued-message")).toBeVisible()
+
+      // When the reply ends
+      await endReply("The answer is")
+
+      // Then the queued message follows it
+      await waitFor(() => expect(prompts()).toHaveLength(2))
+      expect(queryByHook("chat-queued-message")).not.toBeInTheDocument()
+
+      // When its reply ends the same way while the chat is closed
+      await userEvent.click(getByHook("chat-window-close"))
+      await waitFor(() =>
+        expect(getByHook("ai-status-text")).toHaveTextContent("Working..."),
+      )
+      await endReply("It selects")
+
+      // Then the indicator says how it ended
+      await waitFor(() =>
+        expect(getByHook("ai-status-text")).toHaveTextContent(shown),
+      )
     } finally {
       unregisterLocalAgentChannel(channel)
       bridge.channel = null

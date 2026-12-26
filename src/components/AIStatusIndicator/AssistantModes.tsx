@@ -122,16 +122,21 @@ export const isOpenTool = (op: StatusEntry) =>
   op.args?.callId !== undefined && !hasEnded(op)
 
 // Only a tool call reports its own end: any other step ends when the next one
-// starts. Splitting a history into blocks hides the next step, so apply this
-// first.
+// starts. A notice is no step: the reason a reply stopped early follows the
+// step it cut off. Splitting a history into blocks hides the next step, so
+// apply this first.
 export const endPrecedingSteps = (
   history: OperationHistory,
-): OperationHistory =>
-  history.map((op, index) =>
-    index === history.length - 1 || op.endedAt !== undefined || isOpenTool(op)
+): OperationHistory => {
+  const lastStep = history.findLastIndex(
+    (op) => op.transcriptBlock?.kind !== "notice",
+  )
+  return history.map((op, index) =>
+    index >= lastStep || op.endedAt !== undefined || isOpenTool(op)
       ? op
       : { ...op, endedAt: history[index + 1].timestamp },
   )
+}
 
 export const hasFailedStep = (section: OperationSection) =>
   section.operations.some((op) => op.args?.failed !== undefined)
@@ -199,7 +204,8 @@ export const buildOperationSections = (
   operationHistory: OperationHistory,
   currentStatus?: AIOperationStatus | null,
   isLive?: boolean,
-  interrupted = isLive && currentStatus === AIOperationStatus.Aborted,
+  // The turn was stopped, or ended before it was done.
+  interrupted = false,
   // The turn ended with an error: a step still open then did not complete.
   turnFailed = false,
 ): OperationSection[] => {
@@ -273,6 +279,7 @@ type AssistantModesProps = {
   operationHistory: OperationHistory
   status?: AIOperationStatus | null
   isLive?: boolean
+  interrupted?: boolean
   turnFailed?: boolean
   onScrollNeeded?: () => void
 }
@@ -281,6 +288,7 @@ export const AssistantModes: React.FC<AssistantModesProps> = ({
   operationHistory,
   status,
   isLive = false,
+  interrupted = false,
   turnFailed = false,
   onScrollNeeded,
 }) => {
@@ -292,10 +300,10 @@ export const AssistantModes: React.FC<AssistantModesProps> = ({
         operationHistory,
         status,
         isLive,
-        undefined,
+        interrupted,
         turnFailed,
       ),
-    [operationHistory, status, isLive, turnFailed],
+    [operationHistory, status, isLive, interrupted, turnFailed],
   )
 
   useEffect(() => {

@@ -112,7 +112,8 @@ export type StatusArgs = {
   // history, and ending it removes it.
   transient?: boolean
   // Each of these ends the corresponding tool step. A cancelled step
-  // describes the interruption, not an execution error.
+  // describes the interruption, not an execution error. With a null status
+  // the first two end the turn the same way.
   failed?: string
   cancelled?: string
   ended?: boolean
@@ -225,6 +226,8 @@ type BaseAIStatusContextType = {
   currentOperation: OperationHistory
   // The turn these steps belong to ended with an error.
   operationFailed: boolean
+  // The agent ended it before it was done, or declined; it is no error.
+  operationStoppedEarly: boolean
   clearOperation: () => void
   aiAssistantSettings: AiAssistantSettings
 }
@@ -265,7 +268,9 @@ export const AIStatusProvider: React.FC<AIStatusProviderProps> = ({
   const status = isBlockingAIStatus(latestStatus)
     ? (currentOperation.at(-1)?.type ?? latestStatus)
     : latestStatus
-  const [operationFailed, setOperationFailed] = useState(false)
+  const [operationEnd, setOperationEnd] = useState<
+    "failed" | "stoppedEarly" | null
+  >(null)
   const abortControllerRef = useRef(new AbortController())
   const getOperationSignal = useCallback(
     () => abortControllerRef.current.signal,
@@ -419,7 +424,15 @@ export const AIStatusProvider: React.FC<AIStatusProviderProps> = ({
         abortControllerRef.current = new AbortController()
       }
       setCurrentOperation([...currentOperationRef.current])
-      setOperationFailed(newStatus === null && args?.failed !== undefined)
+      setOperationEnd(
+        newStatus !== null
+          ? null
+          : args?.failed !== undefined
+            ? "failed"
+            : args?.cancelled !== undefined
+              ? "stoppedEarly"
+              : null,
+      )
       statusRef.current = newStatus
       setLatestStatus(newStatus)
     },
@@ -493,7 +506,8 @@ export const AIStatusProvider: React.FC<AIStatusProviderProps> = ({
     apiKey,
     models,
     currentOperation,
-    operationFailed,
+    operationFailed: operationEnd === "failed",
+    operationStoppedEarly: operationEnd === "stoppedEarly",
     aiAssistantSettings,
   }
   const contextValue: AIStatusContextType =

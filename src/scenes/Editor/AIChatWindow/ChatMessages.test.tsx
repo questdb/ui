@@ -466,6 +466,19 @@ const question = step(AIOperationStatus.GeneratingResponse, 4, {
   } as StatusEntry["transcriptBlock"],
 })
 
+const thought = step(AIOperationStatus.Thinking, 2)
+const notice = step(AIOperationStatus.GeneratingResponse, 5, {
+  transcriptBlock: {
+    kind: "notice",
+    notice: {
+      severity: "warning",
+      title: "The agent reached its output limit",
+      description: null,
+    },
+  },
+})
+
+const endedEarly = { incomplete: true } as const
 const sentNow = { interrupted: "replaced", incomplete: true } as const
 const stopped = {
   interrupted: "cancelled",
@@ -604,7 +617,7 @@ it.each<{
   {
     label: "Send now in a thought",
     cut: sentNow,
-    steps: [processing, step(AIOperationStatus.Thinking, 2)],
+    steps: [processing, thought],
     mark: "row",
     states: ["done", "open"],
   },
@@ -666,6 +679,33 @@ it.each<{
     steps: [processing, openPlan, answerText(4)],
     mark: "none",
     states: ["done", "done", "open"],
+  },
+  {
+    label: "a notice after the agent's limit in a thought",
+    cut: endedEarly,
+    steps: [processing, thought, notice],
+    mark: "none",
+    states: ["open", "done", "open"],
+  },
+  {
+    label: "a notice after the agent's limit in the text",
+    cut: endedEarly,
+    steps: [processing, thought, answerText(4), notice],
+    mark: "none",
+    states: ["done", "done", "done"],
+  },
+  {
+    label: "a notice after the agent's limit with items of its plan left",
+    cut: endedEarly,
+    steps: [processing, openPlan, answerText(4), notice],
+    mark: "none",
+    states: ["open", "done", "open"],
+  },
+  {
+    label: "nothing: the reply finished after a thought and a notice",
+    steps: [processing, thought, notice],
+    mark: "none",
+    states: ["done", "done", "done"],
   },
   {
     label: "nothing: the reply finished",

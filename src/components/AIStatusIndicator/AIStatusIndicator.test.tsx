@@ -29,7 +29,7 @@ const turn = vi.hoisted(() => ({
   questions: [] as AgentQuestionMessage[],
   history: [] as OperationHistory,
   operationId: 1,
-  ended: null as "completed" | "failed" | null,
+  ended: null as "completed" | "failed" | "stoppedEarly" | null,
   openChatWindow: (_conversationId: string) => undefined as void,
 }))
 vi.mock("../../providers/EditorProvider", () => ({
@@ -60,6 +60,7 @@ vi.mock("../../providers/AIStatusProvider", async (importOriginal) => {
       status: turn.ended ? null : (turn.history.at(-1)?.type ?? null),
       operationId: turn.operationId,
       operationFailed: turn.ended === "failed",
+      operationStoppedEarly: turn.ended === "stoppedEarly",
       currentOperation: turn.history,
       abortOperation: () => undefined,
       clearOperation: () => undefined,
@@ -197,6 +198,22 @@ describe("the state of a plan and of the turn", () => {
     expect(getHook("ai-status-text")).toHaveTextContent("Failed")
     expect(icons("Completed")).toBe(0)
     expect(icons("Failed")).toBe(2)
+  })
+
+  it("says Stopped early, not Completed, when the agent ended the reply early", () => {
+    // Given a reply that the agent cut off in its text
+    turn.ended = "stoppedEarly"
+    turn.history = [
+      { type: AIOperationStatus.GeneratingResponse, timestamp: 1 },
+    ]
+
+    // When
+    const icons = show()
+
+    // Then the text and its last step agree
+    expect(getHook("ai-status-text")).toHaveTextContent("Stopped early")
+    expect(icons("Completed")).toBe(0)
+    expect(icons("Not finished")).toBe(2)
   })
 })
 
