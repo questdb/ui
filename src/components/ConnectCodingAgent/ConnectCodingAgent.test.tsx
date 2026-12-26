@@ -12,7 +12,11 @@ import {
   renderAISettings,
 } from "../SetupAIAssistant/test/setupHarness"
 import { EXPECTED_MCP_VERSION } from "../../utils/mcp/protocolVersion"
-import type { MCPBridgeClientStatus } from "../../utils/mcp/MCPBridgeClient"
+import {
+  CONNECTED_ELSEWHERE_ERROR,
+  type MCPBridgeClientStatus,
+} from "../../utils/mcp/MCPBridgeClient"
+import { mcpClientOf, type McpClient } from "../../utils/mcp/mcpClients"
 import { StoreKey } from "../../utils/localStorage/types"
 import { connectCommandOf, consoleUrlOf } from "./connectCommand"
 import { ConnectCodingAgentDialog } from "./ConnectCodingAgentDialog"
@@ -24,6 +28,8 @@ import type { PendingPairAgent } from "../../utils/mcp/mcpBridgeStorage"
 const offlineBridge = vi.hoisted(() => ({
   pairedAgent: null as PendingPairAgent | null,
   status: null as MCPBridgeClientStatus | null,
+  lastError: null as string | null,
+  mcpClient: null as McpClient | null,
 }))
 vi.mock("../../providers/MCPBridgeProvider", async (importOriginal) => {
   const actual =
@@ -35,6 +41,10 @@ vi.mock("../../providers/MCPBridgeProvider", async (importOriginal) => {
       if (!offlineBridge.pairedAgent && !offlineBridge.status) return outside
       return {
         ...outside,
+        url: "ws://127.0.0.1:1",
+        token: "key",
+        lastError: offlineBridge.lastError,
+        mcpClient: offlineBridge.mcpClient,
         ...(offlineBridge.status ? { status: offlineBridge.status } : {}),
         ...(offlineBridge.pairedAgent
           ? {
@@ -50,6 +60,8 @@ vi.mock("../../providers/MCPBridgeProvider", async (importOriginal) => {
 beforeEach(() => {
   offlineBridge.pairedAgent = null
   offlineBridge.status = null
+  offlineBridge.lastError = null
+  offlineBridge.mcpClient = null
 })
 
 const thisConsole = () => consoleUrlOf(window.location)
@@ -251,6 +263,46 @@ describe("connecting a coding agent", () => {
       connectCommandOf(thisConsole(), "npx"),
     )
   })
+
+  it.each([
+    {
+      mode: "chat",
+      pairedAgent: { id: "claude", label: "Claude Code", cwd: "/tmp" },
+    },
+    { mode: "terminal", pairedAgent: null },
+  ])(
+    "only says where a $mode agent is that another browser tab has",
+    ({ mode, pairedAgent }) => {
+      // Given a duplicated tab whose agent stays connected to the first one
+      offlineBridge.status = "disconnected"
+      offlineBridge.lastError = CONNECTED_ELSEWHERE_ERROR
+      offlineBridge.pairedAgent = pairedAgent
+      offlineBridge.mcpClient =
+        mode === "terminal" ? mcpClientOf("claude-code") : null
+
+      // When
+      renderComponent(
+        <ConnectCodingAgentDialog
+          open
+          onOpenChange={vi.fn()}
+          chatAgent={null}
+        />,
+      )
+
+      // Then nothing asks to start an agent
+      const dialog = screen.getByRole("alertdialog")
+      expect(dialog).toHaveAccessibleName("Claude Code in another tab")
+      expect(dialog).toHaveAccessibleDescription(
+        "Claude Code is connected in another browser tab. Disconnect it there, then connect it here.",
+      )
+      expect(within(dialog).queryByRole("code")).not.toBeInTheDocument()
+      expect(
+        within(dialog)
+          .getAllByRole("button")
+          .map((button) => button.textContent),
+      ).toEqual(["Try again", "Close"])
+    },
+  )
 
   it("auto-closes when the bridge transitions to connected while open", () => {
     // Given the dialog is open while disconnected

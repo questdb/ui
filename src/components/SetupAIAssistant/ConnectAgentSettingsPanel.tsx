@@ -1,6 +1,10 @@
 import React, { useEffect, useState } from "react"
 import styled from "styled-components"
-import { AgentRestartInstructions } from "../../scenes/Footer/MCPBridgeStatus/ChatAgentPopover"
+import {
+  AgentRestartInstructions,
+  RetryAgentButton,
+} from "../../scenes/Footer/MCPBridgeStatus/ChatAgentPopover"
+import type { AgentStatus } from "../../scenes/Footer/MCPBridgeStatus/agentStatus"
 import { CopyableCommand } from "../../scenes/Footer/MCPBridgeStatus/CopyableCommand"
 import {
   connectCommandOf,
@@ -9,7 +13,6 @@ import {
 import { AGENT_VALUE } from "../ConnectCodingAgent/copy"
 import { TextButton } from "../TextButton"
 import { useMCPBridge } from "../../providers/MCPBridgeProvider"
-import type { MCPBridgeClientStatus } from "../../utils/mcp/MCPBridgeClient"
 import type { PendingPairAgent } from "../../utils/mcp/mcpBridgeStorage"
 import { chatAgentNames } from "../../utils/localAgent/chatAgents"
 import { trackEvent } from "../../modules/ConsoleEventTracker"
@@ -70,66 +73,53 @@ const trackCopy = () =>
   void trackEvent(ConsoleEvent.LOCAL_AGENT_COMMAND_COPY, { source: "settings" })
 
 type ConnectAgentSettingsPanelProps = {
-  pairedAgent?: PendingPairAgent | null
-  bridgeStatus?: MCPBridgeClientStatus
+  pairedAgent: PendingPairAgent | null
+  agentStatus: AgentStatus
 }
 
 export const ConnectAgentSettingsPanel = ({
-  pairedAgent: pairedAgentProp,
-  bridgeStatus: bridgeStatusProp,
-}: ConnectAgentSettingsPanelProps = {}) => {
-  const {
-    mcpClient,
-    pairedAgent: bridgePairedAgent,
-    status: liveStatus,
-  } = useMCPBridge()
-  const pairedAgent =
-    (pairedAgentProp !== undefined ? pairedAgentProp : bridgePairedAgent) ??
-    null
-  const status = bridgeStatusProp ?? liveStatus
+  pairedAgent,
+  agentStatus,
+}: ConnectAgentSettingsPanelProps) => {
+  const { mcpClient } = useMCPBridge()
   const [connectAnother, setConnectAnother] = useState(false)
+  const { label, chatLede, inAnotherTab } = agentStatus
+  const isOffline = agentStatus.tone === "error"
 
   useEffect(() => {
     setConnectAnother(false)
-  }, [pairedAgent?.id, pairedAgent?.label, pairedAgent?.cwd, status])
+  }, [pairedAgent?.id, pairedAgent?.cwd, label])
 
-  if (pairedAgent && status !== "disconnected") {
-    const names = chatAgentNames(pairedAgent.label)
+  if (inAnotherTab || (pairedAgent && !connectAnother)) {
     return (
       <Panel data-hook="ai-settings-connect-agent">
         <Intro>
-          <Title>{pairedAgent.label} connecting…</Title>
-          <Lede>Connecting to {names.inline} on your computer.</Lede>
+          <Title>{label}</Title>
+          <Lede>{chatLede}</Lede>
         </Intro>
-      </Panel>
-    )
-  }
-
-  if (pairedAgent && status === "disconnected" && !connectAnother) {
-    const names = chatAgentNames(pairedAgent.label)
-    return (
-      <Panel data-hook="ai-settings-connect-agent">
-        <Intro>
-          <Title>{pairedAgent.label} disconnected</Title>
-          <Lede>
-            {names.subject} is no longer connected. Start it again in the same
-            workspace, or connect a different agent.
-          </Lede>
-        </Intro>
-        <Field>
-          <AgentRestartInstructions
-            agentInfo={pairedAgent}
-            onCopy={trackCopy}
-            labelAs={FieldLabel}
-          />
-        </Field>
-        <SwitchAgentButton
-          type="button"
-          onClick={() => setConnectAnother(true)}
-          data-hook="ai-settings-connect-different-agent"
-        >
-          Connect a different agent
-        </SwitchAgentButton>
+        {inAnotherTab ? (
+          <RetryAgentButton />
+        ) : (
+          pairedAgent &&
+          isOffline && (
+            <>
+              <Field>
+                <AgentRestartInstructions
+                  agentInfo={pairedAgent}
+                  onCopy={trackCopy}
+                  labelAs={FieldLabel}
+                />
+              </Field>
+              <SwitchAgentButton
+                type="button"
+                onClick={() => setConnectAnother(true)}
+                data-hook="ai-settings-connect-different-agent"
+              >
+                Connect a different agent
+              </SwitchAgentButton>
+            </>
+          )
+        )}
       </Panel>
     )
   }
@@ -145,7 +135,7 @@ export const ConnectAgentSettingsPanel = ({
     <Panel data-hook="ai-settings-connect-agent">
       <Intro>
         <Title>Use your agent in the AI Assistant</Title>
-        <Lede>{AGENT_VALUE}</Lede>
+        <Lede>{pairedAgent ? AGENT_VALUE : chatLede}</Lede>
       </Intro>
       <Field>
         <FieldLabel>

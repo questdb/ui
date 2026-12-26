@@ -8,7 +8,6 @@ import {
   useLocalAgent,
   useLocalAgentChannel,
 } from "../../../utils/localAgent/LocalAgentContext"
-import { CONNECTED_ELSEWHERE_ERROR } from "../../../utils/mcp/MCPBridgeClient"
 import {
   normalizePermissions,
   type Permissions,
@@ -24,7 +23,11 @@ import {
 import { CommandChannelSwitch } from "../../../components/ConnectCodingAgent/parts"
 import type { AgentChanges } from "./useAgentChanges"
 import { deriveTone } from "./tone"
-import { chatAgentNames, chatAgentStatusOf } from "./agentStatus"
+import {
+  chatAgentNames,
+  chatAgentStatusOf,
+  REMOVE_FROM_TAB,
+} from "./agentStatus"
 import { AgentUpgradeNotice } from "./AgentUpgradeNotice"
 import { CopyableCommand } from "./CopyableCommand"
 import { PermissionsSection } from "./PermissionsSection"
@@ -66,6 +69,15 @@ const RetryButton = styled(Button)`
   margin-top: 0.4rem;
 `
 
+export const RetryAgentButton = () => {
+  const { retry } = useMCPBridge()
+  return (
+    <RetryButton variant="secondary" onClick={retry}>
+      Try again
+    </RetryButton>
+  )
+}
+
 export const AgentRestartInstructions = ({
   agentInfo,
   onCopy,
@@ -75,7 +87,6 @@ export const AgentRestartInstructions = ({
   onCopy?: () => void
   labelAs?: React.ElementType
 }) => {
-  const { lastError, retry } = useMCPBridge()
   // Pairing identifies the agent and workspace, not how it was launched.
   const [channel, setChannel] = useState<CommandChannel>("npx")
   const names = chatAgentNames(agentInfo.label)
@@ -86,17 +97,6 @@ export const AgentRestartInstructions = ({
     agentInfo.cwd,
     channel,
   )
-  // The agent still runs, so starting it again would add a second one.
-  if (lastError === CONNECTED_ELSEWHERE_ERROR) {
-    return (
-      <>
-        <span>{lastError}</span>
-        <RetryButton variant="secondary" onClick={retry}>
-          Try again
-        </RetryButton>
-      </>
-    )
-  }
   if (!restart) {
     return (
       <span>
@@ -144,6 +144,7 @@ export const ChatAgentPopover = forwardRef<HTMLDivElement, Props>(
       agent,
       bridgeTone,
       versionMismatch,
+      lastError,
     })
     const preset = chatAgentOf(agentInfo)
     const isConnected = status === "connected"
@@ -190,6 +191,7 @@ export const ChatAgentPopover = forwardRef<HTMLDivElement, Props>(
                       agent,
                       bridgeTone,
                       versionMismatch: null,
+                      lastError,
                     }).description
                   : agentStatus.description}
               </Lede>
@@ -228,7 +230,7 @@ export const ChatAgentPopover = forwardRef<HTMLDivElement, Props>(
         {status !== "connecting" &&
           status !== "reconnecting" &&
           versionMismatch !== "major" &&
-          lastError !== CONNECTED_ELSEWHERE_ERROR &&
+          !agentStatus.inAnotherTab &&
           (lastError || (status === "disconnected" && retryAttempt > 0)) && (
             <StatusRow
               $tone="danger"
@@ -261,7 +263,11 @@ export const ChatAgentPopover = forwardRef<HTMLDivElement, Props>(
           <StatusRow $tone="info" data-hook="agent-popover-reconnect">
             <ChatsCircleIcon size={16} weight="duotone" />
             <StatusText>
-              <AgentRestartInstructions agentInfo={agentInfo} />
+              {agentStatus.inAnotherTab ? (
+                <RetryAgentButton />
+              ) : (
+                <AgentRestartInstructions agentInfo={agentInfo} />
+              )}
             </StatusText>
           </StatusRow>
         )}
@@ -275,7 +281,7 @@ export const ChatAgentPopover = forwardRef<HTMLDivElement, Props>(
               onClick={disconnectAgent}
               dataHook="agent-popover-disconnect"
             >
-              Disconnect
+              {agentStatus.inAnotherTab ? REMOVE_FROM_TAB : "Disconnect"}
             </Button>
           )}
           <RightActions>

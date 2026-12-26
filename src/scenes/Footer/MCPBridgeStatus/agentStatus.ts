@@ -2,19 +2,11 @@ import type { LocalAgentSnapshot } from "../../../utils/localAgent/localAgentCha
 import type { BridgeVersionMismatch } from "../../../utils/mcp/protocolVersion"
 import type { McpClient } from "../../../utils/mcp/mcpClients"
 import { chatAgentNames } from "../../../utils/localAgent/chatAgents"
-import type { Tone } from "./tone"
-
-const AGENT_TONES = {
-  ready: "connected",
-  starting: "connecting",
-  error: "warning",
-} as const satisfies Record<LocalAgentSnapshot["state"], Tone>
-
-const AGENT_STATE_WORDS = {
-  ready: "connected",
-  starting: "starting…",
-  error: "unavailable",
-} as const satisfies Record<LocalAgentSnapshot["state"], string>
+import { CONNECTED_ELSEWHERE_ERROR } from "../../../utils/mcp/MCPBridgeClient"
+import type { PendingPairAgent } from "../../../utils/mcp/mcpBridgeStorage"
+import type { MCPBridgeContextValue } from "../../../providers/MCPBridgeProvider"
+import { AGENT_VALUE } from "../../../components/ConnectCodingAgent/copy"
+import { deriveTone, type Tone } from "./tone"
 
 export type AgentStatus = {
   tone: Tone
@@ -22,6 +14,30 @@ export type AgentStatus = {
   label: string
   // The pill's tooltip, and the popover's description.
   description: string
+  // The status in the settings, which are about the chat.
+  chatStatus: string
+  // What the settings and the connect dialog say: how to chat here.
+  chatLede: string
+  // The agent still runs, so nothing may ask to start it again.
+  inAnotherTab: boolean
+}
+
+// "Disconnect" would read as ending the other tab's connection.
+export const REMOVE_FROM_TAB = "Remove from this tab"
+
+const inAnotherTabStatus = (names: {
+  label: string
+  subject: string
+}): AgentStatus => {
+  const text = `${names.subject} is connected in another browser tab. Disconnect it there, then connect it here.`
+  return {
+    tone: "error",
+    label: `${names.label} in another tab`,
+    description: text,
+    chatStatus: "In another tab",
+    chatLede: text,
+    inAnotherTab: true,
+  }
 }
 
 // Chat mode: what the console shows of the agent the user chats with in the
@@ -32,55 +48,90 @@ export const chatAgentStatusOf = ({
   agent,
   bridgeTone,
   versionMismatch,
+  lastError,
 }: {
   agentLabel: string
   agent: LocalAgentSnapshot | null
   bridgeTone: Tone
   versionMismatch: BridgeVersionMismatch | null
+  lastError: string | null
 }): AgentStatus => {
   const names = chatAgentNames(agentLabel)
+  const status = (
+    tone: Tone,
+    label: string,
+    chatStatus: string,
+    description: string,
+    chatLede = description,
+  ): AgentStatus => ({
+    tone,
+    label: `${agentLabel} ${label}`,
+    description,
+    chatStatus,
+    chatLede,
+    inAnotherTab: false,
+  })
+  const offline = (label: string, chatStatus: string, description: string) =>
+    status(
+      "error",
+      label,
+      chatStatus,
+      description,
+      `${description} Start it again in the same workspace, or connect a different agent.`,
+    )
   if (versionMismatch === "major") {
-    return {
-      tone: "error",
-      label: `${agentLabel} needs an update`,
-      description: `${names.subject} runs a version this console does not support.`,
-    }
+    return offline(
+      "needs an update",
+      "Needs an update",
+      `${names.subject} runs a version this console does not support.`,
+    )
   }
   if (bridgeTone === "error" || bridgeTone === "idle") {
-    return {
-      tone: "error",
-      label: `${agentLabel} disconnected`,
-      description: `${names.subject} is no longer connected.`,
-    }
+    return lastError === CONNECTED_ELSEWHERE_ERROR
+      ? inAnotherTabStatus(names)
+      : offline(
+          "disconnected",
+          "Disconnected",
+          `${names.subject} is no longer connected.`,
+        )
   }
   if (bridgeTone === "connecting" || !agent) {
-    return {
-      tone: "connecting",
-      label: `${agentLabel} connecting…`,
-      description: `Connecting to ${names.inline} on your computer.`,
-    }
+    return status(
+      "connecting",
+      "connecting…",
+      "Connecting",
+      `Connecting to ${names.inline} on your computer.`,
+    )
   }
-  if (agent.state === "error") {
-    return {
-      tone: AGENT_TONES.error,
-      label: `${agentLabel} ${AGENT_STATE_WORDS.error}`,
-      description: agent.error ?? `${names.subject} is unavailable.`,
-    }
-  }
-  if (versionMismatch === "minor" && agent.state === "ready") {
-    return {
-      tone: "warning",
-      label: `${agentLabel} connected`,
-      description: `${names.subject} is connected, but runs a different version than this console expects.`,
-    }
-  }
-  return {
-    tone: AGENT_TONES[agent.state],
-    label: `${agentLabel} ${AGENT_STATE_WORDS[agent.state]}`,
-    description:
-      agent.state === "starting"
-        ? `${names.subject} is starting on your computer.`
-        : `${names.subject} works in the AI Assistant.`,
+  switch (agent.state) {
+    case "error":
+      return status(
+        "warning",
+        "unavailable",
+        "Unavailable",
+        agent.error ?? `${names.subject} is unavailable.`,
+      )
+    case "starting":
+      return status(
+        "connecting",
+        "starting…",
+        "Starting",
+        `${names.subject} is starting on your computer.`,
+      )
+    case "ready":
+      return versionMismatch === "minor"
+        ? status(
+            "warning",
+            "connected",
+            "Connected",
+            `${names.subject} is connected, but runs a different version than this console expects.`,
+          )
+        : status(
+            "connected",
+            "connected",
+            "Connected",
+            `${names.subject} works in the AI Assistant.`,
+          )
   }
 }
 
@@ -101,51 +152,105 @@ export const mcpAgentStatusOf = ({
   tone,
   client,
   versionMismatch,
+  lastError,
 }: {
   tone: Tone
   client: McpClient | null
   versionMismatch: BridgeVersionMismatch | null
+  lastError: string | null
 }): AgentStatus => {
   const names = mcpAgentNames(client)
+  const status = (
+    label: string,
+    chatStatus: string,
+    description: string,
+    chatLede = AGENT_VALUE,
+  ): AgentStatus => ({
+    tone: versionMismatch === "major" ? "error" : tone,
+    label,
+    description,
+    chatStatus,
+    chatLede,
+    inAnotherTab: false,
+  })
   if (versionMismatch === "major") {
-    return {
-      tone: "error",
-      label: `${names.label} needs an update`,
-      description: `${names.subject} runs a version this console does not support.`,
-    }
+    return status(
+      `${names.label} needs an update`,
+      "Needs an update",
+      `${names.subject} runs a version this console does not support.`,
+    )
   }
   switch (tone) {
     case "idle":
-      return {
-        tone,
-        label: "Connect agent",
-        description: "Connect your coding agent to this console.",
-      }
+      return status(
+        "Connect agent",
+        "Not connected",
+        "Connect your coding agent to this console.",
+      )
     case "connecting":
-      return {
-        tone,
-        label: `${names.label} connecting…`,
-        description: `Connecting to ${names.inline}.`,
-      }
+      return status(
+        `${names.label} connecting…`,
+        "Connecting",
+        `Connecting to ${names.inline}.`,
+      )
     case "connected":
-      return {
-        tone,
-        label: `${names.label} connected`,
-        description: `${names.subject} works from your terminal.`,
-      }
+      return status(
+        `${names.label} connected`,
+        "Not connected",
+        `${names.subject} works from your terminal.`,
+      )
     case "warning":
-      return {
-        tone,
-        label: `${names.label} connected`,
-        description: `${names.subject} is connected, but runs a different version than this console expects.`,
-      }
+      return status(
+        `${names.label} connected`,
+        "Not connected",
+        `${names.subject} is connected, but runs a different version than this console expects.`,
+      )
     case "error":
-      return {
-        tone,
-        label: `${names.label} disconnected`,
-        description: `${names.subject} is no longer connected.`,
-      }
+      return lastError === CONNECTED_ELSEWHERE_ERROR
+        ? inAnotherTabStatus(names)
+        : status(
+            `${names.label} disconnected`,
+            "Disconnected",
+            `${names.subject} is no longer connected.`,
+          )
   }
+}
+
+export const NO_AGENT_STATUS = mcpAgentStatusOf({
+  tone: "idle",
+  client: null,
+  versionMismatch: null,
+  lastError: null,
+})
+
+// The agent of this tab in either mode, for the surfaces that show both.
+export const agentStatusOf = (
+  bridge: Pick<
+    MCPBridgeContextValue,
+    | "status"
+    | "url"
+    | "token"
+    | "versionMismatch"
+    | "lastError"
+    | "pairedAgent"
+    | "mcpClient"
+  >,
+  agent: LocalAgentSnapshot | null,
+): AgentStatus & { chatAgent: PendingPairAgent | null } => {
+  const { versionMismatch, lastError, pairedAgent, mcpClient } = bridge
+  const paired = !!(bridge.url && bridge.token)
+  const tone = deriveTone(paired, bridge.status, versionMismatch)
+  const chatAgent = paired ? (agent?.info ?? pairedAgent) : null
+  const status = chatAgent?.label
+    ? chatAgentStatusOf({
+        agentLabel: chatAgent.label,
+        agent,
+        bridgeTone: tone,
+        versionMismatch,
+        lastError,
+      })
+    : mcpAgentStatusOf({ tone, client: mcpClient, versionMismatch, lastError })
+  return { ...status, chatAgent }
 }
 
 export { chatAgentNames }

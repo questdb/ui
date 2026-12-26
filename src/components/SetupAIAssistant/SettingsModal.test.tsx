@@ -20,7 +20,10 @@ import { LOCAL_AGENT_MODEL } from "../../utils/localAgent/localAgentModel"
 import { Button } from "../Button"
 import { SettingsModal } from "./SettingsModal"
 import { EXPECTED_MCP_VERSION } from "../../utils/mcp/protocolVersion"
-import type { MCPBridgeClientStatus } from "../../utils/mcp/MCPBridgeClient"
+import {
+  CONNECTED_ELSEWHERE_ERROR,
+  type MCPBridgeClientStatus,
+} from "../../utils/mcp/MCPBridgeClient"
 import type { PendingPairAgent } from "../../utils/mcp/mcpBridgeStorage"
 import type { Permissions } from "../../utils/tools/permissions"
 
@@ -30,6 +33,7 @@ const agentBridge = vi.hoisted(() => ({
   permissions: null as Permissions | null,
   pairedAgent: null as PendingPairAgent | null,
   status: null as MCPBridgeClientStatus | null,
+  lastError: null as string | null,
   setPermissions: vi.fn(),
   disconnect: vi.fn(),
 }))
@@ -43,7 +47,14 @@ vi.mock("../../providers/MCPBridgeProvider", async (importOriginal) => {
       return {
         ...outside,
         disconnect: agentBridge.disconnect,
-        ...(agentBridge.status ? { status: agentBridge.status } : {}),
+        ...(agentBridge.status
+          ? {
+              status: agentBridge.status,
+              url: "ws://127.0.0.1:1",
+              token: "key",
+              lastError: agentBridge.lastError,
+            }
+          : {}),
         ...(agentBridge.permissions
           ? {
               permissions: agentBridge.permissions,
@@ -62,6 +73,7 @@ beforeEach(() => {
   agentBridge.permissions = null
   agentBridge.pairedAgent = null
   agentBridge.status = null
+  agentBridge.lastError = null
   agentBridge.setPermissions.mockReset()
   agentBridge.disconnect.mockReset()
 })
@@ -303,6 +315,7 @@ describe("the coding agent tab", () => {
   it("stages agent disconnect until Save Settings and discards it on Cancel or Escape", async () => {
     // Given a connected agent with Write permissions and a configured OpenAI provider
     modelServer().reply = () => Response.json({ data: [] })
+    agentBridge.status = "connected"
     agentBridge.permissions = {
       grantSchemaAccess: true,
       read: true,
@@ -426,6 +439,40 @@ describe("the coding agent tab", () => {
       expect(queryByHook("ai-settings-connect-agent")).not.toBeInTheDocument()
       expect(getByHook("ai-settings-api-key")).toBeVisible()
     }
+  })
+
+  it("says that another browser tab has the agent, and removes it only from this one", async () => {
+    // Given a duplicated tab whose agent stays connected to the first one
+    modelServer().reply = () => Response.json({ data: [] })
+    agentBridge.pairedAgent = { id: "codex", label: "Codex", cwd: "/tmp/work" }
+    agentBridge.status = "disconnected"
+    agentBridge.lastError = CONNECTED_ELSEWHERE_ERROR
+
+    // When
+    renderAISettings(<ReopenableSettings />, {
+      ...configuredOpenAI,
+      selectedModel: LOCAL_AGENT_MODEL,
+    })
+
+    // Then the tab and its panel say so, without a command
+    expect(getByHook("ai-settings-provider-local-agent")).toHaveTextContent(
+      "CodexIn another tab",
+    )
+    expect(getByHook("ai-settings-connect-agent")).toHaveTextContent(
+      /^Codex in another tabCodex is connected in another browser tab\. Disconnect it there, then connect it here\.Try again$/,
+    )
+
+    // When the user removes it here
+    const remove = getByHook("ai-settings-disconnect-agent")
+    expect(remove).toHaveTextContent("Remove from this tab")
+    await userEvent.click(remove)
+    expect(getByHook("ai-settings-provider-local-agent")).toHaveTextContent(
+      "AgentNot connected",
+    )
+    await userEvent.click(getByHook("ai-settings-save"))
+
+    // Then
+    expect(agentBridge.disconnect).toHaveBeenCalledTimes(1)
   })
 
   it("shows the offline agent name, switch-agent option, and staged disconnect in Settings", async () => {

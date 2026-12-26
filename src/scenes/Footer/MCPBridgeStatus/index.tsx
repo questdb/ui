@@ -11,7 +11,7 @@ import {
 import { useMCPBridge } from "../../../providers/MCPBridgeProvider"
 import { McpAgentPopover } from "./McpAgentPopover"
 import { ChatAgentPopover } from "./ChatAgentPopover"
-import { chatAgentStatusOf, mcpAgentStatusOf } from "./agentStatus"
+import { agentStatusOf } from "./agentStatus"
 import { AgentChangesPopper } from "./AgentChangesPopper"
 import { useAgentChanges } from "./useAgentChanges"
 import { Tone, accentColor, deriveTone, pillSuffix } from "./tone"
@@ -170,25 +170,15 @@ const Announcer = styled.span`
 `
 
 export const MCPBridgeStatus: React.FC = () => {
-  const { status, url, token, versionMismatch, pairedAgent, mcpClient } =
-    useMCPBridge()
+  const bridge = useMCPBridge()
+  const { status, url, token, versionMismatch, mcpClient } = bridge
   const [popoverOpen, setPopoverOpen] = useState(false)
   const [anchorEl, setAnchorEl] = useState<HTMLDivElement | null>(null)
   const agentChanges = useAgentChanges()
-  const localAgent = useLocalAgent()
+  const agentStatus = agentStatusOf(bridge, useLocalAgent())
+  const { chatAgent, tone } = agentStatus
   const paired = !!(url && token)
   const bridgeTone = deriveTone(paired, status, versionMismatch)
-  const chatAgent = paired ? (localAgent?.info ?? pairedAgent) : null
-  const chatAgentLabel = chatAgent?.label
-  const agentStatus = chatAgentLabel
-    ? chatAgentStatusOf({
-        agentLabel: chatAgentLabel,
-        agent: localAgent,
-        bridgeTone,
-        versionMismatch,
-      })
-    : mcpAgentStatusOf({ tone: bridgeTone, client: mcpClient, versionMismatch })
-  const tone = agentStatus.tone
 
   let label = agentStatus.label
   let title = `${agentStatus.description} ${

@@ -16,7 +16,11 @@ import {
 } from "../../providers/MCPBridgeProvider/consentDialogParts"
 import { CopyableCommand } from "../../scenes/Footer/MCPBridgeStatus/CopyableCommand"
 import { DisclosureToggle } from "../../scenes/Footer/MCPBridgeStatus/popoverParts"
-import { AgentRestartInstructions } from "../../scenes/Footer/MCPBridgeStatus/ChatAgentPopover"
+import {
+  AgentRestartInstructions,
+  RetryAgentButton,
+} from "../../scenes/Footer/MCPBridgeStatus/ChatAgentPopover"
+import { agentStatusOf } from "../../scenes/Footer/MCPBridgeStatus/agentStatus"
 import {
   connectCommandOf,
   consoleUrlOf,
@@ -91,10 +95,13 @@ export const ConnectCodingAgentDialog = ({
   // A paired chat agent that went offline is started again with its agent
   // and workspace, as the footer and the settings do, whichever button
   // opened this dialog — unless the user chooses to connect a different one.
-  const { pairedAgent, status } = useMCPBridge()
+  const bridge = useMCPBridge()
+  const { pairedAgent, status } = bridge
   const localAgent = useLocalAgent()
+  const { label, chatLede, inAnotherTab } = agentStatusOf(bridge, localAgent)
   const offlineAgent = status === "disconnected" ? (pairedAgent ?? null) : null
-  const showOfflineRestart = Boolean(offlineAgent) && !connectAnother
+  const showOfflineRestart =
+    Boolean(offlineAgent) && !connectAnother && !inAnotherTab
   const agentName =
     showOfflineRestart && offlineAgent
       ? chatAgentNames(offlineAgent.label).inline
@@ -140,22 +147,24 @@ export const ConnectCodingAgentDialog = ({
               <ChatsCircleIcon size={28} weight="duotone" />
             </IconBadge>
             <Title>
-              {showOfflineRestart
-                ? `Start ${agentName} again`
-                : `Use ${agentName} in the AI Assistant`}
+              {inAnotherTab
+                ? label
+                : showOfflineRestart
+                  ? `Start ${agentName} again`
+                  : `Use ${agentName} in the AI Assistant`}
             </Title>
             <Description asChild>
               <Lede>
-                {showOfflineRestart && offlineAgent
-                  ? `${chatAgentNames(offlineAgent.label).subject} is no longer connected. Start it again in the same workspace, or connect a different agent.`
-                  : AGENT_VALUE}
+                {inAnotherTab || showOfflineRestart ? chatLede : AGENT_VALUE}
               </Lede>
             </Description>
           </Hero>
 
           <Body>
             <Field>
-              {showOfflineRestart && offlineAgent ? (
+              {inAnotherTab ? (
+                <RetryAgentButton />
+              ) : showOfflineRestart && offlineAgent ? (
                 <AgentRestartInstructions
                   agentInfo={offlineAgent}
                   labelAs={FieldLabel}
@@ -181,7 +190,7 @@ export const ConnectCodingAgentDialog = ({
                 </>
               )}
             </Field>
-            {offlineAgent && (
+            {offlineAgent && !inAnotherTab && (
               <DisclosureToggle
                 type="button"
                 onClick={() => setConnectAnother((value) => !value)}
@@ -196,15 +205,17 @@ export const ConnectCodingAgentDialog = ({
                   : `Start ${chatAgentNames(offlineAgent.label).inline} again`}
               </DisclosureToggle>
             )}
-            <DisclosureToggle
-              type="button"
-              aria-expanded={showTroubles}
-              onClick={() => setShowTroubles(!showTroubles)}
-              data-hook="connect-agent-troubles-toggle"
-            >
-              Having trouble?
-            </DisclosureToggle>
-            {showTroubles && (
+            {!inAnotherTab && (
+              <DisclosureToggle
+                type="button"
+                aria-expanded={showTroubles}
+                onClick={() => setShowTroubles(!showTroubles)}
+                data-hook="connect-agent-troubles-toggle"
+              >
+                Having trouble?
+              </DisclosureToggle>
+            )}
+            {!inAnotherTab && showTroubles && (
               <Troubles data-hook="connect-agent-troubles">
                 <li>
                   <strong>npx: command not found</strong>: install Node.js from{" "}

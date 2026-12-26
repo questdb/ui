@@ -13,14 +13,19 @@ import { Provider } from "react-redux"
 import { createStore } from "redux"
 import { LocalStorageProvider } from "../../../src/providers/LocalStorageProvider"
 import { AIConversationProvider } from "../../../src/providers/AIConversationProvider"
-import { MCPBridgeProvider } from "../../../src/providers/MCPBridgeProvider"
+import {
+  MCPBridgeProvider,
+  useMCPBridge,
+} from "../../../src/providers/MCPBridgeProvider"
 import { SettingContext } from "../../../src/providers/SettingsProvider/context"
 import { ReleaseIntroProvider } from "../../../src/components/ReleaseIntro"
 import { ConnectAgentSettingsPanel } from "../../../src/components/SetupAIAssistant/ConnectAgentSettingsPanel"
 import { MCPBridgeStatus } from "../../../src/scenes/Footer/MCPBridgeStatus"
+import { agentStatusOf } from "../../../src/scenes/Footer/MCPBridgeStatus/agentStatus"
 import rootReducer from "../../../src/store/reducers"
 import { emitAgentEdit } from "../../../src/utils/notebooks/agentActivity"
 import { CHAT_AGENTS } from "../../../src/utils/localAgent/chatAgents"
+import { useLocalAgent } from "../../../src/utils/localAgent/LocalAgentContext"
 import { getLocalAgentChannel } from "../../../src/utils/localAgent/localAgentChannel"
 import { MAX_RECONNECT_ATTEMPTS } from "../../../src/utils/mcp/MCPBridgeClient"
 import { readPendingPair } from "../../../src/utils/mcp/mcpBridgeStorage"
@@ -47,6 +52,16 @@ vi.mock("../../../src/components/ReleaseIntro/MarketsDeskPreview", () => ({
 }))
 const win = window as unknown as BridgeTestWindow
 
+const AgentSettings = () => {
+  const bridge = useMCPBridge()
+  return (
+    <ConnectAgentSettingsPanel
+      pairedAgent={bridge.pairedAgent}
+      agentStatus={agentStatusOf(bridge, useLocalAgent())}
+    />
+  )
+}
+
 const openConsole = (url: string, serverVersion = "10.2.0") => {
   const original = window.WebSocket
   installFakeWebSocket(window)
@@ -71,7 +86,7 @@ const openConsole = (url: string, serverVersion = "10.2.0") => {
             <MCPBridgeProvider>
               <ReleaseIntroProvider>
                 <MCPBridgeStatus />
-                <ConnectAgentSettingsPanel />
+                <AgentSettings />
               </ReleaseIntroProvider>
             </MCPBridgeProvider>
           </AIConversationProvider>
@@ -413,6 +428,9 @@ it("shows the release intro when an approved agent reconnects after a server upg
   expect(screen.queryByRole("alertdialog")).not.toBeInTheDocument()
 })
 
+const IN_ANOTHER_TAB =
+  "Claude Code is connected in another browser tab. Disconnect it there, then connect it here."
+
 describe("post-handshake agent consent contract", () => {
   it("rejects and disconnects immediately when a chat link gets an empty hello_ack", async () => {
     // Given a chat deep-link
@@ -584,9 +602,15 @@ describe("post-handshake agent consent contract", () => {
       await closeByBridge(WS_CLOSE_CODES.superseded)
       await userEvent.click(getHook("mcp-status-pill"))
 
-      // Then no surface offers the command that starts a second agent
+      // Then every surface says so, and none offers a second agent
       const popover = await findHook("agent-popover")
-      expect(popover).toHaveTextContent("connected to another browser tab")
+      expect(getHook("mcp-status-pill")).toHaveTextContent(
+        "Claude Code in another tab",
+      )
+      for (const surface of [popover, getHook("ai-settings-connect-agent")]) {
+        expect(within(surface).getAllByText(IN_ANOTHER_TAB)).toHaveLength(1)
+        expect(surface).not.toHaveTextContent(/no longer|start/i)
+      }
       expect(screen.queryAllByRole("code")).toHaveLength(0)
 
       // When the original tab has closed and the user tries again
@@ -653,7 +677,10 @@ describe("post-handshake agent consent contract", () => {
       expect(win.__mcpFakeSockets).toHaveLength(1)
       expect(screen.queryByRole("alertdialog")).not.toBeInTheDocument()
       expect(getHook("mcp-status-pill")).toHaveTextContent(
-        "Claude Code disconnected",
+        "Claude Code in another tab",
+      )
+      expect(getHook("ai-settings-connect-agent")).toHaveTextContent(
+        IN_ANOTHER_TAB,
       )
       await clickInPopover("Try again")
 
@@ -662,7 +689,11 @@ describe("post-handshake agent consent contract", () => {
         await closeByBridge(WS_CLOSE_CODES.token_invalid, 1)
       } else {
         await closeByBridge(WS_CLOSE_CODES.superseded, 1)
-        await clickInPopover("Disconnect")
+        expect(
+          within(getHook(popover)).getAllByText(IN_ANOTHER_TAB),
+        ).toHaveLength(1)
+        expect(queryHook("mcp-pair-error")).not.toBeInTheDocument()
+        await clickInPopover("Remove from this tab")
       }
       refresh()
       expect(win.__mcpFakeSockets).toHaveLength(0)

@@ -20,7 +20,7 @@ import { trackEvent } from "../../../modules/ConsoleEventTracker"
 import { ConsoleEvent } from "../../../modules/ConsoleEventTracker/events"
 import { permissionLevelOf } from "../../../modules/ConsoleEventTracker/mcpToolEvents"
 import { deriveTone } from "./tone"
-import { mcpAgentNames, mcpAgentStatusOf } from "./agentStatus"
+import { mcpAgentNames, mcpAgentStatusOf, REMOVE_FROM_TAB } from "./agentStatus"
 import {
   AgentChangesNotice,
   Body,
@@ -165,12 +165,6 @@ export const McpAgentPopover = forwardRef<HTMLDivElement, Props>(
     const showMajorMismatch = !succeeded && versionMismatch === "major"
     const showMinorMismatch =
       versionMismatch === "minor" && status === "connected"
-    const showWsError =
-      !succeeded &&
-      !isConnecting &&
-      versionMismatch !== "major" &&
-      (lastError || retryAttempt > 0)
-
     const credsDirty = draftUrl !== (url ?? "") || draftToken !== (token ?? "")
     const permsDirty = !permissionsEqual(draftPermissions, permissions)
     const isPaired = !!(url && token)
@@ -276,8 +270,15 @@ export const McpAgentPopover = forwardRef<HTMLDivElement, Props>(
       tone,
       client: mcpClient,
       versionMismatch,
+      lastError,
     })
     const isIdle = agentStatus.tone === "idle"
+    const showWsError =
+      !succeeded &&
+      !isConnecting &&
+      versionMismatch !== "major" &&
+      !agentStatus.inAnotherTab &&
+      (lastError || retryAttempt > 0)
 
     const title = isIdle ? "Connect your agent" : agentStatus.label
 
@@ -292,6 +293,7 @@ export const McpAgentPopover = forwardRef<HTMLDivElement, Props>(
               tone: "connected",
               client: mcpClient,
               versionMismatch: null,
+              lastError,
             }).description
           : agentStatus.description
 
@@ -468,7 +470,7 @@ export const McpAgentPopover = forwardRef<HTMLDivElement, Props>(
                 onClick={onDisconnect}
                 dataHook="mcp-pair-disconnect"
               >
-                Disconnect
+                {agentStatus.inAnotherTab ? REMOVE_FROM_TAB : "Disconnect"}
               </Button>
             )}
             <RightActions>
