@@ -408,16 +408,14 @@ const FailureText = styled.div`
 // listing tables, names the step first.
 const StepOutcome = ({
   op,
-  interrupted,
+  isRunning,
 }: {
   op: OperationSection["operations"][number]
-  interrupted: boolean
+  isRunning: boolean
 }) => {
   const cancellation =
     op.args?.cancelled ??
-    (interrupted && isOpenTool(op)
-      ? SECTION_STATE_LABELS.unfinished
-      : undefined)
+    (!isRunning && isOpenTool(op) ? SECTION_STATE_LABELS.unfinished : undefined)
   if (cancellation)
     return <ReasoningTextPart role="status">{cancellation}</ReasoningTextPart>
   if (op.args?.failed === undefined) return null
@@ -748,6 +746,7 @@ export const AssistantModesCompact: React.FC<AssistantModesCompactProps> = ({
     [operationHistory, status, isLive, interrupted, turnFailed],
   )
 
+  const isRunning = isLive && !interrupted
   // Once text follows the block, it no longer grows.
   const isGrowing = isLive && !collapsed
   const [hasGrown, setHasGrown] = useState(isGrowing)
@@ -888,7 +887,7 @@ export const AssistantModesCompact: React.FC<AssistantModesCompactProps> = ({
                             />
                           </>
                         ) : null}
-                        <StepOutcome op={op} interrupted={interrupted} />
+                        <StepOutcome op={op} isRunning={isRunning} />
                       </QueryStep>
                     )
                   })}
@@ -912,7 +911,7 @@ export const AssistantModesCompact: React.FC<AssistantModesCompactProps> = ({
                   return (
                     <React.Fragment key={opKey}>
                       <OperationStep op={op} opKey={opKey} />
-                      <StepOutcome op={op} interrupted={interrupted} />
+                      <StepOutcome op={op} isRunning={isRunning} />
                     </React.Fragment>
                   )
                 })}
@@ -931,8 +930,12 @@ export const AssistantModesCompact: React.FC<AssistantModesCompactProps> = ({
       ? "active"
       : turnFailed
         ? "failed"
-        : interrupted &&
-            operationSections.some(({ state }) => state === "unfinished")
+        : // A plan that a completed answer left open does not mark the header.
+          operationSections.some(
+              ({ state, operations }) =>
+                state === "unfinished" &&
+                (interrupted || operations.some(isOpenTool)),
+            )
           ? "unfinished"
           : "completed"
     return (

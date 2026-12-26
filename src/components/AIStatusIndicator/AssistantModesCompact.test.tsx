@@ -367,7 +367,7 @@ describe("AssistantModesCompact", () => {
     expect(copyToClipboard).toHaveBeenCalledWith("SELECT count() FROM trades")
   })
 
-  it("shows unfinished steps and the collapsed header as failed when the turn fails", async () => {
+  it("shows the collapsed header as failed, and a call without an end as not finished, when the turn fails", async () => {
     // Given a failed turn whose last tool step never ended
     const history: OperationHistory = [
       { type: AIOperationStatus.Processing, timestamp: 1_000 },
@@ -390,7 +390,7 @@ describe("AssistantModesCompact", () => {
       />,
     )
 
-    // Then the collapsed summary and unfinished step show failed, not done
+    // Then the summary shows failed, and the call has no known outcome
     const collapsedHeader = document.querySelector(
       '[data-hook="assistant-mode-processing-collapsed"]',
     ) as HTMLElement
@@ -400,7 +400,7 @@ describe("AssistantModesCompact", () => {
     ).toBeInTheDocument()
     await userEvent.click(screen.getByText("Worked for 2s"))
     expect(stepState("assistant-mode-processing-request")).toBe("done")
-    expect(stepState("assistant-mode-using-agent-tools")).toBe("failed")
+    expect(stepState("assistant-mode-using-agent-tools")).toBe("open")
     expect(
       within(
         document.querySelector(
@@ -413,7 +413,7 @@ describe("AssistantModesCompact", () => {
         document.querySelector(
           '[data-hook="assistant-mode-using-agent-tools"]',
         ) as HTMLElement,
-      ).getByRole("img", { name: "Failed" }),
+      ).getByRole("img", { name: "Not finished" }),
     ).toBeInTheDocument()
   })
 
@@ -569,11 +569,44 @@ describe("AssistantModesCompact", () => {
       duration: "(30ms)",
     },
     {
-      label: "failed when the turn fails with an earlier section's tool open",
+      label:
+        "not finished when the turn fails with an earlier section's tool open",
       history: [tool("a", 10), query],
       turn: "failed",
+      state: "open",
+      icon: "Not finished",
+      header: { state: "failed", title: "Worked for 20ms" },
+    },
+    {
+      label: "failed when the turn fails in a thought",
+      history: [{ type: AIOperationStatus.Thinking, timestamp: 10 }],
+      turn: "failed",
+      step: "thinking",
       state: "failed",
       icon: "Failed",
+    },
+    {
+      label: "completed when the turn completes in a thought",
+      history: [{ type: AIOperationStatus.Thinking, timestamp: 10 }],
+      turn: "completed",
+      step: "thinking",
+      state: "done",
+      icon: "Completed",
+    },
+    {
+      label: "not finished when the turn completes with a parallel call open",
+      history: [tool("a", 10), tool("b", 12, 15)],
+      turn: "completed",
+      state: "open",
+      icon: "Not finished",
+    },
+    {
+      label: "not finished when a call outlasts the text the turn ends with",
+      history: [tool("a", 10), text],
+      turn: "completed",
+      state: "open",
+      icon: "Not finished",
+      header: { state: "open", title: "Worked for 10ms" },
     },
     {
       label: "completed when the turn fails in the text after its thoughts",

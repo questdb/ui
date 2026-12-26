@@ -4,7 +4,6 @@ import { CopyButton } from "../../../components"
 import {
   buildOperationSections,
   endPrecedingSteps,
-  isOpenTool,
 } from "../../../components/AIStatusIndicator/AssistantModes"
 import { AssistantModesCompact } from "../../../components/AIStatusIndicator/AssistantModesCompact"
 import type { ConversationMessage } from "../../../providers/AIConversationProvider/types"
@@ -187,11 +186,6 @@ export const AssistantMessageContent = memo<AssistantMessageContentProps>(
           {timeline.map((item, index) => {
             const isLast = index === timeline.length - 1
             if (item.type === "operations") {
-              // A tool can still have run when the turn failed, in a block
-              // that later text or records follow.
-              const holdsTurnEnd =
-                index === lastOperationsIndex ||
-                item.operations.some(isOpenTool)
               return (
                 <OperationHistoryContainer key={`ops-${item.timestamp}`}>
                   <AssistantModesCompact
@@ -199,7 +193,7 @@ export const AssistantMessageContent = memo<AssistantMessageContentProps>(
                     status={status}
                     isLive={isLiveOperation}
                     interrupted={interrupted}
-                    turnFailed={turnFailed && holdsTurnEnd}
+                    turnFailed={turnFailed && index === lastOperationsIndex}
                     onScrollNeeded={onScrollNeeded}
                     collapsed={!isLast}
                     endTimestamp={

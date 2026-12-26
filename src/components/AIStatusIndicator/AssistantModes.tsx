@@ -58,7 +58,8 @@ export type SectionState =
   | "active"
   // A plan with items left that the agent still works on.
   | "ongoing"
-  // The answer ended before this step did, or with items of this plan left.
+  // The answer ended before this call did, was cut off in this step, or left
+  // items of this plan.
   | "unfinished"
   // The step that marks a stopped answer.
   | "aborted"
@@ -174,9 +175,11 @@ const getSectionState = (
   )
     return "active"
 
-  const isUnfinished = openSteps.length > 0
-  if (isUnfinished && turn.failed) return "failed"
-  if (isUnfinished && turn.interrupted) return "unfinished"
+  // Only a tool call reports its own end. Without one its outcome is unknown,
+  // however the answer ended.
+  if (openSteps.some(isOpenTool)) return "unfinished"
+  if (openSteps.length > 0 && turn.failed) return "failed"
+  if (openSteps.length > 0 && turn.interrupted) return "unfinished"
 
   // A step that starts after another one ended supersedes it, as a retry
   // does. Parallel steps each keep their outcome.
