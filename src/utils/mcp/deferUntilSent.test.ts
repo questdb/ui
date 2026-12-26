@@ -149,23 +149,22 @@ describe.each(mcpTools.map(({ name }) => name))("a %s result", (name) => {
   })
 })
 
-it("leaves the permission notice for the next result when a sent one is an error", async () => {
+it("carries the permission notice behind the reason of a failed call", async () => {
   // Given the user granted write, and the agent's next call fails
   const call = prepareCall("run_query")
   vi.mocked(dispatchTool).mockResolvedValueOnce({
     content: "Invalid column: amount",
     is_error: true,
   })
+
+  // When its result is sent
   const failed = await call.dispatch()
   call.settle(true)
 
-  // When a later call succeeds
-  const succeeded = await call.dispatch()
-  call.settle(true)
-
-  // Then that one carries the notice, once
-  expect(failed).toMatch(/^Invalid column: amount/)
-  expect(succeeded).toMatch(NOTICE)
+  // Then it starts with the error, and the change is told
+  expect(failed).toMatch(
+    /^Invalid column: amount\n\n\[Permissions updated since last call: grantSchemaAccess=true, read=true, write=true\.\]/,
+  )
   expect(call.permissionsNotice.capture(WRITE).due).toBe(false)
 })
 
@@ -222,6 +221,23 @@ it("keeps a permission change made while a result was in flight for the next one
   // Then the next result still carries a notice
   expect(inFlight.due).toBe(true)
   expect(notice.capture(NO_READ).due).toBe(true)
+})
+
+it("keeps the notice due after a change that may not have reached the agent was undone", () => {
+  // Given a result that saw write taken away and was dropped, while an older
+  // result of a call from before the change is still on its way
+  const notice = createPermissionsNoticeState(WRITE).of(undefined, unlimited)
+  const older = notice.capture(WRITE)
+  notice.capture(READ_ONLY).finish(false)
+  older.finish(true)
+
+  // When the user grants write again
+  const next = notice.capture(WRITE)
+  next.finish(true)
+
+  // Then the next result says so, once
+  expect(next.due).toBe(true)
+  expect(notice.capture(WRITE).due).toBe(false)
 })
 
 // A call's context, for a turn whose chat answer takes suggested queries

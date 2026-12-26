@@ -44,9 +44,10 @@ import {
 
 export type PermissionsRefs = {
   get: () => Permissions
-  // True when permissions changed since the agent was last told. Call it only
-  // for a result that then carries the notice: the caller counts it as told
-  // once it sends the result (deferUntilSent).
+  // True when permissions changed since the agent was last told. The wrapper
+  // then adds a notice to this result, also to an error, so the model learns
+  // mid-session. The caller counts it as told only once it sends the result
+  // (deferUntilSent).
   consumeDirty: () => boolean
 }
 
@@ -131,7 +132,7 @@ const buildSinceLastCheckBlock = (
   return [`<since_last_check>`, ...parts, `</since_last_check>`].join("\n")
 }
 
-const appendSinceLastCheck = (
+const appendBlock = (
   payload: ToolResultPayload,
   block: string,
 ): ToolResultPayload => {
@@ -161,11 +162,12 @@ const DIGEST_OWNING_TOOLS = new Set<string>([
 const buildPermissionsUpdatedBlock = (perms: Permissions): string =>
   `[Permissions updated since last call: grantSchemaAccess=${perms.grantSchemaAccess}, read=${perms.read}, write=${perms.write}.]`
 
-const prependPermissionsNotice = (
+// An error keeps its reason first: its reader goes by how the text starts.
+const addPermissionsNotice = (
   payload: ToolResultPayload,
   notice: string,
 ): ToolResultPayload => {
-  if (!notice) return payload
+  if (payload.isError) return appendBlock(payload, notice)
   const content: ToolContent[] = payload.content.map((c) => ({ ...c }))
   if (content.length === 0 || content[0].type !== "text") {
     content.unshift({ type: "text", text: notice })
@@ -185,17 +187,13 @@ export const dispatchMCPTool = async (
   ctx.onNotebookTelemetry?.(
     mcpNotebookTelemetry(call.name, call.arguments, result),
   )
-  if (before.read && !after.read) return errorPayload(READ_DETAILS_WITHHELD)
-  // An error starts with its own reason, so the notice waits for a success.
-  const withPermsNotice =
-    !result.isError && ctx.permissions.consumeDirty()
-      ? prependPermissionsNotice(
-          result,
-          buildPermissionsUpdatedBlock(ctx.permissions.get()),
-        )
-      : result
+  const readRevoked = before.read && !after.read
+  const answer = readRevoked ? errorPayload(READ_DETAILS_WITHHELD) : result
+  const withPermsNotice = ctx.permissions.consumeDirty()
+    ? addPermissionsNotice(answer, buildPermissionsUpdatedBlock(after))
+    : answer
 
-  if (DIGEST_OWNING_TOOLS.has(call.name)) return withPermsNotice
+  if (readRevoked || DIGEST_OWNING_TOOLS.has(call.name)) return withPermsNotice
 
   const digest = ctx.metaToolContext.consumeDigest
     ? ctx.metaToolContext.consumeDigest()
@@ -205,7 +203,7 @@ export const dispatchMCPTool = async (
     digest,
     before.read && after.read,
   )
-  return appendSinceLastCheck(withPermsNotice, block)
+  return appendBlock(withPermsNotice, block)
 }
 
 const dispatchInner = async (
