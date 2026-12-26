@@ -187,6 +187,10 @@ type PendingTurn = {
   settle: (result: LocalAgentTurnResult) => void
   // Set once the user stops the turn; resolves when the turn is settled.
   stopping: Promise<void> | null
+  // Why the console cancelled the prompt. The agent can still get it at that
+  // moment and answer, so this replaces only a cancelled end.
+  revoked?: AgentTurnResult
+  withdrawIfRevoked: () => void
   onCancelSent: () => void
 }
 
@@ -232,7 +236,7 @@ export class LocalAgentChannel {
     readAccess: new Set<string>(),
     schemaAccess: new Set<string>(),
   }
-  // The IDs of the turns the user stopped that the agent has not ended yet, by
+  // The IDs of the cancelled turns that the agent has not ended yet, by
   // conversation, oldest first. The bridge holds the next prompt until then,
   // and the user can stop that one too.
   private stoppedTurns = new Map<string, Set<string>>()
@@ -300,6 +304,34 @@ export class LocalAgentChannel {
   subscribeToTransport = (listener: () => void): (() => void) =>
     this.client.on("status", listener)
 
+  // The prompt may contain diagnostics or privileged history, so it needs the
+  // permissions it was prepared with until the agent has it.
+  private revokedAccess(
+    canRead: boolean,
+    canAccessSchema: boolean,
+  ): AgentTurnResult | undefined {
+    if (canRead && !this.canRead) {
+      return {
+        outcome: "failed",
+        error:
+          "Read permission changed. Retry to send without the earlier context.",
+      }
+    }
+    if (canAccessSchema && !this.canAccessSchema) {
+      return {
+        outcome: "failed",
+        error: "Schema access changed. Check your permissions and retry.",
+      }
+    }
+    return undefined
+  }
+
+  // The user turned a permission off. The bridge can hold a prompt for long,
+  // while the agent starts or ends a stopped turn.
+  withdrawRevokedPrompts(): void {
+    for (const turn of this.turns.values()) turn.withdrawIfRevoked()
+  }
+
   prompt({
     conversationId,
     text,
@@ -344,20 +376,8 @@ export class LocalAgentChannel {
         }),
       )
     }
-    // The prompt may already contain diagnostics or privileged history.
-    if (canRead && !this.canRead) {
-      return Promise.resolve({
-        outcome: "failed",
-        error:
-          "Read permission changed. Retry to send without the earlier context.",
-      })
-    }
-    if (canAccessSchema && !this.canAccessSchema) {
-      return Promise.resolve({
-        outcome: "failed",
-        error: "Schema access changed. Check your permissions and retry.",
-      })
-    }
+    const revoked = this.revokedAccess(canRead, canAccessSchema)
+    if (revoked) return Promise.resolve(revoked)
     const turnId = crypto.randomUUID()
     const sent = this.client.sendAgentMessage({
       v: EXPECTED_MCP_VERSION,
@@ -417,7 +437,15 @@ export class LocalAgentChannel {
         onSuggestedQuery,
         toolSignal: toolAborter.signal,
         stopping: null,
+        withdrawIfRevoked: () => {
+          if (accepted || turn.stopping || turn.revoked) return
+          turn.revoked = this.revokedAccess(canRead, canAccessSchema)
+          if (!turn.revoked) return
+          this.addStoppedTurn(conversationId, turnId)
+          this.sendCancel(conversationId, turnId)
+        },
         onCancelSent: () => {
+          if (!turn.stopping) return
           cancelSent = true
           settleIfStopped()
         },
@@ -718,15 +746,18 @@ export class LocalAgentChannel {
           current.onSessionReplaced?.()
           this.options.onSessionReset?.(msg.conversationId)
         }
+        if (msg.result.outcome === "failed") {
+          this.settleTurn(msg.conversationId, msg.turnId, {
+            ...msg.result,
+            error: agentErrorForDisplay(this.info.label, msg.result.error),
+          })
+          return
+        }
         this.settleTurn(
           msg.conversationId,
           msg.turnId,
-          msg.result.outcome === "failed"
-            ? {
-                ...msg.result,
-                error: agentErrorForDisplay(this.info.label, msg.result.error),
-              }
-            : msg.result,
+          (msg.result.stopReason === "cancelled" && current?.revoked) ||
+            msg.result,
         )
         return
       }

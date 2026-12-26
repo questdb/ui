@@ -2128,6 +2128,80 @@ it.each(["Retry", "a new message"])(
   },
 )
 
+const GRANTED = { grantSchemaAccess: true, read: true, write: true }
+it.each([
+  {
+    waitsFor: "the stopped answer",
+    lowered: { ...GRANTED, read: false, write: false },
+    error:
+      "Read permission changed. Retry to send without the earlier context.",
+  },
+  {
+    waitsFor: "the agent to start",
+    lowered: { ...GRANTED, read: false, write: false },
+    error:
+      "Read permission changed. Retry to send without the earlier context.",
+  },
+  {
+    waitsFor: "the stopped answer",
+    lowered: { grantSchemaAccess: false, read: false, write: false },
+    error:
+      "Read permission changed. Retry to send without the earlier context.",
+  },
+  {
+    waitsFor: "the stopped answer",
+    lowered: { ...GRANTED, write: false },
+    error: null,
+  },
+])(
+  "takes back a message that waits for $waitsFor when the user turns off what it may contain: $lowered",
+  async ({ waitsFor, lowered, error }) => {
+    // Given a message that the agent does not have yet
+    writePermissions(GRANTED)
+    const { first, setPermissions } = await openLocalChat({
+      starting: waitsFor === "the agent to start",
+    })
+    const sent: AgentPromptMessage[] = []
+    const send = async (text: string) => {
+      await sendMessage(text)
+      await waitFor(() => expect(first.prompts()).toHaveLength(sent.length + 1))
+      sent.push(first.prompts()[sent.length])
+      return sent[sent.length - 1]
+    }
+    if (waitsFor === "the stopped answer") {
+      hasPrompt(first, await send("Show a sample query."))
+      act(() => getByHook("chat-stop-button").click())
+    }
+    const waiting = await send("Explain the result.")
+
+    // When
+    setPermissions(lowered)
+
+    // Then only a message that may contain more than it is allowed to is taken
+    // back, and the chat says so
+    const cancels = first.frames.filter(
+      (frame) =>
+        frame.type === "agent_cancel" &&
+        (frame as { turnId?: string }).turnId === waiting.turnId,
+    )
+    expect(cancels).toHaveLength(error ? 1 : 0)
+    if (error) {
+      await endCancelled(first, waiting, false)
+      await waitFor(() => expect(chatErrors().at(-1)).toBe(`${error}Retry`))
+
+      // And Retry sends it again
+      await userEvent.click(getByHook("retry-button"))
+      await waitFor(() => expect(first.prompts()).toHaveLength(sent.length + 1))
+      expect(promptText(first.prompts().at(-1))).toContain(
+        "Explain the result.",
+      )
+    }
+    act(() => answer(first, "Sample explanation."))
+    expect(await screen.findByText("Sample explanation.")).toBeVisible()
+    expect(fetch).not.toHaveBeenCalled()
+  },
+)
+
 it.each(["a command", "a snapshot", "a later edit", "a newer tool read"])(
   "credits only delivered notebook revisions after a follow-up that failed: %s",
   async (next) => {

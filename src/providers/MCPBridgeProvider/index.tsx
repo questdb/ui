@@ -773,6 +773,7 @@ export const MCPBridgeProvider: React.FC<{ children: React.ReactNode }> = ({
       for (const { work } of Array.from(inflightCallsRef.current.values())) {
         work.abort(PERMISSIONS_REVOKED_REASON)
       }
+      getLocalAgentChannel()?.withdrawRevokedPrompts()
     }
   }, [])
 

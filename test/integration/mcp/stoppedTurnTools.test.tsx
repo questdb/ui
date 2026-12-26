@@ -176,10 +176,10 @@ const mountLive = (runCell?: NotebookController["runCell"]) => {
 }
 
 // The agent has the turn's message now.
-const dispatched = (turnId: unknown) => ({
+const dispatched = (turnId: unknown, conversationId = "conv-1") => ({
   v,
   type: "agent_update",
-  conversationId: "conv-1",
+  conversationId,
   turnId,
   update: { kind: "dispatched" },
 })
@@ -679,6 +679,8 @@ const startStoppableTurn = (
     onToolStatus,
   })
   const prompt = socket.frames.filter((f) => f.type === "agent_prompt").at(-1)
+  // The bridge forwards a turn's calls only once the agent has its message.
+  act(() => socket.receive(dispatched(prompt?.turnId, conversationId)))
   const end = (activeSocket = socket) =>
     act(() => {
       activeSocket.receive({

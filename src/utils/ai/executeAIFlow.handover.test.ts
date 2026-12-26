@@ -1333,6 +1333,82 @@ it("does not send a privileged prompt if Read is revoked during preparation", as
   expect(chat.messages.at(-1)?.error).toContain("Read permission changed")
 })
 
+it.each<{
+  moment: string
+  settle: (agent: Agent, prompt: AgentPromptMessage) => void
+  received: boolean
+  answer?: string
+}>([
+  {
+    moment: "does not have it",
+    settle: (agent, prompt) => agent.end(prompt, STOPPED_BEFORE),
+    received: false,
+  },
+  {
+    moment: "gets it at that moment, and stops",
+    settle: (agent, prompt) => agent.end(prompt, CANCELLED),
+    received: true,
+  },
+  {
+    moment: "answers it at that moment",
+    settle: (agent, prompt) => agent.end(prompt, COMPLETED, "42 trades"),
+    received: true,
+    answer: "42 trades",
+  },
+])(
+  "takes back a prompt that waits at the bridge when Read is revoked, and shows how it ended: the agent $moment",
+  async ({ settle, received, answer }) => {
+    // Given a prompt with another model's answer that the agent does not have
+    vi.stubGlobal("requestAnimationFrame", () => 1)
+    vi.stubGlobal("cancelAnimationFrame", () => undefined)
+    const agent = connectAgent()
+    const chat = chatOf(apiTurns)
+    const flow = executeAIFlow(
+      chatTurn(chat, "Count trades", {}),
+      chat.callbacks,
+    )
+    const prompt = agent.lastPrompt()
+
+    // When the user turns Read off, and changes a permission again
+    agent.bridge.read = false
+    agent.channel.withdrawRevokedPrompts()
+    agent.channel.withdrawRevokedPrompts()
+
+    // Then it is cancelled once, and the chat waits for how it ended
+    expect(
+      agent.sent.filter((msg) => msg.type === "agent_cancel"),
+    ).toMatchObject([{ turnId: prompt.turnId }])
+    expect(chat.messages.at(-1)?.error).toBeUndefined()
+    settle(agent, prompt)
+    expect((await flow).success).toBe(answer !== undefined)
+    const [asked, reply] = chat.messages.slice(-2)
+    expect(reply.error).toBe(
+      answer
+        ? undefined
+        : "Read permission changed. Retry to send without the earlier context.",
+    )
+    if (answer) expect(reply.content).toBe(answer)
+    expect(asked.receivedBy).toEqual(received ? [agent.channel.sessionId] : [])
+  },
+)
+
+it("leaves a prompt that the agent has when Read is revoked", async () => {
+  // Given a prompt the agent answers
+  const agent = connectAgent()
+  const chat = chatOf(apiTurns)
+  const flow = executeAIFlow(chatTurn(chat, "Count trades", {}), chat.callbacks)
+  agent.dispatch(agent.lastPrompt())
+
+  // When
+  agent.bridge.read = false
+  agent.channel.withdrawRevokedPrompts()
+
+  // Then the answer goes on
+  expect(agent.sent.map(({ type }) => type)).toEqual(["agent_prompt"])
+  agent.end(agent.lastPrompt(), COMPLETED)
+  expect((await flow).success).toBe(true)
+})
+
 it("rechecks schema access after preparing a schema explanation without Read", async () => {
   // Given a schema-only agent and an existing chat
   const agent = connectAgent(false)
