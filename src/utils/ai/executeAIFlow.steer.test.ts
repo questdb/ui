@@ -202,6 +202,7 @@ describe("an answer replaced by a new message", () => {
         {
           sessionId: agent.channel.sessionId,
           messageIds: turn,
+          partialIds: [],
           replacesLostSession: false,
         },
       ],

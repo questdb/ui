@@ -1,5 +1,6 @@
 import isEqual from "lodash.isequal"
 import type { StatusCallback } from "../ai/aiAssistant"
+import type { ChatCoverage } from "../ai/historyAccess"
 import type { MCPBridgeClient } from "../mcp/MCPBridgeClient"
 import { AIOperationStatus } from "../../providers/AIStatusProvider"
 import { EXPECTED_MCP_VERSION } from "../mcp/protocolVersion"
@@ -226,20 +227,23 @@ export class LocalAgentChannel {
   // (ConversationMessage.receivedBy), but a turn that waits for a stopped one
   // holds an older copy of it, and a mark that could not be saved is lost when
   // the user leaves the chat.
-  private received = new Map<string, Set<string>>()
+  private received = new Map<string, ChatCoverage>()
 
-  receivedMessages(conversationId: string): ReadonlySet<string> | undefined {
+  receivedMessages(conversationId: string): ChatCoverage | undefined {
     return this.received.get(conversationId)
   }
 
   recordReceived(
     conversationId: string,
-    { messageIds, replacesLostSession }: AgentReceipt,
+    { messageIds, partialIds = [], replacesLostSession }: AgentReceipt,
   ) {
     const known = replacesLostSession
       ? []
       : (this.received.get(conversationId) ?? [])
-    this.received.set(conversationId, new Set([...known, ...messageIds]))
+    const received = messageIds.map(
+      (id) => [id, partialIds.includes(id) ? "part" : "whole"] as const,
+    )
+    this.received.set(conversationId, new Map([...known, ...received]))
   }
 
   // Revoking a grant does not erase the agent's existing context.

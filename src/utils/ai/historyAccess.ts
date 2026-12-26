@@ -47,6 +47,10 @@ export const projectApiHistory = (
     access,
   )
 
+// What a model has of the chat, by the ID of the message or summary: all of it,
+// or a part, if it was cut or only counted. It has nothing of the others.
+export type ChatCoverage = ReadonlyMap<string, "whole" | "part">
+
 const isShownInChat = ({
   hideFromUI,
   role,
@@ -58,12 +62,11 @@ const isShownInChat = ({
     (role === "assistant" && Boolean(content?.trim() || sql?.trim())))
 
 // Tells the user, not the model, that its answer lacks a part of the chat they
-// see, why, and what helps. `carried` has the IDs of the messages and summaries
-// it has in full. Null when it lacks nothing, or when earlier answers of the
-// same model or agent said so for these messages, with the same reason.
+// see, why, and what helps. Null when it lacks nothing, or when earlier answers
+// of the same model or agent said so for these messages, with the same reason.
 export const leftOutNotice = (
   history: ConversationMessage[],
-  carried: ReadonlySet<string>,
+  coverage: ChatCoverage,
   access: HistoryAccess,
   { name, agentSessionId }: { name: string; agentSessionId?: string },
 ): NoticeRecord | null => {
@@ -77,14 +80,15 @@ export const leftOutNotice = (
         .slice(index)
         .find((later) => isCompactionSummary(later) && !later.isCompacted)
     const readAs = summary || message
+    const has = [message, readAs].map(({ id }) => coverage.get(id))
     return {
       id: message.id,
       readAs,
-      isCarried: carried.has(message.id) || carried.has(readAs.id),
-      isWithheld: !canReplayMessage(readAs, access),
+      isWhole: has.includes("whole"),
+      isWithheld: !has.includes("part") && !canReplayMessage(readAs, access),
     }
   })
-  const missing = shown.filter(({ isCarried }) => !isCarried)
+  const missing = shown.filter(({ isWhole }) => !isWhole)
   const told = history.flatMap(
     ({ addressedToLocalAgentSessionId: address, model, operationHistory }) =>
       address === agentSessionId &&
@@ -94,12 +98,13 @@ export const leftOutNotice = (
           )
         : [],
   )
-  const isTold = missing.every(({ id, isWithheld }) =>
-    told.some(
-      (earlier) => earlier.id === id && earlier.isWithheld === isWithheld,
-    ),
+  const untold = missing.filter(
+    ({ id, isWithheld }) =>
+      !told.some(
+        (earlier) => earlier.id === id && earlier.isWithheld === isWithheld,
+      ),
   )
-  if (isTold) return null
+  if (untold.length === 0) return null
   const withheld = missing.filter(({ isWithheld }) => isWithheld)
   const permission =
     !access.canRead &&
@@ -110,13 +115,13 @@ export const leftOutNotice = (
     severity: "info",
     title: `${name} can't see ${withheld.length < shown.length ? "all of " : ""}your earlier conversation`,
     description: [
-      withheld.length > 0 &&
+      untold.some(({ isWithheld }) => isWithheld) &&
         `Its ${permission} permission is off. You can turn it on in Assistant settings.`,
-      withheld.length < missing.length &&
+      untold.some(({ isWithheld }) => !isWithheld) &&
         "It is too long to hand over in full. Repeat what matters in your next message.",
     ]
       .filter(Boolean)
       .join(" "),
-    leftOut: missing.map(({ id, isWithheld }) => ({ id, isWithheld })),
+    leftOut: untold.map(({ id, isWithheld }) => ({ id, isWithheld })),
   }
 }

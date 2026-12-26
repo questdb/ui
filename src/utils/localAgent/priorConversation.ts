@@ -4,8 +4,10 @@ import {
   canReplayMessage,
   projectHistory,
   withheldContextNotice,
+  type ChatCoverage,
   type HistoryAccess,
 } from "../ai/historyAccess"
+import { isCompactionSummary } from "../../providers/AIConversationProvider/utils"
 import { getTableKindLabel } from "../questdb/types"
 import type {
   ConversationMessage,
@@ -186,6 +188,8 @@ const visibleText = (
 export type AgentReceipt = {
   sessionId: string
   messageIds: readonly string[]
+  // Those of them that the prompt only counted or cut.
+  partialIds?: readonly string[]
   replacesLostSession: boolean
 }
 
@@ -196,6 +200,9 @@ export const lostSessionHad = (
   { receivedBy }: ConversationMessage,
   sessionId: string,
 ): boolean => receivedBy?.includes(lostSession(sessionId)) === true
+
+// Goes beside the session's own mark if the session has only a part.
+const partialReceipt = (sessionId: string) => `${sessionId}:part`
 
 // Keeps apart a message that its agent may have from one it never got.
 const unknownReceipt = (sessionId: string) => `${sessionId}:unknown`
@@ -210,7 +217,7 @@ export const receiptsOf = ({
 
 export const withReceipt = (
   messages: ConversationMessage[],
-  { sessionId, messageIds, replacesLostSession }: AgentReceipt,
+  { sessionId, messageIds, partialIds = [], replacesLostSession }: AgentReceipt,
 ): ConversationMessage[] => {
   const carried = new Set(messageIds)
   const marked = messages.map((message) => {
@@ -220,7 +227,11 @@ export const withReceipt = (
         ? before.map((id) => (id === sessionId ? lostSession(id) : id))
         : before,
     )
+    if (replacesLostSession || carried.has(message.id))
+      receivedBy.delete(partialReceipt(sessionId))
     if (carried.has(message.id)) receivedBy.add(sessionId)
+    if (partialIds.includes(message.id))
+      receivedBy.add(partialReceipt(sessionId))
     return isEqual(before, [...receivedBy])
       ? message
       : { ...message, receivedBy: [...receivedBy] }
@@ -235,7 +246,7 @@ export const withReceipt = (
 export const splitHistoryFor = (
   history: ConversationMessage[],
   sessionId: string,
-  recorded?: ReadonlySet<string>,
+  recorded?: ChatCoverage,
 ) => {
   const received: ConversationMessage[] = []
   const missing: ConversationMessage[] = []
@@ -252,7 +263,7 @@ export const splitHistoryFor = (
 export const hasSeenChat = (
   history: ConversationMessage[],
   sessionId: string,
-  recorded?: ReadonlySet<string>,
+  recorded?: ChatCoverage,
 ): boolean =>
   splitHistoryFor(history, sessionId, recorded).received.length > 0 ||
   history.some((message) => lostSessionHad(message, sessionId))
@@ -330,7 +341,7 @@ const handOverUndelivered = (
 // withhold and an undelivered message that has to wait for room. Older messages
 // that are only counted are covered: the agent knows that they are missing.
 // Applies the same permission filter as for a model, including summaries.
-// `carried` has what the session has in full with this prompt.
+// `coverage` is what the session has of the chat with this prompt.
 export const priorConversationFor = (
   history: ConversationMessage[],
   sessionId: string,
@@ -342,7 +353,7 @@ export const priorConversationFor = (
     promptChars = 0,
     maxImages = 0,
   }: {
-    recorded?: ReadonlySet<string>
+    recorded?: ChatCoverage
     promptChars?: number
     maxImages?: number
   } = {},
@@ -350,7 +361,8 @@ export const priorConversationFor = (
   text: string | null
   images: AgentPromptImage[]
   messageIds: string[]
-  carried: ReadonlySet<string>
+  partialIds: string[]
+  coverage: ChatCoverage
 } => {
   const { received, missing } = splitHistoryFor(history, sessionId, recorded)
   const { texts, images } = handOverUndelivered(
@@ -368,25 +380,27 @@ export const priorConversationFor = (
   const messageIds = unseen.flatMap(({ id }) =>
     texts.get(id) === null ? [] : id,
   )
-  // Counts what it may have too: nothing shows that the session lacks it.
-  const mayHave = missing.filter((message) =>
-    receiptsOf(message).includes(unknownReceipt(sessionId)),
-  )
-  const carried = new Set(
-    restoreSession ? [] : [...received, ...mayHave].map(({ id }) => id),
-  )
+  const coverage = new Map<string, "whole" | "part">()
+  if (!restoreSession) {
+    for (const { id, receivedBy } of received) {
+      const isPart = receivedBy?.includes(partialReceipt(sessionId))
+      coverage.set(id, recorded?.get(id) ?? (isPart ? "part" : "whole"))
+    }
+    // Nothing shows that the session lacks what it may have.
+    for (const message of missing) {
+      if (receiptsOf(message).includes(unknownReceipt(sessionId)))
+        coverage.set(message.id, "whole")
+    }
+  }
+  const cover = ({ id }: ConversationMessage, isWhole: boolean) => {
+    if (isWhole) coverage.set(id, "whole")
+    else if (!coverage.has(id)) coverage.set(id, "part")
+  }
   const lines: string[] = []
   // Compaction already keeps the old turns out of the live context. Carry
   // their summary separately so a busy recent tail cannot crowd it out.
-  const summary = unseen.findLast(
-    (message) =>
-      message.role === "user" &&
-      message.hideFromUI &&
-      !message.isCompacted &&
-      typeof message.content === "string" &&
-      message.content.startsWith(SUMMARY_PREFIX) &&
-      message.content.endsWith(SUMMARY_SUFFIX),
-  )
+  const summaries = unseen.filter(isCompactionSummary)
+  const summary = summaries.at(-1)
   const summaryText =
     typeof summary?.content === "string"
       ? withoutInlineImages(
@@ -397,8 +411,9 @@ export const priorConversationFor = (
     summaryText === null
       ? null
       : `Summary of older turns: ${truncate(summaryText, MAX_TOTAL_CHARS / 2)}`
-  if (summary && summaryText && carriedSummary?.endsWith(summaryText))
-    carried.add(summary.id)
+  for (const older of summaries.slice(0, -1)) cover(older, false)
+  if (summary && summaryText !== null)
+    cover(summary, summaryText.length <= MAX_TOTAL_CHARS / 2)
   const rawSQL = typeof currentSQL === "string" ? currentSQL : currentSQL?.sql
   const canonical = rawSQL?.trim()
   const currentSQLAccess =
@@ -427,7 +442,7 @@ export const priorConversationFor = (
     const ownText = texts.get(message.id)
     if (ownText) lines.unshift(`User: ${ownText}`)
     if (ownText !== undefined) {
-      if (ownText !== null) carried.add(message.id)
+      if (ownText !== null) cover(message, true)
       continue
     }
     const visible = visibleText(message, access)
@@ -443,13 +458,16 @@ export const priorConversationFor = (
       total + line.length > MAX_TOTAL_CHARS
     ) {
       omitted++
+      cover(message, false)
       continue
     }
     lines.unshift(line)
-    const isWhole = visible.shown.every((part) =>
-      line.includes(withoutInlineImages(part ?? "").trim()),
+    cover(
+      message,
+      visible.shown.every((part) =>
+        line.includes(withoutInlineImages(part ?? "").trim()),
+      ),
     )
-    if (isWhole) carried.add(message.id)
     answered++
     total += line.length
   }
@@ -486,7 +504,8 @@ export const priorConversationFor = (
       ? withheldContextNotice(access)
       : null)
   const text = [effectiveWithheld, prior].filter(Boolean).join("\n\n") || null
-  return { text, images, messageIds, carried }
+  const partialIds = messageIds.filter((id) => coverage.get(id) === "part")
+  return { text, images, messageIds, partialIds, coverage }
 }
 
 const MAX_TITLE_LENGTH = 48

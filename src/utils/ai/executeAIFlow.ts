@@ -4,6 +4,7 @@ import {
   canReplayMessage,
   leftOutNotice,
   projectApiHistory,
+  type ChatCoverage,
   type HistoryAccess,
 } from "./historyAccess"
 import { normalizeQueryText } from "../../scenes/Editor/Monaco/utils"
@@ -1430,13 +1431,13 @@ export async function executeAIFlow(
 
   // The answer starts with what its model lacks of the chat. The prompt that
   // restores a lost session takes along other messages than the one before it.
-  const tellLeftOut = (carried: ReadonlySet<string>) => {
+  const tellLeftOut = (coverage: ChatCoverage) => {
     const first = transcriptBlocks[0]?.entry.transcriptBlock
     const isTold = first?.kind === "notice" && first.notice.leftOut
     if (isTold) transcriptBlocks.shift()
     const notice = leftOutNotice(
       config.conversationHistory ?? [],
-      carried,
+      coverage,
       access,
       {
         name: localAgentChannel?.info.label ?? modelLabel,
@@ -1454,7 +1455,7 @@ export async function executeAIFlow(
 
   if (config.type === "chat" && !usesLocalAgent) {
     const { messages } = projectApiHistory(config.conversationHistory, access)
-    tellLeftOut(new Set(messages.map(({ id }) => id)))
+    tellLeftOut(new Map(messages.map(({ id }) => [id, "whole"])))
   }
   setStatusWithHistory(AIOperationStatus.Processing)
 
@@ -1498,7 +1499,9 @@ export async function executeAIFlow(
     const recorded = localAgentChannel?.receivedMessages(conversationId)
     const chat = config.type === "chat" ? config : undefined
     const images = chat?.images ?? []
-    let carriedIds: string[] = []
+    let carried: Pick<AgentReceipt, "messageIds" | "partialIds"> = {
+      messageIds: [],
+    }
     let replacesLostSession = false
     // Only a regular chat turn carries the earlier transcript, except in the
     // first prompt of a session that replaces a lost one.
@@ -1532,8 +1535,8 @@ export async function executeAIFlow(
               : 0,
         },
       )
-      carriedIds = prior.messageIds
-      tellLeftOut(prior.carried)
+      carried = prior
+      tellLeftOut(prior.coverage)
       return {
         userMessage: prior.text
           ? `${prior.text}\n\n${userMsg.content}`
@@ -1589,7 +1592,12 @@ export async function executeAIFlow(
               // turn is saved, so what arrived is marked at once.
               const receipt = {
                 sessionId: localAgentSessionId,
-                messageIds: [...carriedIds, message.id, anchorMessageId],
+                messageIds: [
+                  ...carried.messageIds,
+                  message.id,
+                  anchorMessageId,
+                ],
+                partialIds: carried.partialIds,
                 replacesLostSession,
               }
               localAgentChannel?.recordReceived(conversationId, receipt)

@@ -985,7 +985,7 @@ it("tells the user what a new session lacks of the chat, once and for the prompt
   await answeredByNewSession(agent, chat, chatTurn(chat, "Lost again", {}))
 
   // Then an answer has one notice, for the prompt that ran, and the next has
-  // none until a new session lacks more: here the two turns since
+  // none until a new session lacks more: here the two turns since, which it names
   const notice = `${LACKS_ALL} ${READ_OFF}`
   expect(noticesOf(chat, 4)).toEqual([[notice], [], [notice]])
   const leftOut = chat.messages
@@ -993,7 +993,52 @@ it("tells the user what a new session lacks of the chat, once and for the prompt
     .map(({ transcriptBlock: block }) =>
       block?.kind === "notice" ? block.notice.leftOut?.length : null,
     )
-  expect(leftOut).toEqual([3, 5])
+  expect(leftOut).toEqual([3, 2])
+})
+
+it.each(["Retry", "a reload", "a mark that was not saved"] as const)(
+  "tells the user again what an agent lacks when the answer that said so is gone: %s",
+  async (cause) => {
+    // Given a long chat handed over to an agent, whose answer did not stay
+    let agent = connectAgent()
+    const chat = chatOf(longChat())
+    if (cause === "a mark that was not saved")
+      chat.callbacks.markReceived = undefined
+    await answered(agent, chat, chatTurn(chat, "First", {}), COMPLETED)
+    chat.messages.splice(cause === "Retry" ? 30 : 31)
+    if (cause === "a reload") agent = reload(agent)
+
+    // When the user sends the message again, or two others
+    await answered(agent, chat, chatTurn(chat, "Next", {}), COMPLETED)
+    expect(promptText(agent)).toBe("Next")
+    await answered(agent, chat, chatTurn(chat, "Later", {}), COMPLETED)
+
+    // Then the first answer that stays says it, once
+    expect(noticesOf(chat, 30)).toEqual([[`${LACKS_PART} ${TOO_LONG}`], []])
+  },
+)
+
+it("forgets what a lost session had only in part when the next one gets it whole", async () => {
+  // Given a short chat that did not fit beside a long query
+  const agent = connectAgent()
+  const chat = chatOf(apiTurns)
+  const currentSQL = "x".repeat(12_000)
+  await answered(
+    agent,
+    chat,
+    chatTurn(chat, "First", { currentSQL }),
+    COMPLETED,
+  )
+  expect(noticesOf(chat, 2)).toEqual([[`${LACKS_PART} ${TOO_LONG}`]])
+
+  // When a new session gets the chat without the query, and the notice is gone
+  await answeredByNewSession(agent, chat, chatTurn(chat, "Next", {}))
+  expect(promptText(agent)).toContain("Assistant: The trades table.")
+  chat.messages[3].operationHistory = []
+  await answered(agent, chat, chatTurn(chat, "Later", {}), COMPLETED)
+
+  // Then nothing is missing
+  expect(noticesOf(chat, 2)).toEqual([[], [], []])
 })
 
 it("tells the user nothing about a quick action or a command, which take no history along", async () => {

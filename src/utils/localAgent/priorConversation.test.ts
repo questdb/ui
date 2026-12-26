@@ -926,17 +926,17 @@ describe("leftOutNotice", () => {
   ) => {
     if (reader !== AGENT) {
       const { messages } = projectApiHistory(history, access)
-      const carried = new Set(messages.map(({ id }) => id))
-      return leftOutNotice(history, carried, access, { name: reader })
+      const coverage = new Map(messages.map(({ id }) => [id, "whole"] as const))
+      return leftOutNotice(history, coverage, access, { name: reader })
     }
-    const { carried } = priorConversationFor(
+    const { coverage } = priorConversationFor(
       history,
       SESSION,
       access,
       undefined,
       restoreSession,
     )
-    return leftOutNotice(history, carried, access, {
+    return leftOutNotice(history, coverage, access, {
       name: AGENT,
       agentSessionId: SESSION,
     })
@@ -952,7 +952,11 @@ describe("leftOutNotice", () => {
     ): Turn =>
     (history) => {
       const notice = noticeFor(reader, history, access)
-      const { messageIds } = priorConversationFor(history, SESSION, access)
+      const { messageIds, partialIds } = priorConversationFor(
+        history,
+        SESSION,
+        access,
+      )
       const added = (["user", "assistant"] as const).map((role) =>
         message({
           role,
@@ -978,6 +982,7 @@ describe("leftOutNotice", () => {
         ? withReceipt(next, {
             sessionId: SESSION,
             messageIds: [...messageIds, ...added.map(({ id }) => id)],
+            partialIds,
             replacesLostSession: false,
           })
         : next
@@ -1006,6 +1011,10 @@ describe("leftOutNotice", () => {
         ...stamps(access),
       }),
     ]
+  // What Retry or a reload leaves of a turn the agent got.
+  const withoutAnswer: Turn = (history) => history.slice(0, -1)
+  const chatAfter = (turns: Turn[]) =>
+    turns.reduce((chat, next) => next(chat), [] as ConversationMessage[])
   const stopped: Turn = (history) => [
     ...history,
     message({
@@ -1134,10 +1143,7 @@ describe("leftOutNotice", () => {
     "says once what an API model cannot see: $state",
     ({ turns, access = schemaOnly, says }) => {
       // Given the chat before the model's next answer
-      const history = turns.reduce(
-        (chat, next) => next(chat),
-        [] as ConversationMessage[],
-      )
+      const history = chatAfter(turns)
 
       // When the console decides what to tell the user
       const notice = noticeFor("GPT 5", history, access)
@@ -1211,6 +1217,49 @@ describe("leftOutNotice", () => {
       turns: [...times(11, apiTurn(schemaOnly)), agentTurn(fullAccess)],
     },
     {
+      state: "a long chat, after the answer that said so is gone",
+      turns: [
+        ...times(11, apiTurn(schemaOnly)),
+        agentTurn(fullAccess),
+        withoutAnswer,
+      ],
+      says: { all: false, why: TOO_LONG },
+    },
+    {
+      state: "a message that was cut, after the answer that said so is gone",
+      turns: [
+        apiTurn(schemaOnly, "x".repeat(2_500)),
+        agentTurn(fullAccess),
+        withoutAnswer,
+      ],
+      says: { all: false, why: TOO_LONG },
+    },
+    {
+      state: "a cut summary, after the answer that said so is gone",
+      turns: [
+        apiTurn(schemaOnly),
+        summarized(schemaOnly, "x".repeat(6_500)),
+        agentTurn(fullAccess),
+        withoutAnswer,
+      ],
+      says: { all: false, why: TOO_LONG },
+    },
+    {
+      state: "a long chat it was told about, once Read is off",
+      turns: [...times(11, apiTurn(fullAccess)), agentTurn(fullAccess)],
+      access: schemaOnly,
+    },
+    {
+      state: "a long chat it was told about, and later turns without Read",
+      turns: [
+        ...times(11, apiTurn(schemaOnly)),
+        agentTurn(fullAccess),
+        apiTurn(fullAccess),
+      ],
+      access: schemaOnly,
+      says: { all: false, why: turnOn("Read") },
+    },
+    {
       state: "a long chat it was told about, after another model",
       turns: [
         ...times(11, apiTurn(schemaOnly)),
@@ -1282,10 +1331,7 @@ describe("leftOutNotice", () => {
     "says once what an agent lacks of the chat: $state",
     ({ turns, access = fullAccess, sessionLost, says }) => {
       // Given the chat before the agent's next answer
-      const history = turns.reduce(
-        (chat, next) => next(chat),
-        [] as ConversationMessage[],
-      )
+      const history = chatAfter(turns)
 
       // When the console decides what to tell the user
       const notice = noticeFor(AGENT, history, access, sessionLost)

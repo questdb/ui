@@ -991,13 +991,19 @@ it("selects the agent from the chat button when no API model can answer, keeping
   })
 })
 
-const completeAgentTurn = async (reply: string, stopReason = "end_turn") => {
+const completeAgentTurn = async (
+  reply: string,
+  stopReason = "end_turn",
+  promptCount = 1,
+) => {
   await waitFor(() =>
-    expect(win.__mcpFakeWS.framesOfType("agent_prompt")).toHaveLength(1),
+    expect(win.__mcpFakeWS.framesOfType("agent_prompt")).toHaveLength(
+      promptCount,
+    ),
   )
-  const [{ conversationId, turnId, prompt }] = win.__mcpFakeWS.framesOfType(
-    "agent_prompt",
-  ) as unknown as AgentPromptMessage[]
+  const { conversationId, turnId, prompt } = win.__mcpFakeWS
+    .framesOfType("agent_prompt")
+    .at(-1) as unknown as AgentPromptMessage
   act(() => {
     win.__mcpFakeWS.receive({
       v,
@@ -1426,7 +1432,7 @@ it("does not replay to an API model without Read what an agent answered with Rea
   expectNotice()
 })
 
-it("tells the user that an agent does not get all of a long chat, also in the reopened chat", async () => {
+it("tells the user that an agent does not get all of a long chat, also after Retry and in the reopened chat", async () => {
   // Given a chat of 11 questions with an API model, on an agent now
   await seedChat("Trades", {
     messages: Array.from({ length: 22 }, (_, i) => ({
@@ -1445,21 +1451,27 @@ it("tells the user that an agent does not get all of a long chat, also in the re
 
   // When the user sends a message
   await sendMessage("Go on")
-  const prompt = await completeAgentTurn("Going on.")
-
-  // Then the agent's answer says what the prompt left out
+  const prompt = await completeAgentTurn("Stopping.", "cancelled")
   expect(JSON.stringify(prompt)).toContain(
     "2 earlier messages are not included.",
   )
-  const expectNotice = () => {
+
+  // Then the agent's answer says what the prompt left out, also after Retry,
+  // which does not hand the chat over again
+  const expectNotice = (reply = "Going on.") => {
     expect(getByHook("chat-notice")).toHaveTextContent(
       "Claude Code can't see all of your earlier conversation" +
         "It is too long to hand over in full. Repeat what matters in your next message.",
     )
     expect(
       getByHook("chat-notice").closest('[data-hook="chat-message-assistant"]'),
-    ).toHaveTextContent("Going on.")
+    ).toHaveTextContent(reply)
   }
+  expectNotice("Stopping.")
+  await userEvent.click(getByHook("retry-button"))
+  const retried = await completeAgentTurn("Going on.", "end_turn", 2)
+  expect(JSON.stringify(retried)).not.toContain("<earlier_conversation>")
+  expect(screen.queryByText("Stopping.")).not.toBeInTheDocument()
   expectNotice()
   await waitFor(() => expect(getByHook("chat-window-new")).toBeEnabled())
   await userEvent.click(getByHook("chat-window-new"))
