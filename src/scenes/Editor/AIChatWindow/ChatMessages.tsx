@@ -932,6 +932,15 @@ export const ChatMessages: React.FC<ChatMessagesProps> = ({
 
   const lastAssistantMessageIndex = lastAssistantAnchorIndex
 
+  // A reload during an agent's answer keeps only the question. Another tab
+  // can still be running the answer: nothing saved says so.
+  const lostAnswerTo =
+    lastVisibleEntry?.type === "user" &&
+    !isOperationInProgress &&
+    lastVisibleEntry.message.receivedBy?.length
+      ? lastVisibleEntry.message.id
+      : null
+
   // Notes of console commands, like /model, after the message they follow.
   const notesAfter = (messageId: string | null) =>
     commandNotes
@@ -1451,6 +1460,7 @@ export const ChatMessages: React.FC<ChatMessagesProps> = ({
           return (
             <React.Fragment key={`entry-${id}`}>
               {renderEntry(entry)}
+              {id === lostAnswerTo && <InterruptedRow />}
               {notesAfter(id)}
             </React.Fragment>
           )

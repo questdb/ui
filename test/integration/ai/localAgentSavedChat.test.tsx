@@ -999,10 +999,15 @@ it.each(
         ),
       )
       expect(queryByHook("retry-button") !== null).toBe(kind === "retried")
+      // The replaced answer says itself how it ended
+      expect(queryByHook("assistant-interrupted") !== null).toBe(
+        received && kind !== "retried",
+      )
       await sendMessage("Which table did I name?")
       const prompt = await waitForAgentPrompt(agent.sent)
 
-      // Then the agent has the first one exactly once
+      // Then the mark is gone, and the agent has the first one exactly once
+      expect(queryByHook("assistant-interrupted")).not.toBeInTheDocument()
       expect(JSON.stringify(prompt).split("Use the sample table")).toHaveLength(
         received ? 1 : 2,
       )

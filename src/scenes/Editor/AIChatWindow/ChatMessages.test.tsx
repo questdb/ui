@@ -667,3 +667,113 @@ it.each<{
       ).toHaveAccessibleName("Not finished")
   },
 )
+
+it.each<{
+  label: string
+  question?: Partial<ConversationMessage>
+  after?: ConversationMessage[]
+  isAnswering?: boolean
+  marked: boolean
+}>([
+  {
+    label: "the agent received the last question",
+    question: { receivedBy: ["agent-session:1"] },
+    marked: true,
+  },
+  {
+    label: "the user decided on a suggestion after the last question",
+    question: { receivedBy: ["agent-session:1"] },
+    after: [
+      {
+        id: "note",
+        role: "user",
+        timestamp: 3,
+        content: "User accepted",
+        hideFromUI: true,
+      },
+    ],
+    marked: true,
+  },
+  {
+    label: "the last question was a quick action",
+    question: {
+      receivedBy: ["agent-session:1"],
+      displayType: "schema_explain_request",
+    },
+    marked: true,
+  },
+  {
+    label: "the last question did not reach the agent",
+    question: { receivedBy: [] },
+    marked: false,
+  },
+  { label: "nothing says who got the last question", marked: false },
+  {
+    label: "an answer runs",
+    question: { receivedBy: ["agent-session:1"] },
+    isAnswering: true,
+    marked: false,
+  },
+  {
+    label: "the question has an answer",
+    question: { receivedBy: ["agent-session:1"] },
+    after: [
+      { id: "a2", role: "assistant", timestamp: 3, content: "The answer" },
+    ],
+    marked: false,
+  },
+])(
+  "shows whether the answer to a chat's last question was cut off: $label",
+  ({ question, after = [], isAnswering = false, marked }) => {
+    // Given a saved chat with this ending, and a command's note below it
+    renderComponent(
+      <ChatMessages
+        messages={[
+          {
+            id: "u1",
+            role: "user",
+            timestamp: 0,
+            content: "Hello",
+            receivedBy: ["agent-session:1"],
+          },
+          { id: "a1", role: "assistant", timestamp: 1, content: "Hello there" },
+          {
+            id: "u2",
+            role: "user",
+            timestamp: 2,
+            content: "Create a chart",
+            ...question,
+          },
+          ...after,
+        ]}
+        commandNotes={[
+          {
+            id: "note",
+            command: "/model",
+            text: "The model did not change.",
+            error: false,
+            afterMessageId: "u2",
+          },
+        ]}
+        onOpenInEditor={vi.fn()}
+        onScrollToMessageComplete={vi.fn()}
+        isOperationInProgress={isAnswering}
+        isStreaming={isAnswering}
+      />,
+    )
+
+    // Then only a question that was cut off has the mark, right below it
+    const marks = document.querySelectorAll(
+      '[data-hook="assistant-interrupted"]',
+    )
+    expect(marks).toHaveLength(marked ? 1 : 0)
+    if (marked) {
+      expect(marks[0]).toHaveTextContent("Interrupted")
+      const questions = document.querySelectorAll(
+        '[data-hook="chat-message-user"]',
+      )
+      expect(marks[0].previousElementSibling).toBe(questions[1])
+    }
+    expect(queryHook("retry-button")).not.toBeInTheDocument()
+  },
+)
