@@ -853,7 +853,7 @@ export async function executeAIFlow(
   const addressedTo: Partial<ConversationMessage> =
     localAgentSessionId === undefined
       ? {}
-      : { addressedToLocalAgentSessionId: localAgentSessionId }
+      : { addressedToLocalAgentSessionId: localAgentSessionId, receivedBy: [] }
   const message: ConversationMessage = {
     id: crypto.randomUUID(),
     role: "user",

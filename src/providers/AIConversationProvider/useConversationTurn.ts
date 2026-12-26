@@ -9,6 +9,7 @@ import {
 } from "../../utils/ai/executeAIFlow"
 import { trimSemicolonForDisplay } from "./utils"
 import { projectConversationTurns } from "../../utils/ai/turnView"
+import { receiptsOf } from "../../utils/localAgent/priorConversation"
 import type { ConversationMessage } from "./types"
 
 const lastRound = (messages: ConversationMessage[]) => {
@@ -103,6 +104,7 @@ export const useConversationTurn = () => {
       const retried = turn.messages.find(
         ({ id, role }) => role === "user" && replaceOnRetry?.has(id),
       )
+      const retriedReceipts = retried ? receiptsOf(retried) : []
       const prepared: AIFlowConfig =
         config.type === "chat"
           ? {
@@ -163,8 +165,8 @@ export const useConversationTurn = () => {
               conversationId,
               // The new copy stands for the same question, also if it never
               // arrives.
-              retried?.receivedBy
-                ? { ...message, receivedBy: retried.receivedBy }
+              retriedReceipts.length > 0
+                ? { ...message, receivedBy: retriedReceipts }
                 : message,
               {
                 replaced: replaceOnRetry,

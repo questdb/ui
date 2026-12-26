@@ -976,7 +976,7 @@ it.each(
         ],
       )
       const question = saved.findLast(({ role }) => role === "user")
-      expect(Boolean(question?.receivedBy)).toBe(received)
+      expect(question?.receivedBy).toEqual(received ? [page.sessionId] : [])
       return (await db.ai_conversation_messages.get(conversationId))!
     })
     view.unmount()
@@ -1005,6 +1005,9 @@ it.each(
       // Then the agent has the first one exactly once
       expect(JSON.stringify(prompt).split("Use the sample table")).toHaveLength(
         received ? 1 : 2,
+      )
+      expect(JSON.stringify(prompt).includes("did not reach you")).toBe(
+        !received,
       )
       expect(prompt.continuesSession ?? false).toBe(
         received || kind === "later",
@@ -1110,6 +1113,132 @@ it.each([
       expect(JSON.stringify(prompt)).not.toContain("Delete the old cells")
     } finally {
       page.close()
+    }
+  },
+)
+
+it.each([{ retried: false }, { retried: true }])(
+  "does not tell the agent that a saved chat without a record of what it received did not reach it (retried first: $retried)",
+  async ({ retried }) => {
+    // Given a saved chat with the agent that does not say what it received
+    const agent = mockAgent({ canRead: true, canAccessSchema: true })
+    act(() =>
+      agent.deliver({
+        v: EXPECTED_MCP_VERSION,
+        type: "agent_status",
+        state: "ready",
+        config: null,
+        error: null,
+        acceptsImages: true,
+      }),
+    )
+    const toAgent = { addressedToLocalAgentSessionId: agent.sessionId }
+    const longQuestion = `Drop the old tables. ${"x".repeat(3_000)}`
+    await seedChat("Trades", {
+      messages: [
+        {
+          id: "q1",
+          role: "user",
+          content: "Delete the test rows",
+          timestamp: 1,
+          ...toAgent,
+        },
+        {
+          id: "a1",
+          role: "assistant",
+          content: "Deleted 40 rows.",
+          timestamp: 2,
+          ...toAgent,
+        },
+        {
+          id: "q2",
+          role: "user",
+          content: longQuestion,
+          images: [{ mimeType: "image/png", data: IMAGE }],
+          timestamp: 3,
+          ...toAgent,
+        },
+        {
+          id: "a2",
+          role: "assistant",
+          content: null,
+          error: "The agent stopped.",
+          timestamp: 4,
+          ...toAgent,
+        },
+      ],
+    })
+    const prompts = () =>
+      agent.sent.filter((frame) => frame.type === "agent_prompt")
+    const answerLast = (
+      result: Extract<
+        AgentOutboundMessage,
+        { type: "agent_turn_end" }
+      >["result"],
+    ) => {
+      const { v, conversationId, turnId } = prompts().at(-1)!
+      act(() =>
+        agent.deliver({
+          v,
+          conversationId,
+          turnId,
+          type: "agent_turn_end",
+          result,
+        }),
+      )
+    }
+    try {
+      renderChat("openai", undefined, localAgentSettings)
+      await openChat()
+      expect(await screen.findByText("Deleted 40 rows.")).toBeVisible()
+      if (retried) {
+        await userEvent.click(getByHook("retry-button"))
+        await waitFor(() => expect(prompts()).toHaveLength(1))
+        answerLast({ outcome: "failed", error: "Agent could not start." })
+        await screen.findByText("Agent could not start.")
+        await waitFor(() => expect(getByHook("retry-button")).toBeEnabled())
+      }
+
+      // When the user sends two messages
+      const sent: ReturnType<typeof prompts> = []
+      for (const request of ["How many are left?", "Which symbols?"]) {
+        const before = prompts().length
+        await sendMessage(request)
+        await waitFor(() => expect(prompts()).toHaveLength(before + 1))
+        sent.push(prompts().at(-1)!)
+        answerLast({
+          outcome: "completed",
+          stopReason: "end_turn",
+          usage: null,
+        })
+        await waitFor(() =>
+          expect(getByHook("chat-window-history")).toBeEnabled(),
+        )
+      }
+
+      // Then the first has the chat as earlier conversation, shortened and
+      // without images, and the second has nothing of it
+      const last = `[The user attached an image here. Not included.]\n${longQuestion}`
+      const texts = sent.map(({ prompt }) =>
+        prompt.map((block) =>
+          block.type === "text" ? block.text : block.type,
+        ),
+      )
+      expect(texts).toEqual([[expect.any(String)], [expect.any(String)]])
+      expect(texts[0][0]).toContain(
+        [
+          "<earlier_conversation>",
+          "The user talked to another assistant in this chat before switching to you. Earlier messages, oldest first:",
+          "User: Delete the test rows",
+          "Assistant: Deleted 40 rows.",
+          `User: ${last.slice(0, 2_000)}…`,
+          "There is no current canonical SQL query.",
+          "</earlier_conversation>",
+        ].join("\n"),
+      )
+      expect(texts[1][0]).not.toContain("<earlier_conversation>")
+    } finally {
+      agent.dispose()
     }
   },
 )

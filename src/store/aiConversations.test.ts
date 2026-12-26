@@ -457,7 +457,10 @@ describe("aiConversationStore", () => {
       await aiConversationStore.saveConversation(conversation("chat", base))
       const local = await aiConversationStore.openMessages("chat")
       const other = await aiConversationStore.openMessages("chat")
-      const replacement = [userMessage("retry"), assistantMessage("answer")]
+      const replacement = [
+        { ...userMessage("retry"), receivedBy: [] },
+        assistantMessage("answer"),
+      ]
       const retry = () =>
         aiConversationStore.saveMessages("chat", replacement, {
           basedOn: other,

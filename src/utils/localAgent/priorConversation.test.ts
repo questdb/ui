@@ -413,15 +413,23 @@ const turnTo = (sessionId: string, request: string, accepted: boolean) => {
       role: "user",
       content: request,
       addressedToLocalAgentSessionId: sessionId,
+      receivedBy: [],
     }),
     message({
       role: "assistant",
       content: accepted ? `Answered ${request}` : null,
       addressedToLocalAgentSessionId: sessionId,
+      receivedBy: [],
     }),
   ]
   return accepted ? receivedBy(sessionId, turn) : turn
 }
+
+// A turn that does not say whether its session received it.
+const unrecordedTurnTo = (sessionId: string) =>
+  turnTo(sessionId, "Count trades", true).map(
+    ({ receivedBy: _, ...turn }) => turn,
+  )
 
 // A retried turn, whose question some sessions received before the retry.
 const retryTo = (sessionId: string, before: string[], accepted: boolean) => {
@@ -518,6 +526,21 @@ it.each([
       "User: Count trades",
       "Assistant: Answered Count trades",
     ),
+  },
+  {
+    name: "a turn to it without a record of who received it",
+    history: unrecordedTurnTo("session-a"),
+    prior: handOver("User: Count trades", "Assistant: Answered Count trades"),
+  },
+  {
+    name: "a turn to it without that record, which another session got since",
+    history: receivedBy("session-b", unrecordedTurnTo("session-a")),
+    prior: handOver("User: Count trades", "Assistant: Answered Count trades"),
+  },
+  {
+    name: "a turn to it without that record, which it got since",
+    history: receivedBy("session-a", unrecordedTurnTo("session-a")),
+    prior: null,
   },
 ])(
   "hands a session only what it has not received, after $name",

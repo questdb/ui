@@ -1598,7 +1598,11 @@ it.each([true, false])(
         saved
           .filter((message) => message.role === "assistant")
           .map((message) => message.receivedBy),
-      ).toEqual(Array(2).fill(dispatched ? [channel?.sessionId] : undefined))
+      ).toEqual(
+        dispatched
+          ? [[channel?.sessionId], [channel?.sessionId]]
+          : [undefined, []],
+      )
     })
 
     // Carry unseen history, and the stopped request if the agent lacks it.

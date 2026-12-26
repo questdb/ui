@@ -183,13 +183,24 @@ export type AgentReceipt = {
 // Keeps apart a message that a lost session had from one no agent ever got.
 const lostSession = (sessionId: string) => `${sessionId}:lost`
 
+// Keeps apart a message that its agent may have from one it never got.
+const unknownReceipt = (sessionId: string) => `${sessionId}:unknown`
+
+// A message to an agent starts with an empty list. Without a list, nothing
+// says whether that agent got it, also once another one did.
+export const receiptsOf = ({
+  addressedToLocalAgentSessionId: address,
+  receivedBy,
+}: ConversationMessage): string[] =>
+  receivedBy ?? (address === undefined ? [] : [unknownReceipt(address)])
+
 export const withReceipt = (
   messages: ConversationMessage[],
   { sessionId, messageIds, replacesLostSession }: AgentReceipt,
 ): ConversationMessage[] => {
   const carried = new Set(messageIds)
   const marked = messages.map((message) => {
-    const before = message.receivedBy ?? []
+    const before = receiptsOf(message)
     const receivedBy = new Set(
       replacesLostSession
         ? before.map((id) => (id === sessionId ? lostSession(id) : id))
@@ -223,15 +234,14 @@ export const splitHistoryFor = (
 }
 
 // A message to an agent that never got it, also if another agent did since.
-const isUndelivered = ({
-  role,
-  addressedToLocalAgentSessionId: address,
-  receivedBy = [],
-}: ConversationMessage): boolean =>
-  role === "user" &&
-  address !== undefined &&
-  !receivedBy.includes(address) &&
-  !receivedBy.includes(lostSession(address))
+const isUndelivered = (message: ConversationMessage): boolean => {
+  const { role, addressedToLocalAgentSessionId: address } = message
+  if (role !== "user" || address === undefined) return false
+  const receipts = receiptsOf(message)
+  return ![address, lostSession(address), unknownReceipt(address)].some((id) =>
+    receipts.includes(id),
+  )
+}
 
 // What the console told the agent in front of a prompt. The next prompt tells
 // it anew. No value inside can hold a tag (sanitizeForPromptContext).
@@ -413,7 +423,8 @@ export const priorConversationFor = (
             : unseen.every(
                   (message) =>
                     message.hideFromUI ||
-                    message.addressedToLocalAgentSessionId === sessionId,
+                    (message.addressedToLocalAgentSessionId === sessionId &&
+                      !receiptsOf(message).includes(unknownReceipt(sessionId))),
                 )
               ? "Earlier messages in this chat that did not reach you, oldest first:"
               : "The user talked to another assistant in this chat before switching to you. Earlier messages, oldest first:",
