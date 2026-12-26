@@ -1,4 +1,4 @@
-import React, { useState } from "react"
+import React, { useEffect, useRef, useState } from "react"
 import styled, { useTheme } from "styled-components"
 import { DiffEditor, Editor } from "@monaco-editor/react"
 import type { editor } from "monaco-editor"
@@ -129,6 +129,52 @@ const EDITOR_OPTIONS: editor.IStandaloneEditorConstructionOptions = {
   lineHeight: LINE_HEIGHT_PX,
 }
 
+const ChangedFile = ({
+  diff,
+  onHeight,
+}: {
+  diff: ToolDiff
+  onHeight: (height: number) => void
+}) => {
+  const theme = useTheme()
+  const editorRef = useRef<editor.IStandaloneDiffEditor | null>(null)
+  // Monaco throws when a model goes before the editor that shows it, and
+  // DiffEditor closes in that order. A parent's cleanup runs before its.
+  useEffect(
+    () => () => {
+      const models = editorRef.current?.getModel()
+      editorRef.current?.setModel(null)
+      models?.original.dispose()
+      models?.modified.dispose()
+    },
+    [],
+  )
+  return (
+    <DiffEditor
+      height="100%"
+      original={diff.oldText ?? ""}
+      modified={diff.newText}
+      language={languageOf(diff.path)}
+      theme={getMonacoThemeName(theme.mode)}
+      onMount={(created) => {
+        editorRef.current = created
+        const modified = created.getModifiedEditor()
+        onHeight(modified.getContentHeight())
+        modified.onDidContentSizeChange((event) => {
+          if (event.contentHeightChanged) onHeight(event.contentHeight)
+        })
+      }}
+      options={{
+        ...EDITOR_OPTIONS,
+        originalEditable: false,
+        renderSideBySide: false,
+        hideUnchangedRegions: { enabled: true },
+        renderOverviewRuler: false,
+      }}
+    />
+  )
+}
+
 const FileDiff = ({ diff }: { diff: ToolDiff }) => {
   const theme = useTheme()
   const [height, setHeight] = useState(LINE_HEIGHT_PX * 3)
@@ -165,27 +211,7 @@ const FileDiff = ({ diff }: { diff: ToolDiff }) => {
       )}
       {!diff.truncated && !isNew && (
         <div style={{ height: Math.min(height, MAX_DIFF_HEIGHT_PX) }}>
-          <DiffEditor
-            height="100%"
-            original={diff.oldText ?? ""}
-            modified={diff.newText}
-            language={languageOf(diff.path)}
-            theme={getMonacoThemeName(theme.mode)}
-            onMount={(editor) => {
-              const modified = editor.getModifiedEditor()
-              setHeight(modified.getContentHeight())
-              modified.onDidContentSizeChange((event) => {
-                if (event.contentHeightChanged) setHeight(event.contentHeight)
-              })
-            }}
-            options={{
-              ...EDITOR_OPTIONS,
-              originalEditable: false,
-              renderSideBySide: false,
-              hideUnchangedRegions: { enabled: true },
-              renderOverviewRuler: false,
-            }}
-          />
+          <ChangedFile diff={diff} onHeight={setHeight} />
         </div>
       )}
     </Box>
