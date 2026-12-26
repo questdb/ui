@@ -92,8 +92,6 @@ const ABORTED: AiAssistantAPIError = {
   message: "Operation has been cancelled",
 }
 
-// After the user stops a turn the agent may still report work for a moment;
-// none of it may reopen the status the stop just closed.
 // A step with what its call reported: non-empty displayable content replaces
 // what it showed, and null or empty content leaves it.
 const withToolContent = (
@@ -173,6 +171,8 @@ const toolCallStep = (
 
 const SECTION_BREAK = "\n\n"
 
+// After the user stops a turn the agent may still report work for a moment;
+// none of it may reopen the status the stop just closed.
 const createUpdateHandler = (
   setStatus: StatusCallback,
   streaming: StreamingCallback,
