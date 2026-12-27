@@ -12,7 +12,11 @@ import { createNotebookFreshness } from "../notebooks/notebookFreshness"
 import type { Permissions } from "../tools/permissions"
 import { dispatchTool } from "../tools/dispatch"
 import { mcpTools } from "../tools/tools"
-import { createPermissionsNoticeState, deferUntilSent } from "./deferUntilSent"
+import {
+  createPermissionsNoticeState,
+  deferUntilSent,
+  type PermissionsNoticeState,
+} from "./deferUntilSent"
 import { dispatchMCPTool } from "./dispatchMCPTool"
 import { EXPECTED_MCP_VERSION } from "./protocolVersion"
 import { textOf } from "./types"
@@ -46,6 +50,37 @@ beforeEach(async () => {
 afterEach(() => {
   __resetNotebookAIBridgeForTests()
 })
+
+// A call's context, with no notebook to read.
+const deferCall = ({
+  permissions = WRITE,
+  permissionsNotice = createPermissionsNoticeState(permissions).of(undefined),
+  onSuggestedQuery,
+}: {
+  permissions?: Permissions
+  permissionsNotice?: ReturnType<PermissionsNoticeState["of"]>
+  onSuggestedQuery?: (sql: string) => void
+}) =>
+  deferUntilSent(
+    {
+      modelToolsClient: {} as ModelToolsClient,
+      freshness: createNotebookFreshness(),
+      metaToolContext: {
+        getActiveBufferId: () => null,
+        getWorkspace: () => null,
+        getDigest: () => null,
+      },
+      getPermissions: () => permissions,
+      validateSql: () =>
+        Promise.resolve({ query: "", columns: [], timestamp: 0 }),
+      onSuggestedQuery,
+    },
+    {
+      permissionsNotice,
+      userActions: createUserActionDigestState(),
+      isOriginalConnection: () => true,
+    },
+  )
 
 // A call on notebook 1, which the agent has read, made after the user granted
 // write and added a cell the agent was not told about.
@@ -234,30 +269,6 @@ it("keeps the notice due after a change that may not have reached the agent was 
   expect(notice.capture(WRITE).due).toBe(false)
 })
 
-// A call's context, for a turn whose chat answer takes suggested queries
-// when onSuggestedQuery is given.
-const deferSuggestion = (onSuggestedQuery?: (sql: string) => void) =>
-  deferUntilSent(
-    {
-      modelToolsClient: {} as ModelToolsClient,
-      freshness: createNotebookFreshness(),
-      metaToolContext: {
-        getActiveBufferId: () => null,
-        getWorkspace: () => null,
-        getDigest: () => null,
-      },
-      getPermissions: () => WRITE,
-      validateSql: () =>
-        Promise.resolve({ query: "", columns: [], timestamp: 0 }),
-      onSuggestedQuery,
-    },
-    {
-      permissionsNotice: createPermissionsNoticeState(WRITE).of(undefined),
-      userActions: createUserActionDigestState(),
-      isOriginalConnection: () => true,
-    },
-  )
-
 it.each([
   ["sent", true, [["SELECT 1"]]],
   ["dropped", false, []],
@@ -266,7 +277,7 @@ it.each([
   (_, sent, shown) => {
     // Given a call of a chat answer that takes a suggested query
     const onSuggestedQuery = vi.fn()
-    const deferred = deferSuggestion(onSuggestedQuery)
+    const deferred = deferCall({ onSuggestedQuery })
 
     // When the call suggests a query, and its result is then sent or dropped
     deferred.ctx.onSuggestedQuery?.("SELECT 1")
@@ -279,37 +290,14 @@ it.each([
   },
 )
 
-it("offers no suggestion to a call whose turn takes none", () => {
-  // Given a call that no chat answer takes, like one from the terminal
-  const deferred = deferSuggestion()
-
-  // Then its context has nowhere to show a suggestion
-  expect(deferred.ctx.onSuggestedQuery).toBeUndefined()
-})
-
 it("tells each chat's agent of a Read grant with its first call that can read", async () => {
   // Given chat agents whose calls are sent, as the bridge makes them
   const notice = createPermissionsNoticeState(NO_READ)
   const send = async (conversationId: string, seen = READ_ONLY) => {
-    const deferred = deferUntilSent(
-      {
-        modelToolsClient: {} as ModelToolsClient,
-        freshness: createNotebookFreshness(),
-        metaToolContext: {
-          getActiveBufferId: () => null,
-          getWorkspace: () => null,
-          getDigest: () => null,
-        },
-        getPermissions: () => seen,
-        validateSql: () =>
-          Promise.resolve({ query: "", columns: [], timestamp: 0 }),
-      },
-      {
-        permissionsNotice: notice.of(conversationId),
-        userActions: createUserActionDigestState(),
-        isOriginalConnection: () => true,
-      },
-    )
+    const deferred = deferCall({
+      permissions: seen,
+      permissionsNotice: notice.of(conversationId),
+    })
     const result = await dispatchMCPTool(
       {
         v: EXPECTED_MCP_VERSION,

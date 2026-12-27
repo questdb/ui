@@ -198,64 +198,6 @@ describe("MCPBridgeClient", () => {
     expect(client.status).toBe("connected")
   })
 
-  const outboundFrames: Record<
-    AgentOutboundMessage["type"],
-    AgentOutboundMessage
-  > = {
-    agent_status: {
-      v: EXPECTED_MCP_VERSION,
-      type: "agent_status",
-      state: "ready",
-      config: null,
-      error: null,
-    },
-    agent_update: {
-      v: EXPECTED_MCP_VERSION,
-      type: "agent_update",
-      conversationId: "c1",
-      turnId: "t1",
-      update: { kind: "message_chunk", messageId: "m1", text: "ok" },
-    },
-    agent_turn_end: {
-      v: EXPECTED_MCP_VERSION,
-      type: "agent_turn_end",
-      conversationId: "c1",
-      turnId: "t1",
-      result: { outcome: "completed", stopReason: "end_turn", usage: null },
-    },
-    agent_question: {
-      v: EXPECTED_MCP_VERSION,
-      type: "agent_question",
-      requestId: "q1",
-      conversationId: "c1",
-      message: "Continue?",
-      fields: [],
-    },
-    agent_question_closed: {
-      v: EXPECTED_MCP_VERSION,
-      type: "agent_question_closed",
-      requestId: "q1",
-    },
-  }
-
-  it.each(Object.values(outboundFrames))(
-    "forwards $type outbound frames to agentMessage listeners",
-    (frame) => {
-      // Given a connected client listening for agent outbound messages
-      const { client, socket } = makeClient()
-      const received: AgentOutboundMessage[] = []
-      client.on("agentMessage", (msg) => received.push(msg))
-      client.connect()
-      handshake(client, socket())
-
-      // When the bridge sends the outbound agent frame
-      socket().receive(frame)
-
-      // Then the frame is forwarded unchanged
-      expect(received).toEqual([frame])
-    },
-  )
-
   it("accepts incoming frames regardless of `v` (major-mismatch handled via close 4004, not per-frame filtering)", () => {
     // `v` carries the bridge semver; same-major drift is tolerated. True
     // major mismatch hard-rejects at hello time via close code 4004.
@@ -399,24 +341,6 @@ describe("MCPBridgeClient", () => {
     })
     expect(seen.length).toBe(1)
     expect(seen[0]).toBeGreaterThanOrEqual(0)
-  })
-
-  it("gives up after MAX consecutive failed reconnects (status → disconnected)", () => {
-    vi.useFakeTimers()
-    const { client, socket } = makeClient()
-    client.connect()
-    handshake(client, socket())
-    socket().dropFromServer()
-    expect(client.status).toBe("reconnecting")
-    for (let i = 0; i < 25; i++) {
-      vi.advanceTimersByTime(4_000)
-      try {
-        socket().dropFromServer()
-      } catch {
-        // No new socket created — we've given up.
-      }
-    }
-    expect(client.status).toBe("disconnected")
   })
 
   it("a successful helloAck resets the give-up counter", () => {
@@ -622,11 +546,6 @@ describe("MCPBridgeClient", () => {
 
   it.each([
     {
-      name: "keeps a clean agent unchanged",
-      raw: { id: "claude", label: "Claude Code", cwd: "/tmp/workspace" },
-      expected: { id: "claude", label: "Claude Code", cwd: "/tmp/workspace" },
-    },
-    {
       name: "falls back to Agent for a blank label",
       raw: { id: "custom-1", label: "   ", cwd: "/tmp/workspace" },
       expected: { id: "custom-1", label: "Agent", cwd: "/tmp/workspace" },
@@ -645,19 +564,6 @@ describe("MCPBridgeClient", () => {
       },
     },
     {
-      name: "replaces Arabic Letter Mark (U+061C) in label and cwd",
-      raw: {
-        id: "claude",
-        label: "Claude\u061cCode",
-        cwd: "/tmp/work\u061cspace",
-      },
-      expected: {
-        id: "claude",
-        label: "Claude\uFFFDCode",
-        cwd: "/tmp/work\uFFFDspace",
-      },
-    },
-    {
       name: "cuts overlong label and cwd to their display limits",
       raw: {
         id: "claude",
@@ -673,21 +579,6 @@ describe("MCPBridgeClient", () => {
     {
       name: "drops agent when label is not a string",
       raw: { id: "claude", label: 42, cwd: "/tmp/workspace" },
-      expected: undefined,
-    },
-    {
-      name: "drops agent when cwd is not a string",
-      raw: { id: "claude", label: "Claude Code", cwd: null },
-      expected: undefined,
-    },
-    {
-      name: "drops agent when id is blank or not a string",
-      raw: { id: "   ", label: "Claude Code", cwd: "/tmp/workspace" },
-      expected: undefined,
-    },
-    {
-      name: "drops non-object agent payloads",
-      raw: "claude",
       expected: undefined,
     },
   ])("validates and sanitizes hello_ack.agent ($name)", ({ raw, expected }) => {

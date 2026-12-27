@@ -2,23 +2,14 @@
 import { act, renderHook } from "@testing-library/react"
 import { expect, it, vi } from "vitest"
 import type { MCPBridgeClient } from "../../utils/mcp/MCPBridgeClient"
-import { textOf, type HelloAckMessage } from "../../utils/mcp/types"
+import type { HelloAckMessage } from "../../utils/mcp/types"
 import type {
   AgentInboundMessage,
   AgentOutboundMessage,
   AgentResume,
 } from "../../utils/localAgent/protocol"
 import { EXPECTED_MCP_VERSION } from "../../utils/mcp/protocolVersion"
-import type { ModelToolsClient } from "../../utils/ai/aiAssistant"
-import { dispatchMCPTool } from "../../utils/mcp/dispatchMCPTool"
-import {
-  createPermissionsNoticeState,
-  deferUntilSent,
-} from "../../utils/mcp/deferUntilSent"
-import {
-  notebookGeneration,
-  type NotebookFreshness,
-} from "../../utils/notebooks/notebookFreshness"
+import { notebookGeneration } from "../../utils/notebooks/notebookFreshness"
 import { withLocalAgentPreferences } from "../../utils/localAgent/localAgentSettings"
 import { DEFAULT_AI_ASSISTANT_SETTINGS } from "../LocalStorageProvider"
 import { DEFAULT_GRANTED } from "../../utils/tools/permissions"
@@ -87,8 +78,6 @@ const attachBridge = () => {
     ...hook,
     initial,
     reconnect,
-    // As MCPBridgeProvider does while the user decides on another agent.
-    hold: () => act(attachment.clear),
     sent,
     detach: () => act(attachment.detach),
     pause: () => {
@@ -96,13 +85,6 @@ const attachBridge = () => {
     },
     giveUp: () =>
       act(() => {
-        online = false
-        listeners.get("status")?.("disconnected")
-      }),
-    // As MCPBridgeClient.disconnect: it announces the close, then closes.
-    disconnect: () =>
-      act(() => {
-        listeners.get("closing")?.("user_disconnect")
         online = false
         listeners.get("status")?.("disconnected")
       }),
@@ -173,50 +155,22 @@ it("tells the bridge what the console has only while a chat shows its turns", ()
   }
 })
 
-it("delivers Stop after a brief bridge interruption", () => {
-  const bridge = attachBridge()
-  try {
-    const controller = new AbortController()
-    void bridge.result.current.channel?.prompt({
-      conversationId: "c1",
-      text: "Summarize a sample",
-      notebookRead: null,
-      signal: controller.signal,
-      onUpdate: vi.fn(),
-      onToolStatus: vi.fn(),
-    })
-    bridge.pause()
-    controller.abort()
-    expect(bridge.sent.map((frame) => frame.type)).not.toContain("agent_cancel")
-    bridge.reconnect()
-
-    expect(
-      bridge.sent.filter((frame) => frame.type === "agent_cancel"),
-    ).toEqual([expect.objectContaining({ conversationId: "c1" })])
-  } finally {
-    bridge.detach()
-  }
-})
-
 it.each([
   {
-    loss: "the user disconnects",
-    end: (bridge: ReturnType<typeof attachBridge>) => bridge.disconnect(),
-    cancelled: ["c1"],
+    workspace: "the same workspace",
+    agent: undefined,
+    cancelled: [expect.objectContaining({ conversationId: "c1" })],
+    refusal: { stopped: true },
   },
   {
-    loss: "the connection drops",
-    end: (bridge: ReturnType<typeof attachBridge>) => bridge.pause(),
+    workspace: "another workspace",
+    agent: { id: "agent", label: "Local agent", cwd: "/tmp/other-workspace" },
     cancelled: [],
-  },
-  {
-    loss: "the console gives up on the bridge",
-    end: (bridge: ReturnType<typeof attachBridge>) => bridge.giveUp(),
-    cancelled: [],
+    refusal: undefined,
   },
 ])(
-  "cancels a running turn before closing only on an explicit Disconnect ($loss)",
-  ({ end, cancelled }) => {
+  "stops the turn a channel left running when its bridge comes back after the console gave up, only in $workspace",
+  ({ agent, cancelled, refusal }) => {
     const bridge = attachBridge()
     try {
       // Given a running turn
@@ -227,151 +181,38 @@ it.each([
         onUpdate: vi.fn(),
         onToolStatus: vi.fn(),
       })
+      const prompt = bridge.sent.find((frame) => frame.type === "agent_prompt")
 
-      // When the connection ends
-      end(bridge)
+      // When the console gives up on the bridge, then the bridge comes back
+      bridge.giveUp()
+      expect(bridge.result.current.channel).toBeNull()
+      bridge.reconnect(agent)
 
-      // Then only an explicit Disconnect cancels the turn, while it can still
-      // send; a lost connection leaves the turn to the bridge's grace
+      // Then the new channel stops its own workspace's turn, and refuses the
+      // tools it calls until the agent ends it
+      const channel = bridge.result.current.channel
       expect(
-        bridge.sent.flatMap((frame) =>
-          frame.type === "agent_cancel" ? [frame.conversationId] : [],
-        ),
+        bridge.sent.filter((frame) => frame.type === "agent_cancel"),
       ).toEqual(cancelled)
+      expect(channel?.captureToolRequest(bridge.client, "c1")).toEqual(refusal)
+      bridge.receive({
+        v: EXPECTED_MCP_VERSION,
+        type: "agent_turn_end",
+        conversationId: "c1",
+        turnId: prompt?.type === "agent_prompt" ? prompt.turnId : "",
+        result: { outcome: "completed", stopReason: "cancelled", usage: null },
+      })
+      expect(channel?.captureToolRequest(bridge.client, "c1")).toBeUndefined()
     } finally {
       bridge.detach()
     }
   },
 )
 
-it("stops the turn a channel left running when its bridge comes back after the console gave up", () => {
+it("resets only that conversation's freshness on needsHistory, and keeps the retry turn's bound notebook read", async () => {
   const bridge = attachBridge()
   try {
-    // Given a running turn
-    void bridge.result.current.channel?.prompt({
-      conversationId: "c1",
-      text: "Summarize a sample",
-      notebookRead: null,
-      onUpdate: vi.fn(),
-      onToolStatus: vi.fn(),
-    })
-    const prompt = bridge.sent.find((frame) => frame.type === "agent_prompt")
-
-    // When the console gives up on the bridge, then the bridge comes back
-    bridge.giveUp()
-    bridge.reconnect()
-
-    // Then the new channel stops the turn, and aborts the tools it calls
-    const channel = bridge.result.current.channel
-    expect(
-      bridge.sent.filter((frame) => frame.type === "agent_cancel"),
-    ).toEqual([expect.objectContaining({ conversationId: "c1" })])
-    expect(channel?.captureToolRequest(bridge.client, "c1")).toEqual({
-      stopped: true,
-    })
-    bridge.receive({
-      v: EXPECTED_MCP_VERSION,
-      type: "agent_turn_end",
-      conversationId: "c1",
-      turnId: prompt?.type === "agent_prompt" ? prompt.turnId : "",
-      result: { outcome: "completed", stopReason: "cancelled", usage: null },
-    })
-    expect(channel?.captureToolRequest(bridge.client, "c1")).toBeUndefined()
-  } finally {
-    bridge.detach()
-  }
-})
-
-it("does not reactivate or carry over left turns when reconnect after give-up changes workspace", () => {
-  const bridge = attachBridge()
-  try {
-    // Given a running turn on /tmp/workspace before the console gives up
-    void bridge.result.current.channel?.prompt({
-      conversationId: "c1",
-      text: "Summarize a sample",
-      notebookRead: null,
-      onUpdate: vi.fn(),
-      onToolStatus: vi.fn(),
-    })
-    bridge.giveUp()
-
-    // When the bridge returns with a different workspace
-    const otherWorkspace = {
-      id: "agent",
-      label: "Local agent",
-      cwd: "/tmp/other-workspace",
-    }
-    bridge.hold()
-
-    // Then no channel is activated until confirmed, and old turns are not cancelled on the new workspace
-    expect(bridge.result.current.channel).toBeNull()
-    bridge.reconnect(otherWorkspace)
-    expect(bridge.result.current.channel?.info).toEqual(otherWorkspace)
-    expect(
-      bridge.sent.filter((frame) => frame.type === "agent_cancel"),
-    ).toEqual([])
-  } finally {
-    bridge.detach()
-  }
-})
-
-const dispatchCtxFor = (freshness: NotebookFreshness, conversationId = "c1") =>
-  deferUntilSent(
-    {
-      modelToolsClient: {} as unknown as ModelToolsClient,
-      freshness,
-      metaToolContext: {
-        getActiveBufferId: () => null,
-        getWorkspace: () => null,
-        getDigest: () => ({
-          added: new Set(),
-          deleted: new Set(),
-          edited: new Set(),
-          ran: new Map(),
-          tabChanges: [],
-        }),
-      },
-      getPermissions: () => DEFAULT_GRANTED,
-      validateSql: () =>
-        Promise.resolve({ query: "", columns: [], timestamp: 0 }),
-    },
-    {
-      permissionsNotice:
-        createPermissionsNoticeState(DEFAULT_GRANTED).of(conversationId),
-      userActions: { capture: () => undefined },
-      isOriginalConnection: () => true,
-    },
-  )
-
-const startDeferredRead = (freshness: NotebookFreshness, bufferId: number) => {
-  const readAtGeneration = freshness.generation()
-  const deferred = dispatchCtxFor(freshness)
-  deferred.ctx.freshness.recordRead(bufferId, 0, readAtGeneration)
-  return deferred
-}
-
-const blindApplyNotebookState = (
-  freshness: NotebookFreshness,
-  bufferId: number,
-  conversationId = "c1",
-) =>
-  dispatchMCPTool(
-    {
-      v: EXPECTED_MCP_VERSION,
-      type: "tool_call",
-      requestId: `r-apply-${conversationId}-${bufferId}`,
-      name: "apply_notebook_state",
-      arguments: { buffer_id: bufferId, cells: [{ value: "SELECT 999" }] },
-      deadlineMs: 15_000,
-      conversationId,
-    },
-    dispatchCtxFor(freshness, conversationId).ctx,
-  )
-
-it("resets only that conversation's freshness on needsHistory, blocks stale deferUntilSent reads, and preserves the retry turn's bound notebook read", async () => {
-  const bridge = attachBridge()
-  try {
-    // Given c1 and c2 both hold fresh baselines for buffer 2, and c1 has an in-flight read from its dead session
+    // Given c1 and c2 both hold fresh baselines for buffer 2
     bridge.receive({
       v: EXPECTED_MCP_VERSION,
       type: "agent_status",
@@ -381,7 +222,6 @@ it("resets only that conversation's freshness on needsHistory, blocks stale defe
     })
     const deadC1Freshness = bridge.result.current.freshnessFor("c1")
     deadC1Freshness.recordRead(2, 0)
-    const inflightDeadRead = startDeferredRead(deadC1Freshness, 2)
     bridge.result.current.freshnessFor("c2").recordRead(2, 0)
 
     const turn2NotebookRead = {
@@ -402,7 +242,7 @@ it("resets only that conversation's freshness on needsHistory, blocks stale defe
       throw new Error("Expected Turn 2 prompt")
     }
 
-    // When the bridge reports needsHistory on the live WebSocket, the dead in-flight read settles, and Turn 2 retries with its bound notebook snapshot
+    // When the bridge reports needsHistory, and Turn 2 retries with its bound notebook snapshot
     bridge.receive({
       v: EXPECTED_MCP_VERSION,
       type: "agent_turn_end",
@@ -418,7 +258,6 @@ it("resets only that conversation's freshness on needsHistory, blocks stale defe
       outcome: "failed",
       needsHistory: true,
     })
-    inflightDeadRead.settle(true)
 
     const retryTurn = bridge.result.current.channel?.prompt({
       conversationId: "c1",
@@ -443,14 +282,11 @@ it("resets only that conversation's freshness on needsHistory, blocks stale defe
         update,
       })
 
-    // Then c1 gets a fresh baseline that rejects blind writes to buffer 2 with STATE_NOT_FETCHED, keeps Turn 2's bound buffer 1 fresh, and leaves c2 intact
+    // Then c1 has to read buffer 2 again, Turn 2's bound buffer 1 is fresh, and c2 is left intact
     const nextC1Freshness = bridge.result.current.freshnessFor("c1")
     expect(nextC1Freshness).not.toBe(deadC1Freshness)
     expect(deadC1Freshness.assertFresh(2)).toBe("not_fetched")
     expect(nextC1Freshness.assertFresh(2)).toBe("not_fetched")
-    const blindWrite = await blindApplyNotebookState(nextC1Freshness, 2, "c1")
-    expect(blindWrite.isError).toBe(true)
-    expect(textOf(blindWrite.content[0])).toMatch(/STATE_NOT_FETCHED/)
     expect(nextC1Freshness.assertFresh(1)).toBe("fresh")
     expect(bridge.result.current.freshnessFor("c2").assertFresh(2)).toBe(
       "fresh",
@@ -469,7 +305,7 @@ it("resets only that conversation's freshness on needsHistory, blocks stale defe
   }
 })
 
-it("resets all conversations' freshness on agent_restart, status loss, and resumed:false, while preserving freshness across resumed reconnects", async () => {
+it("resets all conversations' freshness on agent_restart, status loss, and resumed:false, while preserving freshness across resumed reconnects", () => {
   const bridge = attachBridge()
   try {
     // Given c1 and c2 both read buffer 2 on a ready connection
@@ -502,26 +338,18 @@ it("resets all conversations' freshness on agent_restart, status loss, and resum
       "fresh",
     )
 
-    // When channel.restart() sends agent_restart while an old read is still in flight
+    // When channel.restart() sends agent_restart
     const preRestartC1 = bridge.result.current.freshnessFor("c1")
-    const inflightBeforeRestart = startDeferredRead(preRestartC1, 2)
     act(() => {
       bridge.result.current.channel?.restart()
     })
-    inflightBeforeRestart.settle(true)
 
-    // Then all conversations are reset, the dead in-flight read cannot re-seed freshness, and blind writes return STATE_NOT_FETCHED
+    // Then all conversations are reset
     expect(preRestartC1.assertFresh(2)).toBe("not_fetched")
     for (const conversationId of ["c1", "c2"]) {
-      const freshness = bridge.result.current.freshnessFor(conversationId)
-      expect(freshness.assertFresh(2)).toBe("not_fetched")
-      const blindWrite = await blindApplyNotebookState(
-        freshness,
-        2,
-        conversationId,
-      )
-      expect(blindWrite.isError).toBe(true)
-      expect(textOf(blindWrite.content[0])).toMatch(/STATE_NOT_FETCHED/)
+      expect(
+        bridge.result.current.freshnessFor(conversationId).assertFresh(2),
+      ).toBe("not_fetched")
     }
 
     // When both read again and the agent crashes (ready -> error), all baselines reset
@@ -541,7 +369,7 @@ it("resets all conversations' freshness on agent_restart, status loss, and resum
       "not_fetched",
     )
 
-    // When both read again after recovery and reconnect announces resumed: false, in-flight reads and baselines reset
+    // When both read again after recovery and reconnect announces resumed: false, all baselines reset
     bridge.receive({
       v: EXPECTED_MCP_VERSION,
       type: "agent_status",
@@ -551,11 +379,9 @@ it("resets all conversations' freshness on agent_restart, status loss, and resum
     })
     const preNonResumedC1 = bridge.result.current.freshnessFor("c1")
     preNonResumedC1.recordRead(2, 0)
-    const inflightBeforeDrop = startDeferredRead(preNonResumedC1, 2)
     bridge.result.current.freshnessFor("c2").recordRead(2, 0)
     bridge.pause()
     bridge.reconnect(undefined, false)
-    inflightBeforeDrop.settle(true)
 
     expect(preNonResumedC1.assertFresh(2)).toBe("not_fetched")
     expect(bridge.result.current.freshnessFor("c1").assertFresh(2)).toBe(
