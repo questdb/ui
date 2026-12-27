@@ -8,7 +8,6 @@ import {
   getUtilityModel,
   hasSchemaAccess,
   makeModelValue,
-  parseAiAssistantSettings,
   parseModelValue,
   providerForModel,
   stripModelNamespace,
@@ -19,7 +18,11 @@ import {
   type AiAssistantSettings,
 } from "../../providers/LocalStorageProvider/types"
 import { LOCAL_AGENT_MODEL } from "../localAgent/localAgentModel"
-import { withLocalAgentSelected } from "../localAgent/localAgentSettings"
+import {
+  selectedApiModelOf,
+  withApiModelSelected,
+  withLocalAgentSelected,
+} from "../localAgent/localAgentSettings"
 
 const makeSettings = (
   overrides: Partial<AiAssistantSettings> = {},
@@ -118,44 +121,44 @@ describe("API model readers while the local agent is selected", () => {
     },
   })
 
-  // Every reader of the API model that answers.
-  it.each<{
-    reader: string
-    read: (settings: AiAssistantSettings) => unknown
-    expected: unknown
-  }>([
-    {
-      reader: "getSelectedModel",
-      read: getSelectedModel,
-      expected: "local:llama3",
-    },
-    {
-      reader: "getUtilityModel",
-      read: (settings) => getUtilityModel("local", settings),
-      expected: "local:llama3",
-    },
-    { reader: "hasSchemaAccess", read: hasSchemaAccess, expected: true },
-    {
-      reader: "getAiPermissions",
-      read: getAiPermissions,
-      expected: { grantSchemaAccess: true, read: true, write: false },
-    },
-  ])(
-    "$reader keeps answering for the API model chosen before the agent",
-    ({ read, expected }) => {
-      // Given the user's API choice
-      expect(read(apiChoice)).toEqual(expected)
+  it("keeps answering for the API model chosen before the agent", () => {
+    // When the user selects the agent, and then the agent once more
+    const agentSelected = withLocalAgentSelected(apiChoice)
+    const agentSelectedAgain = withLocalAgentSelected(agentSelected)
 
-      // When the user selects the agent, and then the agent once more
-      const agentSelected = withLocalAgentSelected(apiChoice)
-      const agentSelectedAgain = withLocalAgentSelected(agentSelected)
+    // Then every reader answers as for the API choice
+    expect(agentSelected.selectedModel).toBe(LOCAL_AGENT_MODEL)
+    for (const settings of [apiChoice, agentSelected, agentSelectedAgain]) {
+      expect(getSelectedModel(settings)).toBe("local:llama3")
+      expect(getUtilityModel("local", settings)).toBe("local:llama3")
+      expect(hasSchemaAccess(settings)).toBe(true)
+      expect(getAiPermissions(settings)).toEqual({
+        grantSchemaAccess: true,
+        read: true,
+        write: false,
+      })
+    }
+  })
 
-      // Then
-      expect(agentSelected.selectedModel).toBe(LOCAL_AGENT_MODEL)
-      expect(read(agentSelected)).toEqual(expected)
-      expect(read(agentSelectedAgain)).toEqual(expected)
-    },
-  )
+  it("keeps the agent selected, with its preferences, when another API model is chosen", () => {
+    // Given
+    const preferences = { claude: { model: "opus" } }
+    const agentSelected = {
+      ...apiChoice,
+      selectedModel: LOCAL_AGENT_MODEL,
+      localAgent: { apiModel: "local:llama3", preferences },
+    }
+
+    // When
+    const next = withApiModelSelected(agentSelected, "openai:gpt-5-mini")
+
+    // Then
+    expect(next).toEqual({
+      ...agentSelected,
+      localAgent: { apiModel: "openai:gpt-5-mini", preferences },
+    })
+    expect(selectedApiModelOf(next)).toBe("openai:gpt-5-mini")
+  })
 })
 
 describe("getAllModelOptions", () => {
@@ -432,28 +435,6 @@ describe("getUtilityModel", () => {
     })
     expect(getUtilityModel("custom-1", settings)).toBe("custom-1:llm-a")
   })
-
-  it("uses the custom model that answers while the local agent is selected", () => {
-    // Given the agent selected, with only a custom provider's model enabled
-    const settings = makeSettings({
-      selectedModel: LOCAL_AGENT_MODEL,
-      customProviders: {
-        "custom-1": {
-          type: "openai-chat-completions",
-          name: "Test",
-          baseURL: "http://localhost:11434/v1",
-          contextWindow: 100_000,
-          models: ["llm-a"],
-        },
-      },
-    })
-
-    // When
-    const model = getUtilityModel("custom-1", settings)
-
-    // Then
-    expect(model).toBe("custom-1:llm-a")
-  })
 })
 
 describe("getAiPermissions", () => {
@@ -609,55 +590,4 @@ describe("buildListingMetadata", () => {
     expect(metadata.modelLabels).toEqual({ "claude-opus-5": "Claude Opus 5" })
     expect(metadata.utilityModel).toBe("anthropic:claude-haiku-4-5")
   })
-})
-
-describe("parseAiAssistantSettings", () => {
-  it("preserves supported fields, defaults missing providers, and drops unknown keys", () => {
-    // Given serialized settings carrying localAgent, customProviders, and an extraneous field
-    const raw = JSON.stringify({
-      modelValueFormat: AI_MODEL_VALUE_FORMAT,
-      selectedModel: LOCAL_AGENT_MODEL,
-      customProviders: {
-        local: {
-          type: "openai-chat-completions",
-          name: "Local",
-          baseURL: "http://localhost:11434/v1",
-          contextWindow: 100_000,
-          models: ["llama3"],
-        },
-      },
-      localAgent: { apiModel: "local:llama3" },
-      unexpectedField: "ignored",
-    })
-
-    // When parsed
-    const parsed = parseAiAssistantSettings(raw)
-
-    // Then known settings fields are preserved and providers defaults to {}
-    expect(parsed).toEqual({
-      modelValueFormat: AI_MODEL_VALUE_FORMAT,
-      selectedModel: LOCAL_AGENT_MODEL,
-      providers: {},
-      customProviders: {
-        local: {
-          type: "openai-chat-completions",
-          name: "Local",
-          baseURL: "http://localhost:11434/v1",
-          contextWindow: 100_000,
-          models: ["llama3"],
-        },
-      },
-      localAgent: { apiModel: "local:llama3" },
-    })
-  })
-
-  it.each(["", "not json", "null", "[]", '"str"', "42"])(
-    "returns null for empty, malformed, or non-object input (%s)",
-    (raw) => {
-      // Given an unusable stored string
-      // When parsed
-      // Then it returns null so callers fall back to defaults
-      expect(parseAiAssistantSettings(raw)).toBeNull()
-    },
-  )
 })

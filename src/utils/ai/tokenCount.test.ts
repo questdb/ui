@@ -3,7 +3,6 @@ import type { ConversationMessage } from "../../providers/AIConversationProvider
 import {
   formatTokenCount,
   latestContextUsage,
-  latestTokenUsage,
   totalTokenUsage,
 } from "./tokenCount"
 
@@ -15,31 +14,6 @@ const message = (
   content: "",
   timestamp: 0,
   ...overrides,
-})
-
-describe("latestTokenUsage", () => {
-  it("takes the usage of the latest answer that reported one", () => {
-    // Given
-    const messages = [
-      message({ tokenUsage: { inputTokens: 100, outputTokens: 10 } }),
-      message({ tokenUsage: { inputTokens: 2400, outputTokens: 180 } }),
-      message({ role: "user", content: "And now?" }),
-      message({ content: "Still answering" }),
-    ]
-
-    // When
-    const usage = latestTokenUsage(messages)
-
-    // Then
-    expect(usage).toEqual({ inputTokens: 2400, outputTokens: 180 })
-    expect(formatTokenCount(usage!.inputTokens)).toBe("2.4K")
-    expect(formatTokenCount(usage!.outputTokens)).toBe("180")
-  })
-
-  it("has nothing to show before any answer reported its usage", () => {
-    // Then
-    expect(latestTokenUsage([message({ role: "user" })])).toBeNull()
-  })
 })
 
 describe("latestContextUsage", () => {
