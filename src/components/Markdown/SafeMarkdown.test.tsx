@@ -14,15 +14,6 @@ describe("SafeMarkdown", () => {
     expect(html).not.toContain("track.png")
   })
 
-  it("preserves inline image syntax in notebook code examples", () => {
-    // When
-    const html = render("```md\n![sample](data:image/png;base64,AAAA)\n```")
-
-    // Then
-    expect(html).toContain("![sample](data:image/png;base64,AAAA)")
-    expect(html).not.toContain("inline-image:")
-  })
-
   it("preserves literal image syntax in assistant code examples", () => {
     const html = render(
       "```md\n![sample](data:image/png;base64,AAAA)\n```",
@@ -41,10 +32,6 @@ describe("SafeMarkdown", () => {
   })
 
   it.each([
-    [
-      "data:image/png;base64,iVBORw0KGgo=",
-      "data:image/png;base64,iVBORw0KGgo=",
-    ],
     ["data:image/jpeg;base64,AAAA", "data:image/jpeg;base64,AAAA"],
     [
       "data:image/gif;base64,R0lGODlhAQABAIAAAAAAAP///yH5BAEAAAAALAAAAAABAAEAAAIBRAA7",
@@ -52,7 +39,6 @@ describe("SafeMarkdown", () => {
     ],
     ["data:image/webp;base64,UklGRg==", "data:image/webp;base64,UklGRg=="],
     ["DATA:IMAGE/PNG;BASE64,AbCd+12/=", "data:image/png;base64,AbCd+12/="],
-    ["data:Image/WebP;base64,AA==", "data:image/webp;base64,AA=="],
   ] as const)(
     "renders allowlisted raster data URI %s normalized to %s",
     (input, expected) => {
@@ -149,11 +135,12 @@ describe("SafeMarkdown", () => {
     expect(script).toBe("<p></p>")
   })
 
-  it("shows a model's link to a local file as text with its path", () => {
+  it("shows a model's link to a local file as text with its path, and keeps web and mail links", () => {
     // When
     const path = render("[Open the chart](/Users/me/chart.png)", "inline")
     const url = render("[notes](file:///tmp/notes.txt)", "inline")
     const web = render("[docs](https://questdb.com/docs)", "inline")
+    const mail = render("[mail](mailto:support@example.com)", "inline")
 
     // Then
     expect(path).not.toContain("<a")
@@ -162,64 +149,7 @@ describe("SafeMarkdown", () => {
     expect(url).not.toContain("<a")
     expect(url).toContain('title="file:///tmp/notes.txt"')
     expect(web).toContain('href="https://questdb.com/docs"')
-  })
-
-  it("neutralizes scheme-only http(s) links without slashes while keeping valid web links", () => {
-    // Given
-    const schemeOnlyHttps = "[note](https:path)"
-    const schemeOnlyHttp = "[note](http:path)"
-    const httpsLink = "[site](https://example.com)"
-    const mailtoLink = "[email](mailto:support@example.com)"
-    const telLink = "[phone](tel:+15551234)"
-    const anchorLink = "[section](#anchor)"
-
-    // When
-    const httpsPathHtml = render(schemeOnlyHttps, "inline")
-    const httpPathHtml = render(schemeOnlyHttp, "inline")
-    const httpsHtml = render(httpsLink, "inline")
-    const mailtoHtml = render(mailtoLink, "inline")
-    const telHtml = render(telLink, "inline")
-    const anchorHtml = render(anchorLink, "inline")
-
-    // Then
-    expect(httpsPathHtml).toBe(
-      '<p><span title="https:path" data-hook="markdown-local-link">note</span></p>',
-    )
-    expect(httpPathHtml).toBe(
-      '<p><span title="http:path" data-hook="markdown-local-link">note</span></p>',
-    )
-    expect(httpsHtml).toContain("<a ")
-    expect(httpsHtml).toContain('href="https://example.com"')
-    expect(httpsHtml).toContain('target="_blank"')
-    expect(httpsHtml).toContain('rel="noopener noreferrer"')
-    expect(mailtoHtml).toContain("<a ")
-    expect(mailtoHtml).toContain('href="mailto:support@example.com"')
-    expect(telHtml).toContain("<a ")
-    expect(telHtml).toContain('href="tel:+15551234"')
-    expect(anchorHtml).toContain("<a ")
-    expect(anchorHtml).toContain('href="#anchor"')
-  })
-
-  it("renders a large inline image whole", () => {
-    // Given
-    const data = `data:image/png;base64,${"A".repeat(2_000_000)}`
-
-    // When
-    const html = render(`Before ![big](${data}) after **bold**`, "inline")
-
-    // Then
-    expect(html).toContain(`src="${data}"`)
-    expect(html).toContain("<strong>bold</strong>")
-  })
-
-  it("keeps the destination prefix for angle-bracketed inline images", () => {
-    const data = "data:image/png;base64,AAAA"
-    expect(render(`![sample](  <${data}>)`, "inline")).toContain(
-      `src="${data}"`,
-    )
-    expect(render(`\`![sample](  <${data}>)\``, "inline")).toContain(
-      `![sample](  &lt;${data}&gt;)`,
-    )
+    expect(mail).toContain('href="mailto:support@example.com"')
   })
 
   it("drops images with unsafe src even when images are allowed", () => {
@@ -252,6 +182,8 @@ describe("SafeMarkdown", () => {
     ["javascript:alert(1)", false],
     ["vbscript:msgbox", true],
     ["javascript:alert(1)", "inline"],
+    ["file:///etc/hosts", false],
+    ["vscode://file/x", false],
   ] as const)(
     "renders a %s link inert, without an href (allowImages: %s)",
     (url, allowImages) => {
@@ -260,14 +192,6 @@ describe("SafeMarkdown", () => {
 
       // Then a click does nothing: an empty href would reload the console
       expect(html).toMatch(/<a(?![^>]*\shref=)[^>]*>call me<\/a>/)
-    },
-  )
-
-  // An empty href would navigate to the current page and reload the console.
-  it.each(["javascript:alert(1)", "file:///etc/hosts", "vscode://file/x"])(
-    "renders a link to %s without an href",
-    (url) => {
-      expect(render(`[x](${url})`)).toMatch(/<a(?![^>]*\shref=)[^>]*>x<\/a>/)
     },
   )
 

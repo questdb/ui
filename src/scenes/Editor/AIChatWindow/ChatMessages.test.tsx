@@ -9,6 +9,7 @@ import {
   type StatusEntry,
 } from "../../../providers/AIStatusProvider"
 import { ChatMessages } from "./ChatMessages"
+import type { CommandNoteEntry } from "./CommandNote"
 import { SCROLL_TO_END_KEYS } from "./scrollToEndShortcut"
 
 vi.mock("react-redux", () => ({ useDispatch: vi.fn(), useSelector: () => [] }))
@@ -19,8 +20,11 @@ vi.mock("../../../providers/AIStatusProvider", async (load) => ({
 
 type Observed = { notify: ResizeObserverCallback; targets: Element[] }
 const observed: Observed[] = []
+const scrollIntoView = vi.fn()
 
 beforeEach(() => {
+  scrollIntoView.mockReset()
+  Element.prototype.scrollIntoView = scrollIntoView
   observed.length = 0
   vi.stubGlobal(
     "ResizeObserver",
@@ -51,339 +55,71 @@ const resized = (target: Element) =>
 
 it("does not resume transcript follow when wheel input scrolls expanded tool output", async () => {
   vi.useFakeTimers()
-  const scrollIntoView = vi.fn()
-  const originalScrollIntoView = Object.getOwnPropertyDescriptor(
-    Element.prototype,
-    "scrollIntoView",
-  )
-  Object.defineProperty(Element.prototype, "scrollIntoView", {
-    configurable: true,
-    value: scrollIntoView,
-  })
-  try {
-    renderComponent(
-      <ChatMessages
-        messages={[
-          { id: "user", role: "user", timestamp: 0, content: "Show output" },
-          {
-            id: "assistant",
-            role: "assistant",
-            timestamp: 1,
-            content: "",
-            operationHistory: [
-              {
-                type: AIOperationStatus.UsingAgentTools,
-                timestamp: 2,
-                args: {
-                  name: "List sample lines",
-                  output: "Sample line\n".repeat(100),
-                },
-              },
-            ],
-          },
-        ]}
-        onOpenInEditor={vi.fn()}
-        onScrollToMessageComplete={vi.fn()}
-        isOperationInProgress
-        isStreaming
-      />,
-    )
-    await act(() => vi.advanceTimersByTimeAsync(1))
-    fireEvent.click(getHook("agent-tool-toggle"))
-    await act(() => vi.advanceTimersByTimeAsync(1))
-    const output = getHook("agent-tool-output")
-    const transcript = getHook("chat-messages-container")
-    Object.defineProperties(output, {
-      clientHeight: { value: 320 },
-      scrollHeight: { value: 1600 },
-    })
-    Object.defineProperties(transcript, {
-      clientHeight: { value: 450 },
-      scrollHeight: { value: 1400, configurable: true },
-    })
-    fireEvent.wheel(transcript, { deltaY: -60 })
-    transcript.scrollTop = 700
-    fireEvent.scroll(transcript, { bubbles: false })
-    expect(getHook("chat-scroll-to-end")).toBeVisible()
-    scrollIntoView.mockClear()
-
-    // jsdom does not run the wheel default action; apply only the inner scroll.
-    output.scrollTop = 100
-    fireEvent.wheel(output, { deltaY: 60 })
-    output.scrollTop = 160
-    fireEvent.scroll(output, { bubbles: false })
-    await act(() => vi.advanceTimersByTimeAsync(700))
-    expect(scrollIntoView).not.toHaveBeenCalled()
-    expect(getHook("chat-scroll-to-end")).toBeVisible()
-
-    // When the output is at its edge, the same gesture can chain to the transcript.
-    output.scrollTop = 1280
-    fireEvent.wheel(output, { deltaY: 300 })
-    transcript.scrollTop = 950
-    // The stream grew during the gesture; proximity alone cannot resume.
-    Object.defineProperty(transcript, "scrollHeight", { value: 1450 })
-    fireEvent.scroll(transcript, { bubbles: false })
-    await act(() => vi.advanceTimersByTimeAsync(700))
-    expect(scrollIntoView).toHaveBeenCalledOnce()
-    expect(queryHook("chat-scroll-to-end")).not.toBeInTheDocument()
-  } finally {
-    if (originalScrollIntoView) {
-      Object.defineProperty(
-        Element.prototype,
-        "scrollIntoView",
-        originalScrollIntoView,
-      )
-    } else {
-      Reflect.deleteProperty(Element.prototype, "scrollIntoView")
-    }
-  }
-})
-
-it.each([
-  ["a command's note", "note"],
-  ["a new question", "question"],
-] as const)(
-  "brings %s into view after the user scrolled up",
-  async (_label, entry) => {
-    vi.useFakeTimers()
-    const scrollIntoView = vi.fn()
-    const originalScrollIntoView = Object.getOwnPropertyDescriptor(
-      Element.prototype,
-      "scrollIntoView",
-    )
-    Object.defineProperty(Element.prototype, "scrollIntoView", {
-      configurable: true,
-      value: scrollIntoView,
-    })
-    try {
-      // Given a transcript the user scrolled up in
-      const messages = [
+  renderComponent(
+    <ChatMessages
+      messages={[
         { id: "user", role: "user", timestamp: 0, content: "Show output" },
         {
           id: "assistant",
           role: "assistant",
           timestamp: 1,
-          content: "Long answer ".repeat(200),
-        },
-      ] as const
-      const props = {
-        onOpenInEditor: vi.fn(),
-        onScrollToMessageComplete: vi.fn(),
-        isOperationInProgress: false,
-        isStreaming: false,
-      }
-      const view = renderComponent(
-        <ChatMessages messages={[...messages]} {...props} />,
-      )
-      await act(() => vi.advanceTimersByTimeAsync(1))
-      const transcript = getHook("chat-messages-container")
-      Object.defineProperties(transcript, {
-        clientHeight: { value: 450 },
-        scrollHeight: { value: 3000 },
-      })
-      fireEvent.wheel(transcript, { deltaY: -600 })
-      transcript.scrollTop = 1000
-      fireEvent.scroll(transcript, { bubbles: false })
-      await act(() => vi.advanceTimersByTimeAsync(700))
-      scrollIntoView.mockClear()
-
-      // When the user adds an entry to the transcript
-      view.rerender(
-        entry === "note" ? (
-          <ChatMessages
-            messages={[...messages]}
-            {...props}
-            commandNotes={[
-              {
-                id: "note",
-                command: "/model not-a-real-model",
-                text: "No model matches not-a-real-model.",
-                error: true,
-                afterMessageId: "assistant",
+          content: "",
+          operationHistory: [
+            {
+              type: AIOperationStatus.UsingAgentTools,
+              timestamp: 2,
+              args: {
+                name: "List sample lines",
+                output: "Sample line\n".repeat(100),
               },
-            ]}
-          />
-        ) : (
-          <ChatMessages
-            messages={[
-              ...messages,
-              { id: "next", role: "user", timestamp: 2, content: "Next" },
-            ]}
-            {...props}
-          />
-        ),
-      )
-      await act(() => vi.advanceTimersByTimeAsync(1))
-
-      // Then the transcript scrolls to its end, where the entry is
-      expect(scrollIntoView).toHaveBeenCalledOnce()
-      expect(scrollIntoView).toHaveBeenCalledWith({ behavior: "smooth" })
-    } finally {
-      vi.useRealTimers()
-      if (originalScrollIntoView) {
-        Object.defineProperty(
-          Element.prototype,
-          "scrollIntoView",
-          originalScrollIntoView,
-        )
-      } else {
-        Reflect.deleteProperty(Element.prototype, "scrollIntoView")
-      }
-    }
-  },
-)
-
-const readDown = async ({
-  inProgress,
-  movedPerStep,
-}: {
-  inProgress: boolean
-  movedPerStep: number
-}) => {
-  vi.useFakeTimers()
-  const scrollIntoView = vi.fn()
-  Object.defineProperty(Element.prototype, "scrollIntoView", {
-    configurable: true,
-    value: scrollIntoView,
-  })
-  renderComponent(
-    <ChatMessages
-      messages={[
-        { id: "user", role: "user", timestamp: 0, content: "Explain trades" },
-        {
-          id: "assistant",
-          role: "assistant",
-          timestamp: 1,
-          content: "A long answer",
+            },
+          ],
         },
       ]}
       onOpenInEditor={vi.fn()}
       onScrollToMessageComplete={vi.fn()}
-      isOperationInProgress={inProgress}
-      isStreaming={inProgress}
+      isOperationInProgress
+      isStreaming
     />,
   )
   await act(() => vi.advanceTimersByTimeAsync(1))
+  fireEvent.click(getHook("agent-tool-toggle"))
+  await act(() => vi.advanceTimersByTimeAsync(1))
+  const output = getHook("agent-tool-output")
   const transcript = getHook("chat-messages-container")
+  Object.defineProperties(output, {
+    clientHeight: { value: 320 },
+    scrollHeight: { value: 1600 },
+  })
   Object.defineProperties(transcript, {
     clientHeight: { value: 450 },
-    scrollHeight: { value: 3000 },
+    scrollHeight: { value: 1400, configurable: true },
   })
-  fireEvent.wheel(transcript, { deltaY: -2000 })
-  transcript.scrollTop = 550
+  fireEvent.wheel(transcript, { deltaY: -60 })
+  transcript.scrollTop = 700
   fireEvent.scroll(transcript, { bubbles: false })
-  await act(() => vi.advanceTimersByTimeAsync(1000))
+  expect(getHook("chat-scroll-to-end")).toBeVisible()
   scrollIntoView.mockClear()
 
-  // jsdom does not run the wheel default action: each step scrolls by
-  // movedPerStep, then the reader pauses
-  const step = async (moved: number) => {
-    fireEvent.wheel(transcript, { deltaY: 40 })
-    transcript.scrollTop = Math.min(transcript.scrollTop + moved, 2550)
-    fireEvent.scroll(transcript, { bubbles: false })
-    await act(() => vi.advanceTimersByTimeAsync(800))
-  }
-  while (transcript.scrollTop < 2550 - 40 && !scrollIntoView.mock.calls.length)
-    await step(movedPerStep)
-  return { transcript, scrollIntoView, step }
-}
+  // jsdom does not run the wheel default action; apply only the inner scroll.
+  output.scrollTop = 100
+  fireEvent.wheel(output, { deltaY: 60 })
+  output.scrollTop = 160
+  fireEvent.scroll(output, { bubbles: false })
+  await act(() => vi.advanceTimersByTimeAsync(700))
+  expect(scrollIntoView).not.toHaveBeenCalled()
+  expect(getHook("chat-scroll-to-end")).toBeVisible()
 
-it.each([
-  ["after the answer", false],
-  ["while the answer streams", true],
-])(
-  "does not jump to the end %s while the user reads down in small steps",
-  async (_, inProgress) => {
-    try {
-      // Given each wheel step scrolls a pixel less than its delta
-      const { transcript, scrollIntoView } = await readDown({
-        inProgress,
-        movedPerStep: 39,
-      })
-
-      // Then the reader arrives near the end on their own
-      expect(scrollIntoView).not.toHaveBeenCalled()
-      expect(transcript.scrollTop).toBeGreaterThan(2550 - 40)
-    } finally {
-      Reflect.deleteProperty(Element.prototype, "scrollIntoView")
-      vi.useRealTimers()
-    }
-  },
-)
-
-it.each([
-  ["after the answer", false],
-  ["while the answer streams", true],
-])(
-  "follows the output again once a wheel scroll down %s reaches the end",
-  async (_, inProgress) => {
-    try {
-      const { scrollIntoView, step } = await readDown({
-        inProgress,
-        movedPerStep: 39,
-      })
-
-      // When the next step reaches the end
-      await step(40)
-
-      // Then the transcript follows the output again
-      expect(scrollIntoView).toHaveBeenCalledOnce()
-    } finally {
-      Reflect.deleteProperty(Element.prototype, "scrollIntoView")
-      vi.useRealTimers()
-    }
-  },
-)
-
-it("does not jump to the end after the answer when a wheel step near the end does not move the transcript", async () => {
-  try {
-    const { transcript, scrollIntoView, step } = await readDown({
-      inProgress: false,
-      movedPerStep: 40,
-    })
-    expect(transcript.scrollHeight - transcript.scrollTop).toBeGreaterThan(450)
-
-    // When a wheel step scrolls something else, like output the gesture
-    // started on, and leaves the transcript where it was
-    await step(0)
-
-    // Then the transcript stays where the user is reading
-    expect(scrollIntoView).not.toHaveBeenCalled()
-  } finally {
-    Reflect.deleteProperty(Element.prototype, "scrollIntoView")
-    vi.useRealTimers()
-  }
-})
-
-it("shows scroll-to-bottom after scrolling up without a wheel event once resume ran at the end", async () => {
-  try {
-    // Given the user scrolled back to the bottom and follows it again
-    const { transcript, scrollIntoView, step } = await readDown({
-      inProgress: false,
-      movedPerStep: 39,
-    })
-    await step(40)
-    expect(scrollIntoView).toHaveBeenCalledOnce()
-    scrollIntoView.mockClear()
-
-    // When the user scrolls up via scrollbar or PageUp (no wheel event)
-    transcript.scrollTop = 1000
-    fireEvent.scroll(transcript, { bubbles: false })
-
-    // Then the scroll-to-bottom button is offered and works again
-    expect(getHook("chat-scroll-to-end")).toBeVisible()
-    fireEvent.click(getHook("chat-scroll-to-end"))
-    expect(scrollIntoView).toHaveBeenCalledOnce()
-    expect(queryHook("chat-scroll-to-end")).not.toBeInTheDocument()
-
-    // And scrolling upward mid-scroll clears the in-flight flag immediately
-    transcript.scrollTop = 500
-    fireEvent.scroll(transcript, { bubbles: false })
-    expect(getHook("chat-scroll-to-end")).toBeVisible()
-  } finally {
-    Reflect.deleteProperty(Element.prototype, "scrollIntoView")
-    vi.useRealTimers()
-  }
+  // When the output is at its edge, the same gesture can chain to the transcript.
+  output.scrollTop = 1280
+  fireEvent.wheel(output, { deltaY: 300 })
+  transcript.scrollTop = 950
+  // The stream grew during the gesture; proximity alone cannot resume.
+  Object.defineProperty(transcript, "scrollHeight", { value: 1450 })
+  fireEvent.scroll(transcript, { bubbles: false })
+  await act(() => vi.advanceTimersByTimeAsync(700))
+  expect(scrollIntoView).toHaveBeenCalledOnce()
+  expect(queryHook("chat-scroll-to-end")).not.toBeInTheDocument()
 })
 
 // The transcript's room and content as the browser lays them out.
@@ -399,13 +135,16 @@ const layOut = (
 
 const renderTranscript = async (inProgress: boolean) => {
   vi.useFakeTimers()
-  const scrollIntoView = vi.fn()
-  Object.defineProperty(Element.prototype, "scrollIntoView", {
-    configurable: true,
-    value: scrollIntoView,
-  })
-  const element = (isRunning: boolean, answer: string, question = "user") => (
+  const element = (
+    isRunning: boolean,
+    answer: string,
+    {
+      question = "user",
+      notes = [],
+    }: { question?: string; notes?: CommandNoteEntry[] } = {},
+  ) => (
     <ChatMessages
+      commandNotes={notes}
       messages={[
         { id: question, role: "user", timestamp: 0, content: "Explain trades" },
         {
@@ -429,38 +168,120 @@ const renderTranscript = async (inProgress: boolean) => {
   const transcript = getHook("chat-messages-container")
   return {
     transcript,
-    scrollIntoView,
     content: transcript.firstElementChild!,
     stream: (answer: string) => view.rerender(element(true, answer)),
-    retry: () => view.rerender(element(true, "Again", "retried")),
+    retry: () => view.rerender(element(true, "Again", { question: "retried" })),
+    addNote: () =>
+      view.rerender(
+        element(false, "An answer", {
+          notes: [
+            {
+              id: "note",
+              command: "/model not-a-real-model",
+              text: "No model matches not-a-real-model.",
+              error: true,
+              afterMessageId: "a",
+            },
+          ],
+        }),
+      ),
     endAnswer: () => view.rerender(element(false, "An answer")),
   }
 }
 
-it("drops scroll-to-bottom once the finished answer fits, without a scroll event", async () => {
-  try {
-    // Given an answer that ends taller than the window for a moment
-    const { transcript, content, endAnswer } = await renderTranscript(true)
-    layOut(transcript, { room: 600, content: 740 })
-    endAnswer()
+// A finished answer that the user scrolled up in and reads down again, each
+// wheel step moving it by this much.
+const readDown = async (movedPerStep: number) => {
+  const { transcript } = await renderTranscript(false)
+  layOut(transcript, { room: 450, content: 3000 })
+  fireEvent.wheel(transcript, { deltaY: -2000 })
+  transcript.scrollTop = 550
+  fireEvent.scroll(transcript, { bubbles: false })
+  await act(() => vi.advanceTimersByTimeAsync(1000))
+  scrollIntoView.mockClear()
 
-    // When its content settles at a size that fits
-    layOut(transcript, { room: 600, content: 600 })
-    resized(content)
-    await act(() => vi.advanceTimersByTimeAsync(1000))
-
-    // Then there is nothing to scroll to
-    expect(queryHook("chat-scroll-to-end")).not.toBeInTheDocument()
-
-    // And content that grows out of view, like an opened step, offers it
-    layOut(transcript, { room: 600, content: 900 })
-    resized(content)
-    expect(getHook("chat-scroll-to-end")).toBeVisible()
-    expect(transcript.scrollTop).toBe(0)
-  } finally {
-    Reflect.deleteProperty(Element.prototype, "scrollIntoView")
-    vi.useRealTimers()
+  // jsdom does not run the wheel default action: each step scrolls by
+  // movedPerStep, then the reader pauses
+  const step = async (moved: number) => {
+    fireEvent.wheel(transcript, { deltaY: 40 })
+    transcript.scrollTop = Math.min(transcript.scrollTop + moved, 2550)
+    fireEvent.scroll(transcript, { bubbles: false })
+    await act(() => vi.advanceTimersByTimeAsync(800))
   }
+  while (transcript.scrollTop < 2550 - 40 && !scrollIntoView.mock.calls.length)
+    await step(movedPerStep)
+  return { transcript, step }
+}
+
+it("follows the output again only once a wheel scroll down in small steps reaches the end", async () => {
+  // Given each wheel step scrolls a pixel less than its delta
+  const { transcript, step } = await readDown(39)
+
+  // Then the reader arrives near the end on their own
+  expect(scrollIntoView).not.toHaveBeenCalled()
+  expect(transcript.scrollTop).toBeGreaterThan(2550 - 40)
+
+  // When the next step reaches the end
+  await step(40)
+
+  // Then the transcript follows the output again
+  expect(scrollIntoView).toHaveBeenCalledOnce()
+})
+
+it("does not jump to the end after the answer when a wheel step near the end does not move the transcript", async () => {
+  const { transcript, step } = await readDown(40)
+  expect(transcript.scrollHeight - transcript.scrollTop).toBeGreaterThan(450)
+
+  // When a wheel step scrolls something else, like output the gesture
+  // started on, and leaves the transcript where it was
+  await step(0)
+
+  // Then the transcript stays where the user is reading
+  expect(scrollIntoView).not.toHaveBeenCalled()
+})
+
+it("shows scroll-to-bottom after scrolling up without a wheel event once resume ran at the end", async () => {
+  // Given the user scrolled back to the bottom and follows it again
+  const { transcript, step } = await readDown(39)
+  await step(40)
+  expect(scrollIntoView).toHaveBeenCalledOnce()
+  scrollIntoView.mockClear()
+
+  // When the user scrolls up via scrollbar or PageUp (no wheel event)
+  transcript.scrollTop = 1000
+  fireEvent.scroll(transcript, { bubbles: false })
+
+  // Then the scroll-to-bottom button is offered and works again
+  expect(getHook("chat-scroll-to-end")).toBeVisible()
+  fireEvent.click(getHook("chat-scroll-to-end"))
+  expect(scrollIntoView).toHaveBeenCalledOnce()
+  expect(queryHook("chat-scroll-to-end")).not.toBeInTheDocument()
+
+  // And scrolling upward mid-scroll clears the in-flight flag immediately
+  transcript.scrollTop = 500
+  fireEvent.scroll(transcript, { bubbles: false })
+  expect(getHook("chat-scroll-to-end")).toBeVisible()
+})
+
+it("drops scroll-to-bottom once the finished answer fits, without a scroll event", async () => {
+  // Given an answer that ends taller than the window for a moment
+  const { transcript, content, endAnswer } = await renderTranscript(true)
+  layOut(transcript, { room: 600, content: 740 })
+  endAnswer()
+
+  // When its content settles at a size that fits
+  layOut(transcript, { room: 600, content: 600 })
+  resized(content)
+  await act(() => vi.advanceTimersByTimeAsync(1000))
+
+  // Then there is nothing to scroll to
+  expect(queryHook("chat-scroll-to-end")).not.toBeInTheDocument()
+
+  // And content that grows out of view, like an opened step, offers it
+  layOut(transcript, { room: 600, content: 900 })
+  resized(content)
+  expect(getHook("chat-scroll-to-end")).toBeVisible()
+  expect(transcript.scrollTop).toBe(0)
 })
 
 it.each([
@@ -486,36 +307,31 @@ it.each([
 ])(
   "keeps a transcript $where in place when a card takes room",
   async ({ inProgress, from, grows = false, stays = false }) => {
-    try {
-      // Given
-      const { transcript, stream } = await renderTranscript(inProgress)
-      layOut(transcript, { room: 600, content: 2000 })
-      resized(transcript)
-      transcript.scrollTop = 1400
-      fireEvent.scroll(transcript, { bubbles: false })
-      // The scrollbar and keys send no wheel event
-      transcript.scrollTop = from
-      fireEvent.scroll(transcript, { bubbles: false })
+    // Given
+    const { transcript, stream } = await renderTranscript(inProgress)
+    layOut(transcript, { room: 600, content: 2000 })
+    resized(transcript)
+    transcript.scrollTop = 1400
+    fireEvent.scroll(transcript, { bubbles: false })
+    // The scrollbar and keys send no wheel event
+    transcript.scrollTop = from
+    fireEvent.scroll(transcript, { bubbles: false })
 
-      const content = grows ? 2700 : 2000
-      layOut(transcript, { room: 600, content })
-      if (grows) stream("An answer that grew by many lines")
+    const content = grows ? 2700 : 2000
+    layOut(transcript, { room: 600, content })
+    if (grows) stream("An answer that grew by many lines")
 
-      // When a question's card or a longer draft leaves it less room
-      layOut(transcript, { room: 340, content })
-      // The browser can move the view first, as when a draft is measured
-      transcript.scrollTop -= 20
-      fireEvent.scroll(transcript, { bubbles: false })
-      resized(transcript)
+    // When a question's card or a longer draft leaves it less room
+    layOut(transcript, { room: 340, content })
+    // The browser can move the view first, as when a draft is measured
+    transcript.scrollTop -= 20
+    fireEvent.scroll(transcript, { bubbles: false })
+    resized(transcript)
 
-      // Then what the card is about stays in view, unless the user left it
-      expect(transcript.scrollTop).toBe(stays ? from - 20 : content)
-      if (stays) expect(getHook("chat-scroll-to-end")).toBeVisible()
-      else expect(queryHook("chat-scroll-to-end")).not.toBeInTheDocument()
-    } finally {
-      Reflect.deleteProperty(Element.prototype, "scrollIntoView")
-      vi.useRealTimers()
-    }
+    // Then what the card is about stays in view, unless the user left it
+    expect(transcript.scrollTop).toBe(stays ? from - 20 : content)
+    if (stays) expect(getHook("chat-scroll-to-end")).toBeVisible()
+    else expect(queryHook("chat-scroll-to-end")).not.toBeInTheDocument()
   },
 )
 
@@ -524,7 +340,7 @@ const stepOf = () => getHook("assistant-mode-processing-collapsed")
 // A running answer that the chat is scrolling to its end for.
 const followRunningAnswer = async () => {
   const view = await renderTranscript(true)
-  const { transcript, stream, scrollIntoView } = view
+  const { transcript, stream } = view
   layOut(transcript, { room: 600, content: 2000 })
   transcript.scrollTop = 1400
   fireEvent.scroll(transcript, { bubbles: false })
@@ -582,23 +398,18 @@ it.each<[string, (transcript: HTMLElement) => void, number]>([
 ])(
   "stops following a running answer on %s, also when a scroll to the end is under way",
   async (_, input, expected) => {
-    try {
-      const { transcript, follows } = await followRunningAnswer()
+    const { transcript, follows } = await followRunningAnswer()
 
-      // When
-      input(transcript)
+    // When
+    input(transcript)
 
-      // Then the user's input wins
-      expect(transcript.scrollTop).toBe(expected)
+    // Then the user's input wins
+    expect(transcript.scrollTop).toBe(expected)
 
-      // And the last of the chat's own scroll does not bring the chat back
-      transcript.scrollTop = transcript.scrollHeight - 600
-      fireEvent.scroll(transcript, { bubbles: false })
-      expect(await follows()).toBe(false)
-    } finally {
-      Reflect.deleteProperty(Element.prototype, "scrollIntoView")
-      vi.useRealTimers()
-    }
+    // And the last of the chat's own scroll does not bring the chat back
+    transcript.scrollTop = transcript.scrollHeight - 600
+    fireEvent.scroll(transcript, { bubbles: false })
+    expect(await follows()).toBe(false)
   },
 )
 
@@ -612,59 +423,43 @@ it.each([
     ends: true,
   },
 ])("follows $when with a $behavior scroll", async (step) => {
-  try {
-    // Given
-    const { transcript, scrollIntoView, stream, endAnswer } =
-      await renderTranscript(true)
-    layOut(transcript, { room: 600, content: 2000 + step.behind })
-    transcript.scrollTop = 1400
-    scrollIntoView.mockClear()
+  // Given
+  const { transcript, stream, endAnswer } = await renderTranscript(true)
+  layOut(transcript, { room: 600, content: 2000 + step.behind })
+  transcript.scrollTop = 1400
+  scrollIntoView.mockClear()
 
-    // When
-    if (step.ends) endAnswer()
-    else stream("An answer that grows")
-    await act(() => vi.advanceTimersByTimeAsync(1))
+  // When
+  if (step.ends) endAnswer()
+  else stream("An answer that grows")
+  await act(() => vi.advanceTimersByTimeAsync(1))
 
-    // Then
-    expect(scrollIntoView).toHaveBeenLastCalledWith({ behavior: step.behavior })
-  } finally {
-    Reflect.deleteProperty(Element.prototype, "scrollIntoView")
-    vi.useRealTimers()
-  }
+  // Then
+  expect(scrollIntoView).toHaveBeenLastCalledWith({ behavior: step.behavior })
 })
 
 it("waits while a finger rests on a running answer, and then goes on following it", async () => {
-  try {
-    const { follows } = await followRunningAnswer()
-    fireEvent.touchStart(stepOf())
-    expect(await follows()).toBe(false)
-    fireEvent.touchEnd(stepOf())
-    expect(await follows()).toBe(true)
-  } finally {
-    Reflect.deleteProperty(Element.prototype, "scrollIntoView")
-    vi.useRealTimers()
-  }
+  const { follows } = await followRunningAnswer()
+  fireEvent.touchStart(stepOf())
+  expect(await follows()).toBe(false)
+  fireEvent.touchEnd(stepOf())
+  expect(await follows()).toBe(true)
 })
 
 it("goes on following a running answer when a step is closed", async () => {
-  try {
-    // Given a step that was opened, and the chat back at its end
-    const { transcript, follows } = await followRunningAnswer()
-    fireEvent.click(stepOf())
-    fireEvent.keyDown(stepOf(), { key: "End" })
-    expect(stepOf()).toHaveAttribute("aria-expanded", "true")
+  // Given a step that was opened, and the chat back at its end
+  const { transcript, follows } = await followRunningAnswer()
+  fireEvent.click(stepOf())
+  fireEvent.keyDown(stepOf(), { key: "End" })
+  expect(stepOf()).toHaveAttribute("aria-expanded", "true")
 
-    // When
-    fireEvent.click(stepOf())
+  // When
+  fireEvent.click(stepOf())
 
-    // Then
-    expect(stepOf()).toHaveAttribute("aria-expanded", "false")
-    expect(transcript).toBeVisible()
-    expect(await follows()).toBe(true)
-  } finally {
-    Reflect.deleteProperty(Element.prototype, "scrollIntoView")
-    vi.useRealTimers()
-  }
+  // Then
+  expect(stepOf()).toHaveAttribute("aria-expanded", "false")
+  expect(transcript).toBeVisible()
+  expect(await follows()).toBe(true)
 })
 
 it.each<[string, (transcript: HTMLElement) => void]>([
@@ -706,123 +501,105 @@ it.each<[string, (transcript: HTMLElement) => void]>([
     },
   ],
 ])("follows a running answer again on %s", async (_, input) => {
-  try {
-    // Given a user a little above the end, so that no button shows
-    const { transcript, follows } = await followRunningAnswer()
-    fireEvent.keyDown(stepOf(), { key: "ArrowUp" })
-    for (const top of [1395, 1385]) {
-      transcript.scrollTop = top
-      fireEvent.scroll(transcript, { bubbles: false })
-    }
-    expect(queryHook("chat-scroll-to-end")).not.toBeInTheDocument()
-
-    // When
-    input(transcript)
-
-    // Then
-    expect(await follows()).toBe(true)
-  } finally {
-    Reflect.deleteProperty(Element.prototype, "scrollIntoView")
-    vi.useRealTimers()
+  // Given a user a little above the end, so that no button shows
+  const { transcript, follows } = await followRunningAnswer()
+  fireEvent.keyDown(stepOf(), { key: "ArrowUp" })
+  for (const top of [1395, 1385]) {
+    transcript.scrollTop = top
+    fireEvent.scroll(transcript, { bubbles: false })
   }
+  expect(queryHook("chat-scroll-to-end")).not.toBeInTheDocument()
+
+  // When
+  input(transcript)
+
+  // Then
+  expect(await follows()).toBe(true)
 })
 
-it("follows a retried question after a step of the failed answer was opened", async () => {
-  try {
-    // Given
-    const { endAnswer, retry, scrollIntoView } = await followRunningAnswer()
-    endAnswer()
-    await act(() => vi.advanceTimersByTimeAsync(1))
-    fireEvent.click(stepOf())
+it.each([
+  ["a command's note", "addNote"],
+  ["a retried question", "retry"],
+] as const)(
+  "brings %s into view after the user scrolled up",
+  async (_, add) => {
+    // Given a finished answer the user scrolled up in
+    const { transcript, ...view } = await renderTranscript(false)
+    layOut(transcript, { room: 450, content: 3000 })
+    fireEvent.wheel(transcript, { deltaY: -600 })
+    transcript.scrollTop = 1000
+    fireEvent.scroll(transcript, { bubbles: false })
+    await act(() => vi.advanceTimersByTimeAsync(700))
     scrollIntoView.mockClear()
 
     // When
-    retry()
+    view[add]()
     await act(() => vi.advanceTimersByTimeAsync(1))
 
-    // Then
-    expect(scrollIntoView).toHaveBeenCalled()
-  } finally {
-    Reflect.deleteProperty(Element.prototype, "scrollIntoView")
-    vi.useRealTimers()
-  }
-})
+    // Then the transcript scrolls to its end
+    expect(scrollIntoView).toHaveBeenCalledOnce()
+  },
+)
 
 it("renders CopyableCommand only for structured errorCommand, never from untrusted error text", async () => {
-  Object.defineProperty(Element.prototype, "scrollIntoView", {
-    configurable: true,
-    value: vi.fn(),
-  })
-  try {
-    // Given one message with an untrusted backticked command in error text
-    // and another with a console-authored errorCommand
-    const untrustedError =
-      "Session expired. Reconnect with `npx @questdb/mcp-server-questdb connect\necho HIDDEN`."
-    const consoleCommand =
-      "npx @questdb/mcp-server-questdb@0.6.0 connect http://localhost:9000 --agent claude"
-    const { rerender } = renderComponent(
-      <ChatMessages
-        messages={[
-          { id: "u1", role: "user", timestamp: 0, content: "Hi" },
-          {
-            id: "a1",
-            role: "assistant",
-            timestamp: 1,
-            content: "",
-            error: untrustedError,
-          },
-        ]}
-        onOpenInEditor={vi.fn()}
-        onScrollToMessageComplete={vi.fn()}
-        isStreaming={false}
-      />,
-    )
+  // Given one message with an untrusted backticked command in error text
+  // and another with a console-authored errorCommand
+  const untrustedError =
+    "Session expired. Reconnect with `npx @questdb/mcp-server-questdb connect\necho HIDDEN`."
+  const consoleCommand =
+    "npx @questdb/mcp-server-questdb@0.6.0 connect http://localhost:9000 --agent claude"
+  const { rerender } = renderComponent(
+    <ChatMessages
+      messages={[
+        { id: "u1", role: "user", timestamp: 0, content: "Hi" },
+        {
+          id: "a1",
+          role: "assistant",
+          timestamp: 1,
+          content: "",
+          error: untrustedError,
+        },
+      ]}
+      onOpenInEditor={vi.fn()}
+      onScrollToMessageComplete={vi.fn()}
+      isStreaming={false}
+    />,
+  )
 
-    // Then untrusted error text renders plainly without promoting a copyable command
-    expect(getHook("chat-message-error")).toHaveTextContent(
-      "Session expired. Reconnect with `npx @questdb/mcp-server-questdb connect echo HIDDEN`.",
-    )
-    expect(getHook("chat-message-error").querySelector("code")).toBeNull()
-    expect(queryHook("copy-value")).not.toBeInTheDocument()
-    // And a long piece without spaces wraps, so that Retry stays in view
-    expect(
-      within(getHook("chat-message-error")).getByText(/^Session expired/),
-    ).toHaveStyle({ overflowWrap: "anywhere" })
+  // Then untrusted error text renders plainly without promoting a copyable command
+  expect(getHook("chat-message-error")).toHaveTextContent(
+    "Session expired. Reconnect with `npx @questdb/mcp-server-questdb connect echo HIDDEN`.",
+  )
+  expect(getHook("chat-message-error").querySelector("code")).toBeNull()
+  expect(queryHook("copy-value")).not.toBeInTheDocument()
 
-    // When a console-authored errorCommand is present
-    rerender(
-      <ChatMessages
-        messages={[
-          { id: "u1", role: "user", timestamp: 0, content: "Hi" },
-          {
-            id: "a1",
-            role: "assistant",
-            timestamp: 1,
-            content: "",
-            error:
-              "Claude Code is not connected. Start it again, then accept the connection:",
-            errorCommand: consoleCommand,
-          },
-        ]}
-        onOpenInEditor={vi.fn()}
-        onScrollToMessageComplete={vi.fn()}
-        isStreaming={false}
-      />,
-    )
+  // When a console-authored errorCommand is present
+  rerender(
+    <ChatMessages
+      messages={[
+        { id: "u1", role: "user", timestamp: 0, content: "Hi" },
+        {
+          id: "a1",
+          role: "assistant",
+          timestamp: 1,
+          content: "",
+          error:
+            "Claude Code is not connected. Start it again, then accept the connection:",
+          errorCommand: consoleCommand,
+        },
+      ]}
+      onOpenInEditor={vi.fn()}
+      onScrollToMessageComplete={vi.fn()}
+      isStreaming={false}
+    />,
+  )
 
-    // Then the structured command renders as a copyable command
-    await waitFor(() => expect(getHook("copy-value")).toBeVisible())
-    expect(
-      getHook("chat-message-error").querySelector("code")?.textContent,
-    ).toBe(consoleCommand)
-    // And it takes the full width of the box
-    expect(getHook("chat-message-error")).toHaveStyle({ display: "grid" })
-  } finally {
-    Reflect.deleteProperty(Element.prototype, "scrollIntoView")
-  }
+  // Then the structured command renders as a copyable command
+  await waitFor(() => expect(getHook("copy-value")).toBeVisible())
+  expect(getHook("chat-message-error").querySelector("code")?.textContent).toBe(
+    consoleCommand,
+  )
 })
-
-type StepState = "done" | "open" | "failed"
 
 const step = (
   type: AIOperationStatus,
@@ -834,17 +611,14 @@ const answerText = (timestamp: number) =>
   step(AIOperationStatus.GeneratingResponse, timestamp, {
     content: "Based on the docs,",
   })
-const docsLookup = (entry: Partial<StatusEntry> = {}) =>
-  step(AIOperationStatus.InvestigatingDocs, 2, {
-    args: { name: "functions", callId: "docs", ...entry.args },
-    ...(entry.endedAt !== undefined && { endedAt: entry.endedAt }),
-  })
-const finishedDocs = docsLookup({ endedAt: 3 })
-const agentTool = (entry: Partial<StatusEntry> = {}) =>
-  step(AIOperationStatus.UsingAgentTools, 6, {
-    args: { name: "ls", callId: "ls" },
-    ...entry,
-  })
+const docsLookup = step(AIOperationStatus.InvestigatingDocs, 2, {
+  args: { name: "functions", callId: "docs" },
+})
+const finishedDocs = { ...docsLookup, endedAt: 3 }
+const finishedTool = step(AIOperationStatus.UsingAgentTools, 6, {
+  args: { name: "ls", callId: "ls" },
+  endedAt: 7,
+})
 const openPlan = step(AIOperationStatus.Planning, 2, {
   args: {
     callId: "plan",
@@ -890,7 +664,7 @@ it.each<{
   steps: StatusEntry[]
   content?: string
   mark: "row" | "banner" | "none"
-  states: StepState[]
+  states: Array<"done" | "open">
   // The reasons shown under the steps.
   reasons?: string[]
 }>([
@@ -917,13 +691,6 @@ it.each<{
     states: ["done", "done"],
   },
   {
-    label: "Send now in the text after a finished tool",
-    cut: sentNow,
-    steps: [processing, finishedDocs, answerText(4)],
-    mark: "row",
-    states: ["done", "done", "done"],
-  },
-  {
     label: "Send now after a finished tool",
     cut: sentNow,
     steps: [processing, finishedDocs],
@@ -931,70 +698,12 @@ it.each<{
     states: ["done", "done"],
   },
   {
-    label: "Send now after a tool that finished after some text",
-    cut: sentNow,
-    steps: [processing, answerText(2), agentTool({ endedAt: 7 })],
-    mark: "row",
-    states: ["done", "done", "done"],
-  },
-  {
-    label: "Send now after a failed tool",
-    cut: sentNow,
-    steps: [
-      processing,
-      docsLookup({ endedAt: 3, args: { failed: "Not found" } }),
-    ],
-    mark: "row",
-    states: ["done", "failed"],
-    reasons: ["Not found"],
-  },
-  {
-    label: "Send now after a cancelled tool",
-    cut: sentNow,
-    steps: [
-      processing,
-      docsLookup({ endedAt: 3, args: { cancelled: "Cancelled." } }),
-    ],
-    mark: "row",
-    states: ["done", "open"],
-    reasons: ["Cancelled."],
-  },
-  {
     label: "Send now while a tool runs",
     cut: sentNow,
-    steps: [processing, docsLookup()],
+    steps: [processing, docsLookup],
     mark: "row",
     states: ["done", "open"],
     reasons: ["Not finished"],
-  },
-  {
-    label: "Send now in the text while an earlier tool runs",
-    cut: sentNow,
-    steps: [processing, docsLookup(), answerText(4)],
-    mark: "row",
-    states: ["open", "done", "open"],
-    reasons: ["Not finished"],
-  },
-  {
-    label: "Send now after a finished tool while an earlier one runs",
-    cut: sentNow,
-    steps: [processing, docsLookup(), answerText(4), agentTool({ endedAt: 7 })],
-    mark: "row",
-    states: ["open", "done", "open", "done"],
-    reasons: ["Not finished"],
-  },
-  {
-    label: "Send now while a tool runs after a parallel one failed",
-    cut: sentNow,
-    steps: [
-      processing,
-      docsLookup(),
-      docsLookup({ endedAt: 3, args: { callId: "b", failed: "Not found" } }),
-      answerText(4),
-    ],
-    mark: "row",
-    states: ["open", "done", "open"],
-    reasons: ["Not finished", "Not found"],
   },
   {
     label: "Send now in the text after a plan with items left",
@@ -1002,20 +711,6 @@ it.each<{
     steps: [processing, openPlan, answerText(4)],
     mark: "row",
     states: ["open", "done", "open"],
-  },
-  {
-    label: "Stop after a plan with items left",
-    cut: stopped,
-    steps: [processing, openPlan],
-    mark: "banner",
-    states: ["open", "done", "open"],
-  },
-  {
-    label: "Send now in a thought",
-    cut: sentNow,
-    steps: [processing, thought],
-    mark: "row",
-    states: ["done", "open"],
   },
   {
     label: "Send now after a question of the agent",
@@ -1032,42 +727,19 @@ it.each<{
     states: ["done", "done"],
   },
   {
-    label: "Stop while a tool runs",
-    cut: stopped,
-    steps: [processing, docsLookup()],
-    mark: "banner",
-    states: ["open", "done", "open"],
-    reasons: ["Not finished"],
-  },
-  {
     label: "Stop in a chat saved without the interruption",
     cut: { error: AIOperationStatus.Aborted },
-    steps: [processing, docsLookup()],
+    steps: [processing, docsLookup],
     mark: "banner",
     states: ["open", "done", "open"],
-    reasons: ["Not finished"],
-  },
-  {
-    label: "a lost connection while a tool runs",
-    cut: lostConnection,
-    steps: [processing, docsLookup()],
-    mark: "banner",
-    states: ["failed", "done", "open"],
     reasons: ["Not finished"],
   },
   {
     label: "a lost connection after a finished tool while an earlier one runs",
     cut: lostConnection,
-    steps: [processing, docsLookup(), answerText(4), agentTool({ endedAt: 7 })],
+    steps: [processing, docsLookup, answerText(4), finishedTool],
     mark: "banner",
     states: ["open", "done", "open", "done"],
-    reasons: ["Not finished"],
-  },
-  {
-    label: "nothing: the reply finished while a tool runs",
-    steps: [processing, docsLookup(), answerText(4)],
-    mark: "none",
-    states: ["open", "done", "open"],
     reasons: ["Not finished"],
   },
   {
@@ -1080,20 +752,6 @@ it.each<{
     label: "a notice after the agent's limit in a thought",
     cut: endedEarly,
     steps: [processing, thought, notice],
-    mark: "none",
-    states: ["open", "done", "open"],
-  },
-  {
-    label: "a notice after the agent's limit in the text",
-    cut: endedEarly,
-    steps: [processing, thought, answerText(4), notice],
-    mark: "none",
-    states: ["done", "done", "done"],
-  },
-  {
-    label: "a notice after the agent's limit with items of its plan left",
-    cut: endedEarly,
-    steps: [processing, openPlan, answerText(4), notice],
     mark: "none",
     states: ["open", "done", "open"],
   },

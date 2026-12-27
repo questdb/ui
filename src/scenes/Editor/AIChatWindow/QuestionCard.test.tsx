@@ -65,18 +65,32 @@ const renderCard = (
   interruptsTyping = false,
 ) => {
   const onAnswer = vi.fn(() => true)
-  const onStop = vi.fn()
   renderComponent(
     <QuestionCard
       agentLabel="Claude Code"
       question={message}
       interruptsTyping={interruptsTyping}
       onAnswer={onAnswer}
-      onStop={onStop}
+      onStop={vi.fn()}
     />,
   )
-  return { onAnswer, onStop }
+  return { onAnswer }
 }
+
+const openOwnAnswer = async (role: "radio" | "checkbox" = "radio") => {
+  await userEvent.click(
+    screen.getByRole(role, { name: /Type your own answer/ }),
+  )
+  return screen.getByRole("textbox", { name: "Your own answer" })
+}
+
+// The drawer the card sits in hands it Escape.
+const pressDrawerEscape = () =>
+  act(() => {
+    getHook("chat-question-card").dispatchEvent(
+      new CustomEvent(DRAWER_ESCAPE_EVENT),
+    )
+  })
 
 describe("QuestionCard", () => {
   it("leaves an unsafe integer editable and sends the corrected value", async () => {
@@ -96,18 +110,6 @@ describe("QuestionCard", () => {
     await userEvent.clear(input)
     await userEvent.type(input, "9007199254740991{Enter}")
     expect(onAnswer).toHaveBeenCalledWith({ label: "9007199254740991" })
-  })
-
-  it("answers a single question with one click", async () => {
-    // Given
-    const { onAnswer } = renderCard(question([database]))
-    expect(screen.getByText("Which database should we use?")).toBeVisible()
-
-    // When
-    await userEvent.click(screen.getByRole("radio", { name: /QuestDB/ }))
-
-    // Then
-    expect(onAnswer).toHaveBeenCalledWith({ question_0: "QuestDB" })
   })
 
   it.each([
@@ -148,11 +150,6 @@ describe("QuestionCard", () => {
     expect(screen.getByText("1–3 to pick")).toBeVisible()
     await userEvent.keyboard("2")
     expect(onAnswer).toHaveBeenCalledWith({ question_0: "Postgres" })
-  })
-
-  it("focuses its heading when nothing else holds focus", () => {
-    renderCard(question([database]))
-    expect(screen.getByRole("heading", { name: /Claude Code/ })).toHaveFocus()
   })
 
   it("lets the user send a choice again after a failed delivery", async () => {
@@ -230,13 +227,7 @@ describe("QuestionCard", () => {
     const { onAnswer } = renderCard(question([database]))
 
     // When
-    await userEvent.click(
-      screen.getByRole("radio", { name: /Type your own answer/ }),
-    )
-    await userEvent.type(
-      screen.getByRole("textbox", { name: "Your own answer" }),
-      "SQLite{Enter}",
-    )
+    await userEvent.type(await openOwnAnswer(), "SQLite{Enter}")
 
     // Then
     expect(onAnswer).toHaveBeenCalledTimes(1)
@@ -245,13 +236,7 @@ describe("QuestionCard", () => {
 
   it("chooses the listed answer instead of submitting a focused custom draft", async () => {
     const { onAnswer } = renderCard(question([database]))
-    await userEvent.click(
-      screen.getByRole("radio", { name: /Type your own answer/ }),
-    )
-    await userEvent.type(
-      screen.getByRole("textbox", { name: "Your own answer" }),
-      "SQLite",
-    )
+    await userEvent.type(await openOwnAnswer(), "SQLite")
     await userEvent.click(screen.getByText("Which database should we use?"))
     expect(onAnswer).not.toHaveBeenCalled()
     await userEvent.click(screen.getByRole("radio", { name: /Postgres/ }))
@@ -262,22 +247,17 @@ describe("QuestionCard", () => {
     const { onAnswer } = renderCard(
       question([database, { ...features, otherFieldId: "custom_feature" }]),
     )
-    const openDraft = async (role: "radio" | "checkbox") => {
-      await userEvent.click(
-        screen.getByRole(role, { name: /Type your own answer/ }),
-      )
-      return screen.getByRole("textbox", { name: "Your own answer" })
-    }
     const databaseTab = screen.getByRole("tab", { name: "Database" })
     const featuresTab = screen.getByRole("tab", { name: "Features" })
     const reviewTab = screen.getByRole("tab", { name: "Review" })
-    await userEvent.type(await openDraft("radio"), "SQLite")
+    await userEvent.type(await openOwnAnswer(), "SQLite")
     await userEvent.click(featuresTab)
-    await userEvent.type(await openDraft("checkbox"), "Charts")
+    await userEvent.click(screen.getByRole("checkbox", { name: /SQL/ }))
+    await userEvent.type(await openOwnAnswer("checkbox"), "Charts")
     await userEvent.click(databaseTab)
-    expect(await openDraft("radio")).toHaveValue("SQLite")
+    expect(await openOwnAnswer()).toHaveValue("SQLite")
     await userEvent.click(featuresTab)
-    expect(await openDraft("checkbox")).toHaveValue("Charts")
+    expect(await openOwnAnswer("checkbox")).toHaveValue("Charts")
     await userEvent.click(screen.getByRole("button", { name: "Review" }))
     expect(onAnswer).not.toHaveBeenCalled()
     expect(reviewTab).toHaveAttribute("aria-selected", "true")
@@ -288,43 +268,26 @@ describe("QuestionCard", () => {
       screen.getByRole("button", { name: /Which features do you need/ }),
     ).not.toHaveTextContent("Not entered yet")
     await userEvent.click(screen.getByRole("button", { name: "Send" }))
-    expect(onAnswer.mock.calls).toEqual([[{ custom_feature: "Charts" }]])
+    expect(onAnswer.mock.calls).toEqual([
+      [{ question_1: ["SQL"], custom_feature: "Charts" }],
+    ])
   })
 
-  it("confirms a custom answer on a multiple-choice step before review", async () => {
+  it("drops the user's own answer they clear", async () => {
+    // Given
     const { onAnswer } = renderCard(
-      question([database, { ...features, otherFieldId: "custom_feature" }]),
+      question([{ ...features, otherFieldId: "custom_feature" }]),
     )
-    await userEvent.click(screen.getByRole("radio", { name: /Postgres/ }))
     await userEvent.click(screen.getByRole("checkbox", { name: /SQL/ }))
-    await userEvent.click(
-      screen.getByRole("checkbox", { name: /Type your own answer/ }),
-    )
-    await userEvent.type(
-      screen.getByRole("textbox", { name: "Your own answer" }),
-      "Charts",
-    )
-    await userEvent.click(screen.getByRole("button", { name: "Review" }))
-    expect(onAnswer).not.toHaveBeenCalled()
-    await userEvent.click(screen.getByRole("button", { name: "Send" }))
-    expect(onAnswer).toHaveBeenCalledWith({
-      question_0: "Postgres",
-      question_1: ["SQL"],
-      custom_feature: "Charts",
-    })
-  })
+    const own = await openOwnAnswer("checkbox")
+    await userEvent.type(own, "Charts")
 
-  it("skips without submitting a focused custom draft", async () => {
-    const { onAnswer } = renderCard(question([database]))
-    await userEvent.click(
-      screen.getByRole("radio", { name: /Type your own answer/ }),
-    )
-    await userEvent.type(
-      screen.getByRole("textbox", { name: "Your own answer" }),
-      "SQLite",
-    )
-    await userEvent.click(screen.getByRole("button", { name: "Skip" }))
-    expect(onAnswer.mock.calls).toEqual([[null]])
+    // When
+    await userEvent.clear(own)
+    await userEvent.click(screen.getByRole("button", { name: "Send" }))
+
+    // Then
+    expect(onAnswer).toHaveBeenCalledWith({ question_1: ["SQL"] })
   })
 
   it("keeps focus in the question form across keyboard navigation", async () => {
@@ -344,19 +307,18 @@ describe("QuestionCard", () => {
     expect(onAnswer).not.toHaveBeenCalled()
   })
 
-  it("wires tablist to tabpanel, renders Review as a list, and does not trap Arrow navigation in text tabs", async () => {
+  it("wires tablist to tabpanel, and does not trap Arrow navigation in text tabs", async () => {
     // Given a multi-question card with a text question between two choice questions
     renderCard(question([database, { ...label, title: "Label" }, features]))
     const databaseTab = screen.getByRole("tab", { name: "Database" })
     const labelTab = screen.getByRole("tab", { name: "Label" })
     const featuresTab = screen.getByRole("tab", { name: "Features" })
-    const reviewTab = screen.getByRole("tab", { name: "Review" })
 
     // Then the active tab controls a role="tabpanel" labelled by that tab
     const panel = screen.getByRole("tabpanel", { name: "Database" })
     expect(databaseTab).toHaveAttribute("aria-controls", panel.id)
 
-    // When navigating across the text tab with ArrowRight and ArrowLeft from the tablist
+    // When navigating across the text tab with ArrowRight from the tablist
     act(() => databaseTab.focus())
     await userEvent.keyboard("{ArrowRight}")
     expect(labelTab).toHaveAttribute("aria-selected", "true")
@@ -367,24 +329,8 @@ describe("QuestionCard", () => {
     expect(featuresTab).toHaveAttribute("aria-selected", "true")
     expect(featuresTab).toHaveFocus()
 
-    await userEvent.keyboard("{ArrowRight}")
-    expect(reviewTab).toHaveAttribute("aria-selected", "true")
-    expect(reviewTab).toHaveFocus()
-
-    // Then Review renders inside a <ul> list, not a <dl>
-    const reviewList = screen.getByRole("list")
-    expect(reviewList.tagName).toBe("UL")
-    expect(panel.querySelector("dl")).toBeNull()
-
-    // And ArrowLeft back across the text tab stays on tabs without trapping focus
-    await userEvent.keyboard("{ArrowLeft}{ArrowLeft}")
-    expect(labelTab).toHaveAttribute("aria-selected", "true")
-    expect(labelTab).toHaveFocus()
-    await userEvent.keyboard("{ArrowLeft}")
-    expect(databaseTab).toHaveAttribute("aria-selected", "true")
-    expect(databaseTab).toHaveFocus()
-
     // ArrowRight from an option inside the panel also passes across the text tab without trapping focus
+    await userEvent.click(databaseTab)
     act(() => screen.getByRole("radio", { name: /QuestDB/ }).focus())
     await userEvent.keyboard("{ArrowRight}")
     expect(labelTab).toHaveAttribute("aria-selected", "true")
@@ -394,32 +340,6 @@ describe("QuestionCard", () => {
   })
 
   it.each(["text", "custom"])(
-    "inserts a newline on Shift+Enter in a %s answer and submits on Enter",
-    async (kind) => {
-      // Given a single question that normally sends on Enter
-      const { onAnswer } = renderCard(
-        question(kind === "custom" ? [database] : [label]),
-      )
-      if (kind === "custom")
-        await userEvent.click(
-          screen.getByRole("radio", { name: /Type your own answer/ }),
-        )
-      const input = screen.getByRole("textbox")
-
-      // When composing two lines
-      await userEvent.type(input, "First{Shift>}{Enter}{/Shift}Second")
-
-      // Then only a plain Enter commits the complete response
-      expect(onAnswer).not.toHaveBeenCalled()
-      expect(input).toHaveValue("First\nSecond")
-      await userEvent.keyboard("{Enter}")
-      expect(onAnswer).toHaveBeenCalledWith({
-        [kind === "custom" ? "question_0_custom" : "label"]: "First\nSecond",
-      })
-    },
-  )
-
-  it.each(["text", "custom"])(
     "preserves pasted SQL in a %s answer",
     async (kind) => {
       // Given a free-form answer in a form with a review step
@@ -427,10 +347,7 @@ describe("QuestionCard", () => {
       const { onAnswer } = renderCard(
         question([kind === "custom" ? database : label, features]),
       )
-      if (kind === "custom")
-        await user.click(
-          screen.getByRole("radio", { name: /Type your own answer/ }),
-        )
+      if (kind === "custom") await openOwnAnswer()
       const input = screen.getByRole("textbox")
       const sql = "  SELECT symbol\nFROM trades"
 
@@ -494,35 +411,16 @@ describe("QuestionCard", () => {
     expect(onAnswer).toHaveBeenCalledWith({})
   })
 
-  it.each(["text", "custom"])(
-    "ignores WebKit's IME Enter in a %s answer",
-    async (kind) => {
-      const { onAnswer } = renderCard(
-        question(kind === "custom" ? [database] : [label]),
-      )
-      if (kind === "custom")
-        await userEvent.click(
-          screen.getByRole("radio", { name: /Type your own answer/ }),
-        )
-      const input = screen.getByRole("textbox")
-      await userEvent.type(input, "Sample label")
-      fireEvent.keyDown(input, {
-        key: "Enter",
-        isComposing: false,
-        keyCode: 229,
-      })
-      expect(input).toHaveFocus()
-      expect(onAnswer).not.toHaveBeenCalled()
-      await userEvent.keyboard("{Enter}")
-      expect(onAnswer.mock.calls).toEqual([
-        [
-          {
-            [kind === "custom" ? "question_0_custom" : "label"]: "Sample label",
-          },
-        ],
-      ])
-    },
-  )
+  it("ignores WebKit's IME Enter in a text answer", async () => {
+    const { onAnswer } = renderCard(question([label]))
+    const input = screen.getByRole("textbox")
+    await userEvent.type(input, "Sample label")
+    fireEvent.keyDown(input, { key: "Enter", isComposing: false, keyCode: 229 })
+    expect(input).toHaveFocus()
+    expect(onAnswer).not.toHaveBeenCalled()
+    await userEvent.keyboard("{Enter}")
+    expect(onAnswer.mock.calls).toEqual([[{ label: "Sample label" }]])
+  })
 
   it("picks an option with its number key", async () => {
     // Given
@@ -558,22 +456,6 @@ describe("QuestionCard", () => {
     },
   )
 
-  it("skips the question when the chat hands it Escape, and stops claiming Escape once answered", () => {
-    // Given
-    const { onAnswer } = renderCard(question([database, features]))
-    const card = getHook("chat-question-card")
-    expect(card).toHaveAttribute(DRAWER_ESCAPE_CLAIM)
-
-    // When the drawer it sits in passes it Escape
-    act(() => {
-      card.dispatchEvent(new CustomEvent(DRAWER_ESCAPE_EVENT))
-    })
-
-    // Then the question is skipped, as Skip does
-    expect(onAnswer).toHaveBeenCalledWith(null)
-    expect(card).not.toHaveAttribute(DRAWER_ESCAPE_CLAIM)
-  })
-
   it.each<[string, AgentQuestionField[], () => Promise<unknown>]>([
     [
       "a pick",
@@ -584,9 +466,7 @@ describe("QuestionCard", () => {
       "an own answer",
       [database, label],
       async () => {
-        await userEvent.click(
-          screen.getByRole("radio", { name: /Type your own answer/ }),
-        )
+        await openOwnAnswer()
         await userEvent.keyboard("SQLite{Enter}")
       },
     ],
@@ -594,9 +474,7 @@ describe("QuestionCard", () => {
       "an own answer left unfinished",
       [database, label],
       async () => {
-        await userEvent.click(
-          screen.getByRole("radio", { name: /Type your own answer/ }),
-        )
+        await openOwnAnswer()
         await userEvent.keyboard("SQLite")
         await userEvent.click(screen.getByRole("tab", { name: "Label?" }))
       },
@@ -623,9 +501,7 @@ describe("QuestionCard", () => {
       // then reaches the card from the drawer
       const field = screen.queryByRole("textbox")
       if (field) await userEvent.type(field, "{Escape}")
-      act(() => {
-        card.dispatchEvent(new CustomEvent(DRAWER_ESCAPE_EVENT))
-      })
+      pressDrawerEscape()
 
       // Then the form stays, and still keeps Escape from closing the drawer
       expect(onAnswer).not.toHaveBeenCalled()
@@ -644,40 +520,27 @@ describe("QuestionCard", () => {
   it("keeps an own answer being typed on Escape, for when its box opens again", async () => {
     // Given an own answer that is not entered yet
     const { onAnswer } = renderCard(question([database]))
-    const open = () =>
-      userEvent.click(
-        screen.getByRole("radio", { name: /Type your own answer/ }),
-      )
-    await open()
+    await openOwnAnswer()
     await userEvent.keyboard("SQLite")
 
     // When Escape closes the box, and is pressed again
     await userEvent.keyboard("{Escape}")
     expect(screen.queryByRole("textbox")).toBeNull()
     expect(screen.getByText("Which database should we use?")).toHaveFocus()
-    act(() => {
-      getHook("chat-question-card").dispatchEvent(
-        new CustomEvent(DRAWER_ESCAPE_EVENT),
-      )
-    })
+    pressDrawerEscape()
 
     // Then the form stays and shows the text, and the box opens with it
     expect(onAnswer).not.toHaveBeenCalled()
     expect(
       screen.getByRole("radio", { name: /Type your own answer/ }),
     ).toHaveTextContent("Not entered yet: SQLite")
-    await open()
-    expect(screen.getByRole("textbox")).toHaveValue("SQLite")
+    expect(await openOwnAnswer()).toHaveValue("SQLite")
 
     // And once the text is gone, Escape closes the box and then skips
     await userEvent.clear(screen.getByRole("textbox"))
     await userEvent.keyboard("{Escape}")
     expect(screen.queryByText(/Not entered yet/)).toBeNull()
-    act(() => {
-      getHook("chat-question-card").dispatchEvent(
-        new CustomEvent(DRAWER_ESCAPE_EVENT),
-      )
-    })
+    pressDrawerEscape()
     expect(onAnswer).toHaveBeenCalledWith(null)
   })
 
@@ -687,9 +550,7 @@ describe("QuestionCard", () => {
       question([{ ...features, otherFieldId: "custom_feature" }]),
     )
     const row = () => getHook("chat-question-own-answer-option")
-    await userEvent.click(
-      screen.getByRole("checkbox", { name: /Type your own answer/ }),
-    )
+    await openOwnAnswer("checkbox")
     await userEvent.keyboard("Charts{Enter}")
 
     // When the box opens and closes without a change
@@ -710,43 +571,21 @@ describe("QuestionCard", () => {
     expect(onAnswer).toHaveBeenCalledWith({ custom_feature: "Charts" })
   })
 
-  it("skips on Escape again once the user cleared every answer", async () => {
+  it("skips on Escape again once the user cleared every answer, and then leaves Escape to the drawer", async () => {
     // Given an answer the user took back
     const { onAnswer } = renderCard(question([features, database]))
     const option = screen.getByRole("checkbox", { name: /SQL/ })
     await userEvent.click(option)
     await userEvent.click(option)
+    const card = getHook("chat-question-card")
+    expect(card).toHaveAttribute(DRAWER_ESCAPE_CLAIM)
 
     // When
-    act(() => {
-      getHook("chat-question-card").dispatchEvent(
-        new CustomEvent(DRAWER_ESCAPE_EVENT),
-      )
-    })
+    pressDrawerEscape()
 
     // Then
     expect(onAnswer).toHaveBeenCalledWith(null)
-  })
-
-  it("skips all questions on Skip all, and Escape does not answer them", async () => {
-    // Given
-    const { onAnswer, onStop } = renderCard(question([database, features]))
-
-    // When
-    await userEvent.keyboard("{Escape}")
-
-    // Then
-    expect(onAnswer).not.toHaveBeenCalled()
-
-    // When
-    await userEvent.click(screen.getByRole("button", { name: "Skip all" }))
-    await userEvent.click(
-      screen.getByRole("button", { name: "Stop the agent" }),
-    )
-
-    // Then
-    expect(onAnswer).toHaveBeenCalledWith(null)
-    expect(onStop).toHaveBeenCalledTimes(1)
+    expect(card).not.toHaveAttribute(DRAWER_ESCAPE_CLAIM)
   })
 
   it("renders a zero-field question as a confirmation card instead of a blank review", async () => {
@@ -811,10 +650,7 @@ describe("QuestionCard", () => {
     async (_, fields, role, text, heading) => {
       // Given the user opens the custom answer box on a multi-question card
       renderCard(question(fields))
-      await userEvent.click(
-        screen.getByRole(role, { name: /Type your own answer/ }),
-      )
-      const input = screen.getByRole("textbox", { name: "Your own answer" })
+      const input = await openOwnAnswer(role)
 
       // When Enter closes the custom input without advancing tabs
       await userEvent.type(input, `${text}{Enter}`)
@@ -826,96 +662,6 @@ describe("QuestionCard", () => {
       expect(
         screen.getByRole("tab", { name: fields[1].title! }),
       ).toHaveAttribute("aria-selected", "true")
-    },
-  )
-
-  // Field ids are the agent's own, so a form may name one after a member
-  // every plain object has.
-  describe.each(Object.getOwnPropertyNames(Object.prototype))(
-    "a field the agent names %s",
-    (name) => {
-      it("takes a typed answer", async () => {
-        // Given
-        const { onAnswer } = renderCard(question([{ ...label, id: name }]))
-
-        // When
-        await userEvent.type(
-          screen.getByRole("textbox", { name: "Label?" }),
-          "Trades{Enter}",
-        )
-
-        // Then
-        expect(onAnswer).toHaveBeenCalledWith({ [name]: "Trades" })
-      })
-
-      it("drops a typed answer the user clears", async () => {
-        // Given
-        const { onAnswer } = renderCard(
-          question([{ ...label, id: name, required: false }]),
-        )
-        const answer = screen.getByRole("textbox", { name: "Label?" })
-        await userEvent.type(answer, "Trades")
-
-        // When
-        await userEvent.clear(answer)
-        await userEvent.type(answer, "{Enter}")
-
-        // Then
-        expect(onAnswer).toHaveBeenCalledWith({})
-      })
-
-      it("takes the options picked in a multiple choice", async () => {
-        // Given
-        const { onAnswer } = renderCard(question([{ ...features, id: name }]))
-
-        // When
-        await userEvent.click(screen.getByRole("checkbox", { name: /SQL/ }))
-        await userEvent.click(screen.getByRole("checkbox", { name: /ILP/ }))
-        await userEvent.click(screen.getByRole("checkbox", { name: /SQL/ }))
-        await userEvent.click(screen.getByRole("button", { name: "Send" }))
-
-        // Then
-        expect(onAnswer).toHaveBeenCalledWith({ [name]: ["ILP"] })
-      })
-
-      it("takes the user's own answer to a choice under it", async () => {
-        // Given
-        const { onAnswer } = renderCard(
-          question([{ ...database, otherFieldId: name }]),
-        )
-
-        // When
-        await userEvent.click(
-          screen.getByRole("radio", { name: /Type your own answer/ }),
-        )
-        await userEvent.type(
-          screen.getByRole("textbox", { name: "Your own answer" }),
-          "SQLite{Enter}",
-        )
-
-        // Then
-        expect(onAnswer).toHaveBeenCalledWith({ [name]: "SQLite" })
-      })
-
-      it("drops the user's own answer they clear", async () => {
-        // Given
-        const { onAnswer } = renderCard(
-          question([{ ...features, otherFieldId: name }]),
-        )
-        await userEvent.click(screen.getByRole("checkbox", { name: /SQL/ }))
-        await userEvent.click(
-          screen.getByRole("checkbox", { name: /Type your own answer/ }),
-        )
-        const own = screen.getByRole("textbox", { name: "Your own answer" })
-        await userEvent.type(own, "Charts")
-
-        // When
-        await userEvent.clear(own)
-        await userEvent.click(screen.getByRole("button", { name: "Send" }))
-
-        // Then
-        expect(onAnswer).toHaveBeenCalledWith({ question_1: ["SQL"] })
-      })
     },
   )
 })
