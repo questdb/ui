@@ -170,6 +170,9 @@ type AIConversationContextType = {
   ) => Promise<boolean>
 }
 
+// The name of a chat until its first message gives it one.
+const UNNAMED_CHAT = "AI Assistant"
+
 const AIConversationContext = createContext<
   AIConversationContextType | undefined
 >(undefined)
@@ -571,7 +574,7 @@ export const AIConversationProvider: React.FC<{
           queryKeyReadAccess: "restricted",
           queryKeySchemaAccess: "restricted",
         }),
-        conversationName: "AI Assistant",
+        conversationName: UNNAMED_CHAT,
         updatedAt: Date.now(),
         hasMessages: false,
       }
@@ -776,6 +779,12 @@ export const AIConversationProvider: React.FC<{
       }
       renamedChatsRef.current.add(conversationId)
       const draft = draftsRef.current.get(conversationId)
+      if (isGeneratedByAI) {
+        // Named before a reload, by the user or after its first message.
+        const named =
+          draft ?? (await aiConversationStore.getMeta(conversationId))
+        if (named && named.conversationName !== UNNAMED_CHAT) return
+      }
       if (draft && !draft.hasMessages) {
         setDraft(conversationId, { ...draft, conversationName: name })
         return

@@ -2202,3 +2202,56 @@ it("closes the preview of the suggestion that Retry removes, and of no other", a
     agent.dispose()
   }
 })
+
+it.each([
+  { name: "AI Assistant", then: "Plot the trades" },
+  { name: "Count the trades", then: "Count the trades" },
+])(
+  "calls a chat named $name '$then' when a reload lost its first answer",
+  async ({ name, then }) => {
+    // Given a chat whose only message has no answer
+    await seedChat("Trades", {
+      conversationName: name,
+      messages: [
+        {
+          id: "q",
+          role: "user",
+          content: "Count the trades",
+          timestamp: 1,
+          receivedBy: ["agent-session:1"],
+        },
+      ],
+    })
+    const agent = mockAgent()
+    try {
+      renderChat("openai", undefined, localAgentSettings)
+      await openChat()
+
+      // When the user sends the next message
+      await sendMessage("Plot the trades")
+      const { v, conversationId, turnId } = await waitForAgentPrompt(agent.sent)
+      act(() =>
+        agent.deliver({
+          v,
+          conversationId,
+          turnId,
+          type: "agent_turn_end",
+          result: { outcome: "completed", stopReason: "end_turn", usage: null },
+        }),
+      )
+      await waitFor(() =>
+        expect(getByHook("chat-window-history")).toBeEnabled(),
+      )
+
+      // Then only a chat without a name of its own gets one
+      await waitFor(() =>
+        expect(getByHook("chat-window-title")).toHaveTextContent(then),
+      )
+      expect(
+        (await aiConversationStore.getMeta(conversationId))?.conversationName,
+      ).toBe(then)
+    } finally {
+      agent.dispose()
+    }
+  },
+)
