@@ -69,7 +69,7 @@ const Container = styled.div`
   /* The message about an agent's changes shows below it. */
   bottom: calc(2rem + var(--agent-changes-height, 0px));
   right: 2rem;
-  width: 38.3rem;
+  width: 41rem;
   padding: 1.2rem;
   display: flex;
   flex-direction: column;
