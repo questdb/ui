@@ -21,6 +21,7 @@ import {
 import { useSelector } from "react-redux"
 import { selectors } from "../../store"
 import { floatingSurfaceStyles } from "../overlayStyles"
+import { OVERLAY_Z_INDEX } from "../Overlay"
 import { useLocalAgent } from "../../utils/localAgent/LocalAgentContext"
 import {
   useFullscreen,
@@ -72,7 +73,7 @@ const Container = styled.div`
   display: flex;
   flex-direction: column;
   gap: 1rem;
-  z-index: 1000;
+  z-index: ${OVERLAY_Z_INDEX - 1};
   max-height: 50vh;
 `
 

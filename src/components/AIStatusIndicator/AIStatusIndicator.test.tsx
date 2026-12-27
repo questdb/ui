@@ -17,6 +17,7 @@ import {
 } from "../../providers/AIStatusProvider"
 import type { AgentQuestionMessage } from "../../utils/localAgent/protocol"
 import { FullscreenProvider } from "../../scenes/Layout/fullscreen"
+import { OVERLAY_Z_INDEX } from "../Overlay"
 import { AIStatusIndicator } from "."
 
 // The active notebook's stored Fullscreen flag, which the fixture owns.
@@ -159,6 +160,15 @@ it("keeps the status and View chat of a pending question on one line each", () =
   expect(getHook("ai-status-text")).toHaveTextContent("Input requested")
   expect(getHook("ai-status-text")).toHaveStyle({ whiteSpace: "nowrap" })
   expect(getHook("ai-status-view-chat")).toHaveStyle({ whiteSpace: "nowrap" })
+})
+
+it("lies below an open dialog", () => {
+  turn.questions = [question]
+  mount(createStore(rootReducer))
+
+  const { zIndex } = getComputedStyle(getHook("ai-status-indicator"))
+  expect(Number(zIndex)).toBeGreaterThan(0)
+  expect(Number(zIndex)).toBeLessThan(OVERLAY_Z_INDEX)
 })
 
 describe("the state of a plan and of the turn", () => {
