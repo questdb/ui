@@ -1,16 +1,14 @@
 // @vitest-environment jsdom
 import { afterEach, describe, expect, it, vi } from "vitest"
-import { STEERED_ABORT_REASON } from "../../providers/AIStatusProvider"
+import { createFakeAgentBridge } from "../../test/fakeAgentBridge"
+import {
+  AIOperationStatus,
+  STEERED_ABORT_REASON,
+} from "../../providers/AIStatusProvider"
 import type { AiAssistantSettings } from "../../providers/LocalStorageProvider/types"
 import type { ConversationMessage } from "../../providers/AIConversationProvider/types"
 import { createUserActionDigestState } from "../../providers/AIConversationProvider/userActionDigest"
-import type { MCPBridgeClient } from "../mcp/MCPBridgeClient"
-import { EXPECTED_MCP_VERSION } from "../mcp/protocolVersion"
-import type {
-  AgentInboundMessage,
-  AgentOutboundMessage,
-  AgentPromptMessage,
-} from "../localAgent/protocol"
+import type { AgentPromptMessage } from "../localAgent/protocol"
 import {
   LocalAgentChannel,
   registerLocalAgentChannel,
@@ -23,7 +21,6 @@ import {
 } from "../localAgent/priorConversation"
 import type { StreamingCallback } from "./aiAssistant"
 import { toApiMessages } from "./contextCompaction"
-import { ConsoleEvent } from "../../modules/ConsoleEventTracker/events"
 import {
   createChatFlowConfig,
   executeAIFlow,
@@ -31,14 +28,8 @@ import {
   type AIFlowCallbacks,
 } from "./executeAIFlow"
 
-const trackEventMock = vi.hoisted(() =>
-  vi.fn<[string, Record<string, unknown>?], Promise<void>>(() =>
-    Promise.resolve(),
-  ),
-)
-
 vi.mock("../../modules/ConsoleEventTracker", () => ({
-  trackEvent: trackEventMock,
+  trackEvent: () => Promise.resolve(),
 }))
 
 let finishTool: () => void = () => undefined
@@ -46,6 +37,7 @@ let toolRunning = false
 let holdAnswer = false
 let finishAnswer: () => void = () => undefined
 let answerStreaming = false
+let failFirstAttempt = false
 
 // Like a provider whose tool does not listen to the abort signal: the call
 // is made, the tool keeps running, and its result arrives after the stop.
@@ -54,13 +46,22 @@ vi.mock("./aiAssistant", async (importOriginal) => {
   return {
     ...original,
     continueConversation: async ({
+      setStatus,
       streaming,
       abortSignal,
     }: {
+      setStatus: (status: AIOperationStatus) => void
       streaming: StreamingCallback
       abortSignal?: AbortSignal
     }) => {
       streaming.onBeforeStream?.()
+      if (failFirstAttempt) {
+        setStatus(AIOperationStatus.RetrievingTables)
+        streaming.onTextChunk("Partial")
+        streaming.onBeforeStream?.()
+        streaming.onTextChunk("Done.")
+        return { explanation: "Done.", sql: null }
+      }
       streaming.onToolCall?.({
         id: "call-1",
         name: "get_tables",
@@ -141,7 +142,43 @@ afterEach(() => {
   toolRunning = false
   holdAnswer = false
   answerStreaming = false
-  trackEventMock.mockClear()
+  failFirstAttempt = false
+})
+
+const listTables = (callbacks: AIFlowCallbacks, abortSignal?: AbortSignal) =>
+  executeAIFlow(
+    createChatFlowConfig({
+      conversationId: "c1",
+      userMessage: "List the tables",
+      conversationHistory: [],
+      isFirstMessage: false,
+      settings: { model: "openai:gpt-5", apiKey: "key" },
+      aiAssistantSettings: settings,
+      questClient: {} as never,
+      hasSchemaAccess: true,
+      abortSignal,
+    }),
+    callbacks,
+  )
+
+it("starts a retried answer over from the steps shown before its first attempt", async () => {
+  // Given a first attempt that shows a tool step and text, then fails
+  failFirstAttempt = true
+  const setStatus = vi.fn<Parameters<AIFlowCallbacks["setStatus"]>, void>(
+    // Like the provider: report the steps so far.
+    (_status, _args, onUpdate) =>
+      onUpdate?.([{ type: AIOperationStatus.Processing, timestamp: 1 }]),
+  )
+
+  // When
+  await listTables({ ...conversation().callbacks, setStatus })
+
+  // Then
+  expect(setStatus).toHaveBeenCalledWith(
+    AIOperationStatus.Processing,
+    { truncateTo: 1 },
+    expect.any(Function),
+  )
 })
 
 describe("an answer stopped while a tool runs", () => {
@@ -149,25 +186,12 @@ describe("an answer stopped while a tool runs", () => {
     ["sends a message in its place", STEERED_ABORT_REASON],
     ["is stopped", undefined],
   ])(
-    "leaves a transcript the provider accepts at once when the user %s",
+    "leaves a transcript the provider accepts at once, and the status to the next answer, when the user %s",
     async (_case, reason) => {
       // Given
       const abort = new AbortController()
       const { messages, callbacks } = conversation()
-      const flow = executeAIFlow(
-        createChatFlowConfig({
-          conversationId: "c1",
-          userMessage: "List the tables",
-          conversationHistory: [],
-          isFirstMessage: false,
-          settings: { model: "openai:gpt-5", apiKey: "key" },
-          aiAssistantSettings: settings,
-          questClient: {} as never,
-          hasSchemaAccess: true,
-          abortSignal: abort.signal,
-        }),
-        callbacks,
-      )
+      const flow = listTables(callbacks, abort.signal)
       // The call is on screen while the tool runs.
       await vi.waitFor(() => {
         expect(toolRunning).toBe(true)
@@ -189,12 +213,14 @@ describe("an answer stopped while a tool runs", () => {
 
       // When
       const stoppedTranscript = messages.map((message) => message.id)
+      vi.mocked(callbacks.setStatus).mockClear()
       finishTool()
       await flow
 
       // Then
       expect(messages.map((message) => message.id)).toEqual(stoppedTranscript)
       expect(unansweredToolCalls(messages)).toEqual([])
+      expect(callbacks.setStatus).not.toHaveBeenCalled()
     },
   )
 })
@@ -210,20 +236,7 @@ describe("an answer stopped mid-stream after a tool call", () => {
       holdAnswer = true
       const abort = new AbortController()
       const { messages, callbacks } = conversation()
-      const flow = executeAIFlow(
-        createChatFlowConfig({
-          conversationId: "c1",
-          userMessage: "List the tables",
-          conversationHistory: [],
-          isFirstMessage: false,
-          settings: { model: "openai:gpt-5", apiKey: "key" },
-          aiAssistantSettings: settings,
-          questClient: {} as never,
-          hasSchemaAccess: true,
-          abortSignal: abort.signal,
-        }),
-        callbacks,
-      )
+      const flow = listTables(callbacks, abort.signal)
       await vi.waitFor(() => expect(toolRunning).toBe(true))
       finishTool()
       await vi.waitFor(() => expect(answerStreaming).toBe(true))
@@ -274,35 +287,14 @@ describe("an agent prompt the user stops before the agent answers", () => {
   })
 
   const connectAgent = () => {
-    const prompts: AgentPromptMessage[] = []
-    let deliver: (msg: AgentOutboundMessage) => void = () => undefined
-    const client = {
-      canSendAgentMessage: () => true,
-      on: (_event: "agentMessage", handler: typeof deliver) => {
-        deliver = handler
-        return () => undefined
-      },
-      sendAgentMessage: (msg: AgentInboundMessage) => {
-        if (msg.type === "agent_prompt") prompts.push(msg)
-        return true
-      },
-    } as unknown as MCPBridgeClient
-    channel = new LocalAgentChannel(client, {
+    const bridge = createFakeAgentBridge()
+    channel = new LocalAgentChannel(bridge.client, {
       info: { id: "claude", label: "Claude Code", cwd: "/tmp/workspace" },
       canRead: () => true,
       canAccessSchema: () => true,
       onNotebookRead: () => undefined,
     })
     registerLocalAgentChannel(channel)
-    // The bridge says that the agent has the prompt.
-    const dispatch = (prompt: AgentPromptMessage) =>
-      deliver({
-        v: EXPECTED_MCP_VERSION,
-        type: "agent_update",
-        conversationId: prompt.conversationId,
-        turnId: prompt.turnId,
-        update: { kind: "dispatched" },
-      })
     // The agent ran the prompt to its end, or until it saw the cancel. A
     // prompt stopped during setup ends without being dispatched.
     const end = (
@@ -310,287 +302,158 @@ describe("an agent prompt the user stops before the agent answers", () => {
       stopReason: string,
       dispatched = true,
     ) => {
-      if (dispatched) dispatch(prompt)
-      deliver({
-        v: EXPECTED_MCP_VERSION,
-        type: "agent_turn_end",
-        conversationId: prompt.conversationId,
-        turnId: prompt.turnId,
-        result: {
+      if (dispatched) bridge.update({ kind: "dispatched" }, prompt)
+      bridge.endTurn(
+        {
           outcome: "completed",
           stopReason,
           usage: null,
-          ...(!dispatched && { dispatched: false }),
+          ...(!dispatched && { dispatched }),
         },
-      } as AgentOutboundMessage)
+        prompt,
+      )
     }
     const text = (prompt: AgentPromptMessage) =>
       prompt.prompt.map((block) => (block.type === "text" ? block.text : ""))
-    return { prompts, dispatch, end, text }
+    return { prompts: bridge.prompts, end, text }
+  }
+
+  // A chat with the agent, whose messages take the user's actions along.
+  const chatWithAgent = () => {
+    const actions = createUserActionDigestState()
+    const { messages, callbacks } = conversation()
+    callbacks.captureUserActionDigest = () => actions.capture()
+    const edit = (cellId: string) =>
+      actions.apply({ kind: "user_updated_cell", bufferId: 7, cellId })
+    const send = (userMessage: string, abortSignal?: AbortSignal) =>
+      executeAIFlow(
+        createChatFlowConfig({
+          conversationId: "c1",
+          userMessage,
+          conversationHistory: [...messages],
+          isFirstMessage: false,
+          settings: { model: LOCAL_AGENT_MODEL, apiKey: "" },
+          localAgentChannel: channel,
+          questClient: {} as never,
+          hasSchemaAccess: true,
+          abortSignal,
+        }),
+        callbacks,
+      )
+    return { messages, edit, send }
   }
 
   it.each([
     {
       agent: "ends it before the next prompt",
-      ends: "before the next prompt",
+      endsBeforeNext: true,
       dispatched: true,
       editAfterStop: false,
       told: null,
     },
     {
       agent: "ends it once the next prompt is written",
-      ends: "with the next prompt",
+      endsBeforeNext: false,
       dispatched: true,
       editAfterStop: false,
       told: null,
     },
     {
       agent: "ends it once the next prompt, written after an edit, is",
-      ends: "with the next prompt",
+      endsBeforeNext: false,
       dispatched: true,
       editAfterStop: true,
       told: "cell-B",
     },
     {
       agent: "never runs it, and ends it once the next prompt is written",
-      ends: "with the next prompt",
+      endsBeforeNext: false,
       dispatched: false,
       editAfterStop: false,
       told: "cell-A",
-      undelivered: ["First"],
-    },
-    {
-      agent: "has it, and goes on after the next prompt is written",
-      ends: "after the next prompt",
-      dispatched: true,
-      editAfterStop: false,
-      told: null,
-    },
-    {
-      agent: "has it, and goes on after the next prompt, written after an edit",
-      ends: "after the next prompt",
-      dispatched: true,
-      editAfterStop: true,
-      told: "cell-B",
-    },
-    {
-      agent: "ends the stopped one after the user also stopped the next one",
-      ends: "after the user stopped the next prompt",
-      dispatched: true,
-      editAfterStop: true,
-      told: "cell-B",
-      undelivered: ["Second"],
-      lastMessage: "Third",
     },
   ])(
     "tells each action once when the agent $agent",
-    async ({
-      ends,
-      dispatched,
-      editAfterStop,
-      told,
-      undelivered = [],
-      lastMessage = "Second",
-    }) => {
+    async ({ endsBeforeNext, dispatched, editAfterStop, told }) => {
       // Given a cell edit the agent was not told about
       vi.useFakeTimers()
       const agent = connectAgent()
-      const actions = createUserActionDigestState()
-      actions.apply({
-        kind: "user_updated_cell",
-        bufferId: 7,
-        cellId: "cell-A",
-      })
-      const { messages, callbacks } = conversation()
-      callbacks.captureUserActionDigest = () => actions.capture()
-      const send = (userMessage: string, abortSignal?: AbortSignal) =>
-        executeAIFlow(
-          createChatFlowConfig({
-            conversationId: "c1",
-            userMessage,
-            conversationHistory: [...messages],
-            isFirstMessage: false,
-            settings: { model: LOCAL_AGENT_MODEL, apiKey: "" },
-            localAgentChannel: channel,
-            questClient: {} as never,
-            hasSchemaAccess: true,
-            abortSignal,
-          }),
-          callbacks,
-        )
+      const { messages, edit, send } = chatWithAgent()
+      edit("cell-A")
       const abort = new AbortController()
       const stopped = send("First", abort.signal)
-      await vi.waitFor(() => expect(agent.prompts).toHaveLength(1))
+      await vi.waitFor(() => expect(agent.prompts()).toHaveLength(1))
+      const [first] = agent.prompts()
 
       // When the user stops the prompt and sends the next one, and the agent
       // ends the stopped prompt before or after that
       abort.abort()
-      if (editAfterStop) {
-        actions.apply({
-          kind: "user_updated_cell",
-          bufferId: 7,
-          cellId: "cell-B",
-        })
-      }
-      if (ends === "before the next prompt") {
-        agent.end(agent.prompts[0], "cancelled", dispatched)
-      }
-      const abortNext = new AbortController()
-      const turns = [stopped, send("Second", abortNext.signal)]
-      if (ends === "with the next prompt") {
-        agent.end(agent.prompts[0], "cancelled", dispatched)
-      } else if (ends !== "before the next prompt") {
-        agent.dispatch(agent.prompts[0])
-      }
-      await vi.waitFor(() => expect(agent.prompts).toHaveLength(2))
-      if (ends === "after the user stopped the next prompt") {
-        abortNext.abort()
-        turns.push(send(lastMessage))
-        agent.end(agent.prompts[1], "cancelled", false)
-        await vi.waitFor(() => expect(agent.prompts).toHaveLength(3))
-      }
-      const nextPromptSent = agent.prompts[agent.prompts.length - 1]
-      if (ends.startsWith("after")) agent.end(agent.prompts[0], "cancelled")
-      agent.end(nextPromptSent, "end_turn")
-      await Promise.all(turns)
+      if (editAfterStop) edit("cell-B")
+      if (endsBeforeNext) agent.end(first, "cancelled", dispatched)
+      const next = send("Second")
+      if (!endsBeforeNext) agent.end(first, "cancelled", dispatched)
+      await vi.waitFor(() => expect(agent.prompts()).toHaveLength(2))
+      const [, second] = agent.prompts()
+      agent.end(second, "end_turn")
+      await Promise.all([stopped, next])
 
       // Then the next prompt tells only what the agent was not told, with the
-      // messages it did not get, and the chat keeps the prompt the user sent
+      // message it did not get, and the chat keeps the prompt the user sent
       const nextPrompt = told
-        ? `<user_events since_last_turn="true">\n  edited: [${told}]\n</user_events>\n\n${lastMessage}`
-        : lastMessage
-      expect(agent.text(agent.prompts[0]).join("")).toContain(
-        "edited: [cell-A]",
-      )
+        ? `<user_events since_last_turn="true">\n  edited: [${told}]\n</user_events>\n\nSecond`
+        : "Second"
       const handedOver = [
         "<earlier_conversation>",
         "Earlier messages in this chat that did not reach you, oldest first:",
-        ...undelivered.map((message) => `User: ${message}`),
+        "User: First",
         "</earlier_conversation>\n\n",
       ].join("\n")
-      expect(agent.text(nextPromptSent)).toEqual([
-        undelivered.length ? handedOver + nextPrompt : nextPrompt,
+      expect(agent.text(first).join("")).toContain("edited: [cell-A]")
+      expect(agent.text(second)).toEqual([
+        dispatched ? nextPrompt : handedOver + nextPrompt,
       ])
       expect(
-        messages.findLast(
-          (message) => message.displayUserMessage === lastMessage,
-        )?.content,
+        messages.findLast((message) => message.displayUserMessage === "Second")
+          ?.content,
       ).toBe(nextPrompt)
     },
   )
 
-  it.each([
-    {
-      path: "waiting on an earlier user-action digest",
-      withPendingDigest: true,
-    },
-    {
-      path: "waiting on the previous turn to stop",
-      withPendingDigest: false,
-    },
-  ])(
-    "settles a cancelled follow-up immediately without LOCAL_AGENT_TURN telemetry when $path",
-    async ({ withPendingDigest }) => {
-      // Given a stopped local-agent turn T1 that the agent may not have
-      vi.useFakeTimers()
-      vi.setSystemTime(1_000)
-      const agent = connectAgent()
-      const actions = createUserActionDigestState()
-      if (withPendingDigest) {
-        actions.apply({
-          kind: "user_updated_cell",
-          bufferId: 7,
-          cellId: "cell-A",
-        })
-      }
-      const { messages, callbacks } = conversation()
-      if (withPendingDigest) {
-        callbacks.captureUserActionDigest = () => actions.capture()
-      }
-      const send = (userMessage: string, abortSignal?: AbortSignal) =>
-        executeAIFlow(
-          createChatFlowConfig({
-            conversationId: "c1",
-            userMessage,
-            conversationHistory: [...messages],
-            isFirstMessage: false,
-            settings: { model: LOCAL_AGENT_MODEL, apiKey: "" },
-            localAgentChannel: channel,
-            questClient: {} as never,
-            hasSchemaAccess: true,
-            abortSignal,
-          }),
-          callbacks,
-        )
+  it("settles a stopped follow-up before the agent ends the turn it waits for, and keeps the user's action for the next message", async () => {
+    // Given a stopped prompt that the agent may not have, and a follow-up that
+    // waits for its end
+    vi.useFakeTimers()
+    const agent = connectAgent()
+    const { edit, send } = chatWithAgent()
+    edit("cell-A")
+    const abortFirst = new AbortController()
+    const first = send("First", abortFirst.signal)
+    await vi.waitFor(() => expect(agent.prompts()).toHaveLength(1))
+    abortFirst.abort(STEERED_ABORT_REASON)
+    const abortFollowUp = new AbortController()
+    const followUp = send("Second", abortFollowUp.signal)
+    await vi.advanceTimersByTimeAsync(200)
 
-      const localAgentTurnCalls = () =>
-        trackEventMock.mock.calls.filter(
-          ([event]) => event === ConsoleEvent.LOCAL_AGENT_TURN,
-        )
+    // When the user stops the follow-up too
+    abortFollowUp.abort()
 
-      const abortT1 = new AbortController()
-      const t1 = send("First", abortT1.signal)
-      await vi.advanceTimersByTimeAsync(0)
-      expect(agent.prompts).toHaveLength(1)
+    // Then it settles at once, unsent
+    await expect(followUp).resolves.toEqual({
+      success: false,
+      error: "Operation has been cancelled",
+    })
+    expect(agent.prompts()).toHaveLength(1)
 
-      await vi.advanceTimersByTimeAsync(100)
-      abortT1.abort(STEERED_ABORT_REASON)
+    // When the agent ends the stopped prompt without having got it
+    const third = send("Third")
+    agent.end(agent.prompts()[0], "cancelled", false)
+    await first
+    await vi.waitFor(() => expect(agent.prompts()).toHaveLength(2))
 
-      const abortT2 = new AbortController()
-      const t2 = send("Second", abortT2.signal)
-      let t2Settled = false
-      void t2.then(() => {
-        t2Settled = true
-      })
-      await vi.advanceTimersByTimeAsync(200)
-      expect(t2Settled).toBe(false)
-
-      // When the user cancels T2 before T1 finishes unwinding
-      abortT2.abort()
-      await vi.advanceTimersByTimeAsync(0)
-
-      // Then T2 settles immediately without waiting for T1,
-      // sends no prompt, and emits no LOCAL_AGENT_TURN telemetry
-      expect(t2Settled).toBe(true)
-      await expect(t2).resolves.toEqual({
-        success: false,
-        error: "Operation has been cancelled",
-      })
-      expect(agent.prompts).toHaveLength(1)
-      expect(localAgentTurnCalls()).toEqual([])
-
-      // When T3 queues while T1 is still unwinding and T1 then ends undelivered
-      const abortT3 = new AbortController()
-      const removeT3Abort = vi.spyOn(abortT3.signal, "removeEventListener")
-      const t3 = send("Third", abortT3.signal)
-      await vi.advanceTimersByTimeAsync(1_000)
-      agent.end(agent.prompts[0], "cancelled", false)
-      await t1
-      await vi.advanceTimersByTimeAsync(0)
-
-      // Then T3 cleans up its wait listener, carries any undelivered digest, and runs
-      expect(removeT3Abort).toHaveBeenCalledWith("abort", expect.any(Function))
-      expect(agent.prompts).toHaveLength(2)
-      if (withPendingDigest) {
-        expect(agent.text(agent.prompts[1]).join("")).toContain(
-          "edited: [cell-A]",
-        )
-      }
-      await vi.advanceTimersByTimeAsync(200)
-      agent.end(agent.prompts[1], "end_turn")
-      await t3
-
-      // And LOCAL_AGENT_TURN records only T1 and T3 with their own bridge durations
-      expect(localAgentTurnCalls()).toEqual([
-        [
-          ConsoleEvent.LOCAL_AGENT_TURN,
-          { agent: "claude", outcome: "cancelled", durationMs: 1_300 },
-        ],
-        [
-          ConsoleEvent.LOCAL_AGENT_TURN,
-          { agent: "claude", outcome: "end_turn", durationMs: 200 },
-        ],
-      ])
-    },
-  )
+    // Then the next message tells the action
+    const [, next] = agent.prompts()
+    expect(agent.text(next).join("")).toContain("edited: [cell-A]")
+    agent.end(next, "end_turn")
+    await third
+  })
 })

@@ -1,9 +1,5 @@
 import { afterEach, expect, it, vi } from "vitest"
-import type { MCPBridgeClient } from "../mcp/MCPBridgeClient"
-import type {
-  AgentInboundMessage,
-  AgentOutboundMessage,
-} from "../localAgent/protocol"
+import { createFakeAgentBridge } from "../../test/fakeAgentBridge"
 import {
   LocalAgentChannel,
   registerLocalAgentChannel,
@@ -30,82 +26,62 @@ afterEach(() => {
     channel.dispose()
   }
   channel = null
+  vi.restoreAllMocks()
 })
 
 const connectAgent = (canRead = false) => {
-  const prompts: string[] = []
-  const promptTexts: string[] = []
+  const bridge = createFakeAgentBridge()
   const onNotebookRead = vi.fn()
-  let deliver: (msg: AgentOutboundMessage) => void = () => undefined
-  const turns = new Map<string, string>()
-  const client = {
-    canSendAgentMessage: () => true,
-    on: (_event: "agentMessage", handler: typeof deliver) => {
-      deliver = handler
-      return () => undefined
-    },
-    sendAgentMessage: (msg: AgentInboundMessage) => {
-      if (msg.type === "agent_prompt") {
-        prompts.push(msg.conversationId)
-        const [block] = msg.prompt
-        if (block.type === "text") promptTexts.push(block.text)
-        turns.set(msg.conversationId, msg.turnId)
-      }
-      return true
-    },
-  } as unknown as MCPBridgeClient
-  channel = new LocalAgentChannel(client, {
+  channel = new LocalAgentChannel(bridge.client, {
     info: { id: "claude", label: "Claude Code", cwd: "/tmp/workspace" },
     canRead: () => canRead,
     onNotebookRead,
   })
   registerLocalAgentChannel(channel)
-  const endTurn = (conversationId: string) => {
-    const turnId = turns.get(conversationId) ?? "none"
-    const turn = { v: "0.6.0", conversationId, turnId }
-    deliver({ ...turn, type: "agent_update", update: { kind: "dispatched" } })
-    deliver({
-      ...turn,
-      type: "agent_turn_end",
-      result: { outcome: "completed", stopReason: "end_turn", usage: null },
-    })
+  const answer = async () => {
+    await vi.waitFor(() => expect(bridge.prompts()).toHaveLength(1))
+    bridge.update({ kind: "dispatched" })
+    bridge.endTurn()
   }
-  return { prompts, promptTexts, onNotebookRead, endTurn }
+  return { ...bridge, onNotebookRead, answer }
 }
 
 // A chat's first message, and what the flow does with it, in order.
-const firstMessage = (
-  conversationId: string,
-  saves: "saved" | "refused" | "not a notebook chat",
-  notebookContext?: NotebookFlowContext,
-) => {
+const firstMessage = ({
+  saved = true,
+  ...message
+}: {
+  saved?: boolean
+  userMessage?: string
+  notebookContext?: NotebookFlowContext
+  agentCommand?: boolean
+  images?: { mimeType: string; data: string }[]
+} = {}) => {
   const events: string[] = []
   const finishDigest = vi.fn<[boolean], void>()
-  const setStatus = vi.fn<Parameters<AIFlowCallbacks["setStatus"]>, void>()
-  const callbacks: AIFlowCallbacks = {
-    addMessage: (message) => {
-      if (message.role === "user") events.push(`added ${message.id}`)
-    },
-    updateMessage: () => undefined,
-    setStatus,
+  const callbacks = {
+    addMessage: vi.fn<Parameters<AIFlowCallbacks["addMessage"]>, void>(
+      ({ role, id }) => {
+        if (role === "user") events.push(`added ${id}`)
+      },
+    ),
+    updateMessage: vi.fn<Parameters<AIFlowCallbacks["updateMessage"]>, void>(),
+    setStatus: () => undefined,
     setIsStreaming: () => undefined,
-    persistMessages: () => Promise.resolve(),
+    persistMessages: vi.fn(() => Promise.resolve()),
     onUserMessageAccepted: () => events.push("accepted"),
-    captureUserActionDigest: () => ({
+    captureUserActionDigest: vi.fn(() => ({
       digest: { ...createEmptyDigest(), edited: new Set(["cell-1"]) },
       finish: finishDigest,
-    }),
-    ...(saves !== "not a notebook chat" && {
-      saveBeforeSend: (_, message) => {
-        events.push(`saved ${message.id}`)
-        return Promise.resolve(saves === "saved")
-      },
-    }),
+    })),
+    saveBeforeSend: (_: string, { id }: { id: string }) => {
+      events.push(`saved ${id}`)
+      return Promise.resolve(saved)
+    },
   }
   const flow = executeAIFlow(
     createChatFlowConfig({
-      conversationId,
-      notebookContext,
+      conversationId: "notebook-chat",
       userMessage: "Chart trades by hour",
       conversationHistory: [],
       isFirstMessage: true,
@@ -113,10 +89,13 @@ const firstMessage = (
       localAgentChannel: channel,
       questClient: {} as never,
       hasSchemaAccess: false,
+      ...message,
     }),
     callbacks,
   )
-  return { flow, events, finishDigest, setStatus }
+  const added = (role: "user" | "assistant") =>
+    callbacks.addMessage.mock.calls.find(([msg]) => msg.role === role)?.[0]
+  return { flow, events, finishDigest, callbacks, added }
 }
 
 it("adds a notebook chat's first message once it is saved, then acknowledges it and sends it to the agent", async () => {
@@ -124,13 +103,13 @@ it("adds a notebook chat's first message once it is saved, then acknowledges it 
   const agent = connectAgent()
 
   // When
-  const { flow, events } = firstMessage("notebook-chat", "saved")
-  await vi.waitFor(() => expect(agent.prompts).toEqual(["notebook-chat"]))
-  agent.endTurn("notebook-chat")
+  const { flow, events } = firstMessage()
+  await agent.answer()
   const result = await flow
 
   // Then
   expect(result.success).toBe(true)
+  expect(agent.lastPrompt().conversationId).toBe("notebook-chat")
   expect(events).toHaveLength(3)
   const [saved, added, accepted] = events
   expect(saved).toMatch(/^saved /)
@@ -160,17 +139,15 @@ it.each([
     const agent = connectAgent(canRead)
 
     // When the prepared message is dispatched with a pending digest
-    const { flow } = firstMessage("notebook-chat", "saved", {
-      snapshot,
-      readSeq: 1,
-    })
-    await vi.waitFor(() => expect(agent.prompts).toEqual(["notebook-chat"]))
-    agent.endTurn("notebook-chat")
+    const { flow } = firstMessage({ notebookContext: { snapshot, readSeq: 1 } })
+    await agent.answer()
     await flow
 
     // Then a digest alone never counts as reading the new revision
-    expect(agent.promptTexts[0]).toContain("edited: [cell-1]")
-    expect(agent.promptTexts[0].includes("<notebook_context>")).toBe(included)
+    const [block] = agent.lastPrompt().prompt
+    const text = block.type === "text" ? block.text : ""
+    expect(text).toContain("edited: [cell-1]")
+    expect(text.includes("<notebook_context>")).toBe(included)
     expect(agent.onNotebookRead.mock.calls).toEqual(
       included ? [["notebook-chat", { bufferId: 7, readSeq: 1 }]] : [],
     )
@@ -182,30 +159,81 @@ it("adds and sends nothing when a notebook chat's first message cannot be saved,
   const agent = connectAgent()
 
   // When
-  const { flow, events, finishDigest } = firstMessage(
-    "notebook-chat",
-    "refused",
-  )
+  const { flow, events, finishDigest } = firstMessage({ saved: false })
   const result = await flow
 
   // Then
   expect(result).toEqual({ success: false })
   expect(events).toEqual([expect.stringMatching(/^saved /)])
-  expect(agent.prompts).toEqual([])
+  expect(agent.prompts()).toEqual([])
   expect(finishDigest.mock.calls).toEqual([[false]])
 })
 
-it("leaves a running answer its status when another chat's first message cannot be saved", async () => {
-  // Given an answer that is running
+it("stores the elapsed turn time on the anchor before persisting the reply", async () => {
+  // Given
   const agent = connectAgent()
-  const running = firstMessage("running-chat", "not a notebook chat")
-  await vi.waitFor(() => expect(agent.prompts).toEqual(["running-chat"]))
+  const now = vi.spyOn(performance, "now").mockReturnValue(1_000)
+  const { flow, callbacks, added } = firstMessage()
+  const { updateMessage, persistMessages } = callbacks
+  await vi.waitFor(() => expect(agent.prompts()).toHaveLength(1))
 
-  // When another chat's first message is refused, and the answer then ends
-  await firstMessage("notebook-chat", "refused").flow
-  agent.endTurn("running-chat")
-  await running.flow
+  // When the agent answers 20 seconds later
+  now.mockReturnValue(21_000)
+  await agent.answer()
+  await flow
 
-  // Then the answer ends its own status
-  expect(running.setStatus.mock.lastCall).toEqual([null])
+  // Then
+  expect(updateMessage).toHaveBeenLastCalledWith(
+    "notebook-chat",
+    added("assistant")?.id,
+    { turnDurationMs: 20_000 },
+  )
+  expect(updateMessage.mock.invocationCallOrder.at(-1)).toBeLessThan(
+    persistMessages.mock.invocationCallOrder[0],
+  )
 })
+
+it("keeps empty display text when sending only an image", async () => {
+  // Given
+  const agent = connectAgent()
+  const image = { mimeType: "image/png", data: "iVBORw0KGgo=" }
+
+  // When
+  const { flow, added } = firstMessage({ userMessage: "", images: [image] })
+  await agent.answer()
+  await flow
+
+  // Then
+  expect(agent.lastPrompt().prompt).toContainEqual({ type: "image", ...image })
+  expect(added("user")).toMatchObject({
+    content: expect.stringContaining("edited: [cell-1]") as string,
+    displayUserMessage: "",
+    images: [image],
+  })
+})
+
+it.each([
+  { message: "/review", agentCommand: true },
+  { message: "Show me the trades", agentCommand: false },
+])(
+  "saves $message as an agent command, which takes no user actions along: $agentCommand",
+  async ({ message, agentCommand }) => {
+    // Given
+    const agent = connectAgent()
+
+    // When
+    const { flow, added, callbacks } = firstMessage({
+      userMessage: message,
+      agentCommand,
+    })
+    await agent.answer()
+    await flow
+
+    // Then a retry sends it as a command again, and the actions stay for the
+    // next message
+    expect(added("user")?.agentCommand).toBe(agentCommand || undefined)
+    expect(callbacks.captureUserActionDigest).toHaveBeenCalledTimes(
+      agentCommand ? 0 : 1,
+    )
+  },
+)

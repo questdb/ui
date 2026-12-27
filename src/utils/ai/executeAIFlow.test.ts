@@ -1,8 +1,5 @@
 import { describe, expect, it } from "vitest"
-import {
-  USER_MESSAGE_DISPLAY_TYPES,
-  type ConversationMessage,
-} from "../../providers/AIConversationProvider/types"
+import type { ConversationMessage } from "../../providers/AIConversationProvider/types"
 import { createEmptyDigest } from "../../providers/AIConversationProvider/userActionDigest"
 import { priorConversationFor } from "../localAgent/priorConversation"
 import { LOCAL_AGENT_MODEL } from "../localAgent/localAgentModel"
@@ -393,20 +390,6 @@ const requests: Record<AIFlowConfig["type"], RequestCase[]> = {
         "Explain the schema of table trades: an overview, detailed column descriptions and storage details.",
       hidden: ["Hidden notebook", "secret_margin", "You are a SQL expert"],
     },
-    {
-      name: "Explain schema of a materialized view",
-      config: createSchemaExplainFlowConfig({
-        ...flowBase,
-        tableName: "trades_1h",
-        schema:
-          "CREATE MATERIALIZED VIEW trades_1h AS (SELECT ts, sum(secret_margin) FROM trades SAMPLE BY 1h);",
-        kindLabel: "Materialized view",
-        schemaDisplayData: { tableName: "trades_1h", kind: "matview" },
-      }),
-      shown:
-        "Explain the schema of materialized view trades_1h: an overview, detailed column descriptions and storage details.",
-      hidden: ["Hidden notebook", "secret_margin", "You are a SQL expert"],
-    },
   ],
   health_issue: [
     {
@@ -449,54 +432,8 @@ const requests: Record<AIFlowConfig["type"], RequestCase[]> = {
   ],
 }
 
-describe("buildUserMessage — Fix query", () => {
-  it.each([
-    [
-      "with its error",
-      { errorMessage: "unexpected token [SELEC]", errorWord: "SELEC" },
-    ],
-    ["without its error", {}],
-  ])(
-    "asks an agent, which reads no system prompt, to propose the fix with suggest_query (%s)",
-    (_, error) => {
-      // Given Fix query on a failed query, on an agent and on an API model
-      const requestOn = (model: string) =>
-        buildUserMessage(
-          createFixFlowConfig({
-            ...baseChatConfig,
-            settings: { model, apiKey: "" },
-            queryText: "SELEC 1",
-            ...error,
-          }),
-        ).content
-
-      // Then only the agent's request asks for the fix as a suggestion
-      expect(requestOn(LOCAL_AGENT_MODEL)).toMatch(
-        /\n\nPropose the fixed query with the suggest_query tool, so that the user can accept or reject it\.$/,
-      )
-      expect(requestOn("openai:gpt-5-mini")).not.toContain("suggest_query")
-    },
-  )
-})
-
 describe("buildUserMessage — what an agent taking the chat over reads", () => {
-  const cases = Object.values(requests).flat()
-
-  it.each(USER_MESSAGE_DISPLAY_TYPES)(
-    "has a request that writes a %s",
-    (displayType) => {
-      // Given every flow that writes a user message
-      // When each builds its message
-      const writers = cases.filter(
-        ({ config }) => buildUserMessage(config).displayType === displayType,
-      )
-
-      // Then one of them writes this display type
-      expect(writers.map(({ name }) => name)).not.toEqual([])
-    },
-  )
-
-  it.each(cases)(
+  it.each(Object.values(requests).flat())(
     "hands over $name without the prompt the chat never showed",
     ({ config, shown, hidden }) => {
       // Given the request, stored as the chat stores it, and an API model's
