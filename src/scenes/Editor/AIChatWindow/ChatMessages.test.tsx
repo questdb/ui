@@ -575,6 +575,8 @@ it("renders CopyableCommand only for structured errorCommand, never from untrust
     expect(
       getHook("chat-message-error").querySelector("code")?.textContent,
     ).toBe(consoleCommand)
+    // And it takes the full width of the box
+    expect(getHook("chat-message-error")).toHaveStyle({ display: "grid" })
   } finally {
     Reflect.deleteProperty(Element.prototype, "scrollIntoView")
   }

@@ -331,7 +331,24 @@ const ResponseMetadata = styled.div.attrs({ className: "response-metadata" })`
   overflow-wrap: anywhere;
 `
 
-const ErrorContainer = styled.div`
+// A command to run takes the full width, with Retry below it.
+const withCommandStyles = css`
+  display: grid;
+  grid-template-columns: auto minmax(0, 1fr);
+  align-items: start;
+  padding: 0.8rem;
+
+  > svg {
+    margin-top: 0.2rem;
+  }
+
+  > button {
+    grid-column: 2;
+    max-width: 100%;
+  }
+`
+
+const ErrorContainer = styled.div<{ $withCommand: boolean }>`
   display: flex;
   align-items: center;
   flex-shrink: 0;
@@ -343,6 +360,7 @@ const ErrorContainer = styled.div`
   font-size: 1.4rem;
   line-height: 2rem;
   width: 100%;
+  ${({ $withCommand }) => $withCommand && withCommandStyles}
 `
 
 const RetryButton = styled(Button)`
@@ -1468,7 +1486,11 @@ export const ChatMessages: React.FC<ChatMessagesProps> = ({
           </DiffContainer>
         )}
         {hasError && (
-          <ErrorContainer role="alert" data-hook="chat-message-error">
+          <ErrorContainer
+            $withCommand={!!message.errorCommand}
+            role="alert"
+            data-hook="chat-message-error"
+          >
             <CloseCircle
               size={16}
               color={theme.color.statusDanger}
