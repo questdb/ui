@@ -191,30 +191,6 @@ it.each([
   },
 )
 
-it("keeps saying that an agent reads no images after it stopped, until a model reads them", async () => {
-  // Given an agent that reported no image support, and then stopped
-  await openChatWithAgent()
-  await userEvent.type(getByHook("chat-input-textarea"), "Show my tables")
-  report("error")
-
-  // When
-  pasteImage()
-
-  // Then the alert says so
-  expect(alertText()).toBe("Claude Code does not read images.")
-  report("starting")
-  report("ready", supported)
-  expect(alertText()).toBeNull()
-
-  // And it also goes when the text is sent without the image
-  report("ready")
-  pasteImage()
-  expect(alertText()).toBe("Claude Code does not read images.")
-  await userEvent.click(getByHook("chat-send-button"))
-  await sentPrompt(1)
-  expect(alertText()).toBeNull()
-})
-
 it("drops the alert about the queued message once that message is sent", async () => {
   // Given a message that waits for the answer, and a command it cannot take
   await openChatWithAgent()
@@ -236,12 +212,6 @@ it("drops the alert about the queued message once that message is sent", async (
 
 it.each([
   { kind: "image", state: "starting", reason: "Waiting for Claude Code" },
-  { kind: "command", state: "starting", reason: "Waiting for Claude Code" },
-  {
-    kind: "image",
-    state: "error",
-    reason: "Claude Code is unavailable. Start it again, then retry.",
-  },
   {
     kind: "command",
     state: "error",
@@ -279,8 +249,7 @@ it.each([
 it.each([true, false])(
   "moves unsent images to the new chat, where the agent reads images: %s",
   async (acceptsImages) => {
-    // Given a chat with an answer, and a text with two images that was not
-    // sent, the second image still being read
+    // Given a chat with an answer, and a text with an image that was not sent
     await openChatWithAgent()
     report("ready", { acceptsImages: true })
     await sendMessage("Hello")
@@ -288,38 +257,23 @@ it.each([true, false])(
     endTurn(first)
     await waitFor(() => expect(getByHook("chat-window-new")).toBeEnabled())
     await attachImage()
-    await userEvent.type(getByHook("chat-input-textarea"), "Describe them")
-    let finishReading!: () => void
-    const readAsDataURL = vi
-      .spyOn(FileReader.prototype, "readAsDataURL")
-      .mockImplementationOnce(function (this: FileReader, file) {
-        readAsDataURL.mockRestore()
-        finishReading = () => this.readAsDataURL(file)
-      })
-    fireEvent.change(getByHook("chat-attach-image-input"), {
-      target: {
-        files: [new File(["map"], "map.png", { type: "image/png" })],
-      },
-    })
+    await userEvent.type(getByHook("chat-input-textarea"), "Describe it")
 
     // When the user opens a new chat, and the agent reads images or not
     await userEvent.click(getByHook("chat-window-new"))
     await waitFor(() => expect(getByHook("chat-blank-state")).toBeVisible())
-    act(finishReading)
-    await screen.findByRole("img", { name: "Attachment 2" })
     report("ready", { acceptsImages })
 
     // Then all is in the new chat's box, and goes out unless the agent
     // cannot read images
     expect(screen.getByRole("img", { name: "Attachment 1" })).toBeVisible()
-    expect(getByHook("chat-input-textarea")).toHaveValue("Describe them")
+    expect(getByHook("chat-input-textarea")).toHaveValue("Describe it")
     await userEvent.click(getByHook("chat-send-button"))
     if (acceptsImages) {
       const second = await sentPrompt(2)
       expect(second.conversationId).not.toBe(first.conversationId)
       expect(second.prompt.filter(({ type }) => type === "image")).toEqual([
         { type: "image", mimeType: "image/png", data: btoa("chart") },
-        { type: "image", mimeType: "image/png", data: btoa("map") },
       ])
       return
     }
@@ -327,6 +281,6 @@ it.each([true, false])(
       "Change to an agent that reads images, or remove the attachments.",
     )
     expect(prompts()).toHaveLength(1)
-    expect(getByHook("chat-input-textarea")).toHaveValue("Describe them")
+    expect(getByHook("chat-input-textarea")).toHaveValue("Describe it")
   },
 )

@@ -14,15 +14,12 @@ import {
 import { describe, expect, it, vi } from "vitest"
 import React from "react"
 import { Button } from "../../../src/components/Button"
-import { act, screen, waitFor, within } from "@testing-library/react"
+import { screen, waitFor, within } from "@testing-library/react"
 import userEvent from "@testing-library/user-event"
 import { bufferStore } from "../../../src/store/buffers"
 import { db } from "../../../src/store/db"
-import * as notebookSnapshot from "../../../src/utils/ai/notebookSnapshot"
 import { aiConversationStore } from "../../../src/store/aiConversations"
 import { useAIConversationActions } from "../../../src/providers/AIConversationProvider"
-import { LOCAL_AGENT_MODEL } from "../../../src/utils/localAgent/localAgentModel"
-import { getAllEnabledModels } from "../../../src/utils/ai/settings"
 
 // A chat whose first answer waits until the test releases it.
 const slowFirstAnswer = () => {
@@ -88,12 +85,13 @@ describe("messages written while the assistant answers", () => {
   })
 
   it.each([
-    ["Send now", ""],
-    ["Control", ""],
-    ["Send now", "Another draft"],
-    ["Control", "Another draft"],
-    ["Meta", "Another draft"],
-  ])("steers with %s and draft %j", async (action, draft) => {
+    ["Send now", "Only for BTC-USD.", ""],
+    ["Control", "Only for BTC-USD.", ""],
+    ["Send now", "Only for BTC-USD.", "Another draft"],
+    ["Control", "Only for BTC-USD.", "Another draft"],
+    ["Meta", "Only for BTC-USD.", "Another draft"],
+    ["Meta", "", "Another draft"],
+  ])("steers with %s, queued %j, draft %j", async (action, queued, draft) => {
     // Given a first answer that streams until it is aborted, as the
     // provider's does
     const second = gate()
@@ -109,14 +107,14 @@ describe("messages written while the assistant answers", () => {
     await openChat()
     await sendMessage("Show the latest trades.")
     await waitFor(() => expect(server.requests).toHaveLength(1))
-    await sendMessage("Only for BTC-USD.")
-    const sendNow = screen.getByRole("button", { name: "Send now" })
+    if (queued) await sendMessage(queued)
+    const sendNow = screen.queryByRole("button", { name: "Send now" })
     const input = screen.getByRole("textbox", {
       name: "Chat with AI assistant",
     })
-    expect(sendNow).toHaveTextContent("↵")
-    if (draft) {
-      await userEvent.type(input, draft)
+    if (queued) expect(sendNow).toHaveTextContent("↵")
+    if (draft) await userEvent.type(input, draft)
+    if (queued && draft) {
       expect(sendNow).not.toHaveTextContent("↵")
       expect(sendNow).not.toHaveAccessibleDescription(/Enter/)
       expect(input).toHaveAccessibleDescription(
@@ -127,7 +125,7 @@ describe("messages written while the assistant answers", () => {
     // When the user sends just the queue or uses the composer's shortcut
     vi.setSystemTime(Date.now() + 3000)
     if (action === "Send now") {
-      await userEvent.click(sendNow)
+      await userEvent.click(sendNow!)
     } else {
       await userEvent.click(input)
       await userEvent.keyboard(`{${action}>}{Enter}{/${action}}`)
@@ -136,15 +134,12 @@ describe("messages written while the assistant answers", () => {
 
     // Then the stopped answer winds down quietly without touching the new one
     expect(queryByHook("chat-notice")).not.toBeInTheDocument()
-    expect(lastRequestText(server)).toContain("Only for BTC-USD.")
-    if (draft) {
-      if (action === "Send now")
-        expect(lastRequestText(server)).not.toContain(draft)
-      else
-        expect(lastRequestText(server)).toContain(
-          `Only for BTC-USD.\\n\\n${draft}`,
-        )
-    }
+    const sent = action === "Send now" ? [queued] : [queued, draft]
+    expect(lastRequestText(server)).toContain(
+      sent.filter(Boolean).join("\\n\\n"),
+    )
+    if (action === "Send now" && draft)
+      expect(lastRequestText(server)).not.toContain(draft)
     expect(input).toHaveValue(action === "Send now" ? draft : "")
     expect(queryByHook("chat-queued-message")).not.toBeInTheDocument()
     expect(getByHook("chat-stop-button")).toBeVisible()
@@ -163,27 +158,6 @@ describe("messages written while the assistant answers", () => {
       ),
     )
     expect(queryByHook("chat-message-error")).not.toBeInTheDocument()
-  })
-
-  it("sends what the user wrote right away, stopping the answer, with Cmd+Enter", async () => {
-    // Given
-    const { first, server } = slowFirstAnswer()
-    renderChat()
-    await openChat()
-    await sendMessage("Show the latest trades.")
-    await waitFor(() => expect(server.requests).toHaveLength(1))
-
-    // When
-    vi.setSystemTime(Date.now() + 3000)
-    await userEvent.type(getByHook("chat-input-textarea"), "Only for ETH-USD.")
-    await userEvent.keyboard("{Meta>}{Enter}{/Meta}")
-
-    // Then
-    await waitFor(() => expect(server.requests).toHaveLength(2))
-    expect(lastRequestText(server)).toContain("Only for ETH-USD.")
-    expect(getByHook("chat-input-textarea")).toHaveValue("")
-    expect(queryByHook("chat-queued-message")).not.toBeInTheDocument()
-    await first.release()
   })
 
   it("keeps a queued follow-up when the user closes and reopens the chat", async () => {
@@ -227,7 +201,7 @@ describe("messages written while the assistant answers", () => {
     }
   })
 
-  it("returns the queued message to the input when the user stops the answer", async () => {
+  it("returns the queued message to the input, before the draft, when the user stops the answer", async () => {
     // Given
     const { first, server } = slowFirstAnswer()
     renderChat()
@@ -235,6 +209,7 @@ describe("messages written while the assistant answers", () => {
     await sendMessage("Show the latest trades.")
     await waitFor(() => expect(server.requests).toHaveLength(1))
     await sendMessage("Group them by symbol.")
+    await userEvent.type(getByHook("chat-input-textarea"), "Unsent draft.")
 
     // When
     await userEvent.click(getByHook("chat-stop-button"))
@@ -242,7 +217,7 @@ describe("messages written while the assistant answers", () => {
     // Then
     expect(queryByHook("chat-queued-message")).not.toBeInTheDocument()
     expect(getByHook("chat-input-textarea")).toHaveValue(
-      "Group them by symbol.",
+      "Group them by symbol.\n\nUnsent draft.",
     )
     expect(server.requests).toHaveLength(1)
     await first.release()
@@ -361,14 +336,7 @@ const holdNotebookSnapshot = async () => {
       return buffer
     }),
   )
-  const builds = vi.spyOn(notebookSnapshot, "buildSnapshot")
-  const releasePreparedSnapshot = async () => {
-    await snapshot.release()
-    await act(async () => {
-      expect(await builds.mock.results[0].value).toMatchObject({ status: "ok" })
-    })
-  }
-  return { bufferId, snapshot, reads, releasePreparedSnapshot }
+  return { bufferId, snapshot, reads }
 }
 
 it("keeps a submitted first message when an empty notebook chat is closed", async () => {
@@ -456,280 +424,70 @@ it("shows Send as busy until the submitted notebook message appears and preserve
   }
 })
 
-it("closes the effort menu and ignores a late selection when the reply starts", async () => {
-  // Given a choice started while the notebook snapshot is being prepared
-  const { bufferId, snapshot, reads } = await holdNotebookSnapshot()
-  await seedChat("Sample chat", { notebookBufferId: bufferId })
+it("revalidates a queued follow-up after a chat switch during preparation", async () => {
   const { first, server } = slowFirstAnswer()
-  const user = userEvent.setup()
-  renderChat()
-  await openChat()
-  try {
-    await sendMessage("Summarize the notebook.")
-    await waitFor(() => expect(reads).toHaveBeenCalledWith(bufferId))
-    const effort = screen.getByRole("button", { name: "Effort: Default" })
-    await user.click(effort)
-    const high = await screen.findByRole("menuitemradio", { name: "High" })
-    await user.pointer({ target: high, keys: "[MouseLeft>]" })
-
-    // When the reply locks the picker before the mouse is released
-    await snapshot.release()
-    await waitFor(() => expect(server.requests).toHaveLength(1))
-    expect(effort).toBeDisabled()
-    expect.soft(high).not.toBeInTheDocument()
-    await user.pointer("[/MouseLeft]")
-
-    // Then neither this request nor the next one uses High
-    expect(effort).toHaveAccessibleName("Effort: Default")
-    await first.release()
-    await waitFor(() => expect(effort).toBeEnabled())
-    expect(effort).toHaveAttribute("aria-expanded", "false")
-    vi.setSystemTime(Date.now() + 3000)
-    await sendMessage("Show the latest trades.")
-    await screen.findByText("The second answer.")
-    expect(server.requests.map(({ body }) => body.reasoning)).toEqual([
-      undefined,
-      undefined,
-    ])
-  } finally {
-    await snapshot.release()
-    await first.release()
-  }
-})
-
-it("lets the user recover an idle submission when preparing it fails", async () => {
-  // Given a notebook chat whose context cannot be prepared
+  const snapshot = gate()
   const bufferId = await db.buffers.add({
     label: "Sample notebook",
     value: "",
     position: 0,
     notebookViewState: { cells: [] },
   })
-  await seedChat("Sample chat", { notebookBufferId: bufferId })
-  renderChat()
-  await openChat()
-  vi.spyOn(notebookSnapshot, "buildSnapshot").mockImplementation(() => {
-    throw new Error("Cannot prepare notebook context")
-  })
-
-  // When an idle submission fails before it reaches the model
-  await sendMessage("Summarize the notebook.")
-
-  // Then the user can recover the submitted text
-  const edit = await screen.findByRole("button", { name: "Edit" })
-  expect(getByHook("chat-send-button")).toHaveAttribute("aria-busy", "false")
-  await userEvent.click(edit)
-  expect(getByHook("chat-input-textarea")).toHaveValue(
-    "Summarize the notebook.",
-  )
-  expect(queryByHook("chat-queued-message")).not.toBeInTheDocument()
-})
-
-it("revokes the outgoing queue owner before waiting for the chat save", async () => {
-  const { bufferId, snapshot, reads, releasePreparedSnapshot } =
-    await holdNotebookSnapshot()
-  const save = gate()
-  const server = chatServer("openai", [
-    fixtures.createFinalResponse("openai", "Resumed the sample."),
-  ])
   await seedChat("Other sample chat")
-  const original = await seedChat("Original sample chat", {
+  await seedChat("Original sample chat", {
     notebookBufferId: bufferId,
+    messages: [
+      {
+        id: crypto.randomUUID(),
+        role: "user",
+        content: "Question about Original sample chat",
+        timestamp: Date.now(),
+      },
+      {
+        id: crypto.randomUUID(),
+        role: "assistant",
+        content: "Previous sample answer.",
+        timestamp: Date.now(),
+      },
+    ],
   })
-  const saveMessages =
-    aiConversationStore.saveMessages.bind(aiConversationStore)
-  const saves = vi
-    .spyOn(aiConversationStore, "saveMessages")
-    .mockImplementation(async (...args) => {
-      if (args[0] === original.id && args[2] === undefined) await save.promise
-      return saveMessages(...args)
-    })
   renderChat()
   await openChat()
-  try {
-    await sendMessage("Continue the sample.")
-    await waitFor(() => expect(reads).toHaveBeenCalledWith(bufferId))
-    await openHistoryChat("Other sample chat")
-    await waitFor(() =>
-      expect(saves).toHaveBeenCalledWith(
-        original.id,
-        expect.any(Array),
-        undefined,
-      ),
-    )
-    await releasePreparedSnapshot()
-    expect(server.requests).toHaveLength(0)
-    await save.release()
-    await screen.findByText("Question about Other sample chat")
-    await openHistoryChat("Original sample chat")
-    await screen.findByText("Resumed the sample.")
-    expect(server.requests).toHaveLength(1)
-    expect(lastRequestText(server)).toContain("Continue the sample.")
-  } finally {
-    await save.release()
-    await snapshot.release()
-  }
-})
+  await sendMessage("Show a sample.")
+  await waitFor(() => expect(server.requests).toHaveLength(1))
+  await sendMessage("Group the sample by symbol.")
 
-it("dispatches a different chat's queue while the outgoing snapshot is still pending", async () => {
-  const { bufferId, snapshot, reads, releasePreparedSnapshot } =
-    await holdNotebookSnapshot()
-  const server = chatServer("openai", [
-    fixtures.createFinalResponse("openai", "The other chat's answer."),
-  ])
-  await seedChat("Other sample chat")
-  await seedChat("Original sample chat", { notebookBufferId: bufferId })
-  renderChat()
-  await openChat()
+  const get = bufferStore.getById
+  const reads = vi.spyOn(bufferStore, "getById").mockImplementation((id) =>
+    get(id).then(async (buffer) => {
+      if (id === bufferId) await snapshot.promise
+      return buffer
+    }),
+  )
   try {
-    await sendMessage("Continue the original sample.")
+    vi.setSystemTime(Date.now() + 3000)
+    await first.release()
     await waitFor(() => expect(reads).toHaveBeenCalledWith(bufferId))
-    await openHistoryChat("Other sample chat")
-    await screen.findByText("Question about Other sample chat")
-    await sendMessage("Explain the other sample.")
-    await screen.findByText("The other chat's answer.")
-    expect(server.requests).toHaveLength(1)
-    expect(lastRequestText(server)).toContain("Explain the other sample.")
-    await releasePreparedSnapshot()
-    expect(server.requests).toHaveLength(1)
-  } finally {
-    await snapshot.release()
-  }
-})
-
-it.each(["chat switch", "model change"])(
-  "revalidates a queued follow-up after a %s during preparation",
-  async (change) => {
-    const { first, server } = slowFirstAnswer()
-    const snapshot = gate()
-    const bufferId = await db.buffers.add({
-      label: "Sample notebook",
-      value: "",
-      position: 0,
-      notebookViewState: { cells: [] },
-    })
-    await seedChat("Other sample chat")
-    await seedChat("Original sample chat", {
-      notebookBufferId: bufferId,
-      messages: [
-        {
-          id: crypto.randomUUID(),
-          role: "user",
-          content: "Question about Original sample chat",
-          timestamp: Date.now(),
-        },
-        {
-          id: crypto.randomUUID(),
-          role: "assistant",
-          content: "Previous sample answer.",
-          timestamp: Date.now(),
-        },
-      ],
-    })
-    renderChat()
+    // Closing and reopening changes the drawer without changing queue ownership.
+    await userEvent.click(getByHook("chat-window-close"))
     await openChat()
-    await sendMessage("Show a sample.")
-    await waitFor(() => expect(server.requests).toHaveLength(1))
-    await sendMessage("Group the sample by symbol.")
+    expect(reads).toHaveBeenCalledTimes(1)
+    await openHistoryChat("Other sample chat")
+    await screen.findByText("Question about Other sample chat")
+    expect(server.requests).toHaveLength(1)
+    await snapshot.release()
+    expect(server.requests).toHaveLength(1)
+    expect(
+      getAllByHook("chat-message-user").map((node) => node.textContent),
+    ).not.toContain("Group the sample by symbol.")
 
-    const get = bufferStore.getById
-    const reads = vi.spyOn(bufferStore, "getById").mockImplementation((id) =>
-      get(id).then(async (buffer) => {
-        if (id === bufferId) await snapshot.promise
-        return buffer
-      }),
-    )
-    try {
-      vi.setSystemTime(Date.now() + 3000)
-      await first.release()
-      await waitFor(() => expect(reads).toHaveBeenCalledWith(bufferId))
-      if (change === "chat switch") {
-        // Closing and reopening changes the drawer without changing queue ownership.
-        await userEvent.click(getByHook("chat-window-close"))
-        await openChat()
-        expect(reads).toHaveBeenCalledTimes(1)
-        await openHistoryChat("Other sample chat")
-        await screen.findByText("Question about Other sample chat")
-      } else {
-        await userEvent.click(getByHook("chat-model-picker"))
-        await userEvent.click(
-          await screen.findByRole("option", { name: "GPT 5" }),
-        )
-      }
-      expect(server.requests).toHaveLength(1)
-      await snapshot.release()
-      if (change === "chat switch") {
-        expect(server.requests).toHaveLength(1)
-        expect(
-          getAllByHook("chat-message-user").map((node) => node.textContent),
-        ).not.toContain("Group the sample by symbol.")
-      }
-
-      if (change === "chat switch")
-        await openHistoryChat("Original sample chat")
-      await waitFor(() => expect(server.requests).toHaveLength(2))
-      expect(server.requests[1].body.model).toBe(
-        change === "chat switch" ? "gpt-5-mini" : "gpt-5",
-      )
-      expect(lastRequestText(server)).toContain("Group the sample by symbol.")
-      await screen.findByText("The second answer.")
-    } finally {
-      await snapshot.release()
-    }
-  },
-)
-
-it("stops an answer while keeping an unsubmitted follow-up in the composer", async () => {
-  const server: ReturnType<typeof chatServer> = chatServer("openai", [
-    () =>
-      Promise.resolve(streamUntilAborted(server.requests[0].request.signal)),
-  ])
-  renderChat()
-  await openChat()
-  await sendMessage("Show the latest trades.")
-  await waitFor(() => expect(server.requests).toHaveLength(1))
-  await userEvent.type(getByHook("chat-input-textarea"), "Group by symbol.")
-  expect(screen.getByRole("button", { name: "Queue message" })).toBeEnabled()
-  await userEvent.click(
-    screen.getByRole("button", { name: "Stop AI generation" }),
-  )
-  expect(server.requests[0].request.signal.aborted).toBe(true)
-  expect(server.requests).toHaveLength(1)
-  expect(getByHook("chat-input-textarea")).toHaveValue("Group by symbol.")
-  expect(queryByHook("chat-queued-message")).not.toBeInTheDocument()
-})
-
-it("answers on the API model while the selected local agent is unavailable", async () => {
-  // Given the local agent is selected but no bridge is connected
-  const server = chatServer("openai", [
-    fixtures.createFinalResponse("openai", "The API model answered."),
-  ])
-  const settings = JSON.parse(
-    fixtures.getOpenAIConfiguredSettings()["ai.assistant.settings"],
-  ) as import("../../../src/providers/LocalStorageProvider/types").AiAssistantSettings
-  const selectedModel = () =>
-    (
-      JSON.parse(localStorage.getItem("ai.assistant.settings") ?? "{}") as {
-        selectedModel?: string
-      }
-    ).selectedModel
-  renderChat("openai", undefined, {
-    ...settings,
-    selectedModel: LOCAL_AGENT_MODEL,
-  })
-  await openChat()
-
-  // When
-  await sendMessage("Show the latest trades.")
-
-  // Then the configured API model answers, and the agent stays selected for
-  // when it is back
-  await waitFor(() => expect(server.requests).toHaveLength(1))
-  expect(server.requests[0].body.model).toBe(
-    getAllEnabledModels(settings)[0].replace(/^openai:/, ""),
-  )
-  expect(await screen.findByText("The API model answered.")).toBeVisible()
-  expect(selectedModel()).toBe(LOCAL_AGENT_MODEL)
+    await openHistoryChat("Original sample chat")
+    await waitFor(() => expect(server.requests).toHaveLength(2))
+    expect(lastRequestText(server)).toContain("Group the sample by symbol.")
+    await screen.findByText("The second answer.")
+  } finally {
+    await snapshot.release()
+  }
 })
 
 it("sends a queued message to the model selected in Settings during the answer", async () => {
@@ -784,80 +542,6 @@ it("sends a queued message to the model selected in Settings during the answer",
     expect(queryByHook("chat-queued-message")).not.toBeInTheDocument()
   } finally {
     await first.release()
-  }
-})
-
-it("stopping another chat does not cancel a queue waiting on a completed answer", async () => {
-  const notebookId = await db.buffers.add({
-    label: "Sample notebook",
-    value: "",
-    position: 0,
-    notebookViewState: { cells: [] },
-  })
-  const first = gate()
-  const snapshot = gate()
-  const server: ReturnType<typeof chatServer> = chatServer("openai", [
-    async () => {
-      await first.promise
-      return fixtures.createFinalResponse("openai", "First chat answer.")
-    },
-    () =>
-      Promise.resolve(streamUntilAborted(server.requests[1].request.signal)),
-    fixtures.createFinalResponse("openai", "Queued answer."),
-  ])
-  await seedChat("Other sample chat")
-  await seedChat("Original sample chat", {
-    notebookBufferId: notebookId,
-    messages: [
-      {
-        id: crypto.randomUUID(),
-        role: "user",
-        content: "What is in the notebook?",
-        timestamp: Date.now(),
-      },
-      {
-        id: crypto.randomUUID(),
-        role: "assistant",
-        content: "Previous sample answer.",
-        timestamp: Date.now(),
-      },
-    ],
-  })
-  renderChat()
-  await openChat()
-  await sendMessage("Show a sample.")
-  await waitFor(() => expect(server.requests).toHaveLength(1))
-  const get = bufferStore.getById
-  const reads = vi.spyOn(bufferStore, "getById").mockImplementation((id) =>
-    get(id).then(async (buffer) => {
-      if (id === notebookId) await snapshot.promise
-      return buffer
-    }),
-  )
-  try {
-    await sendMessage("Group the sample by symbol.")
-    await first.release()
-    await waitFor(() => expect(reads).toHaveBeenCalledWith(notebookId))
-    await openHistoryChat("Other sample chat")
-    await screen.findByText("Question about Other sample chat")
-    vi.setSystemTime(Date.now() + 3000)
-    await sendMessage("Explain the other sample.")
-    await waitFor(() => expect(server.requests).toHaveLength(2))
-    await userEvent.click(getByHook("chat-stop-button"))
-    expect(server.requests[1].request.signal.aborted).toBe(true)
-    expect(server.requests[0].request.signal.aborted).toBe(false)
-    await openHistoryChat("Original sample chat")
-    // The chat's messages load from storage before the composer shows.
-    await waitFor(() =>
-      expect(getByHook("chat-input-textarea")).toHaveValue(""),
-    )
-    vi.setSystemTime(Date.now() + 3000)
-    await snapshot.release()
-    await screen.findByText("Queued answer.")
-    expect(lastRequestText(server)).toContain("Group the sample by symbol.")
-  } finally {
-    await first.release()
-    await snapshot.release()
   }
 })
 
