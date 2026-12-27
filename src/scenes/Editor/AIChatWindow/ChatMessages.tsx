@@ -78,19 +78,26 @@ import { scrollIntoViewWithin } from "../../../utils/scrollIntoViewWithin"
 
 type QueryRunStatus = "neutral" | "loading" | "success" | "error"
 
-// How long the user stays at the end of the output before it is followed
-// again, and how close to the end counts as there.
-const FOLLOW_RESUME_DELAY_MS = 500
+// How close to the end counts as there.
 const FOLLOW_RESUME_DISTANCE_PX = 8
-// How long without scrolling before a wheel scroll counts as settled.
-const SCROLL_SETTLE_MS = 150
+// Wheel events closer together than this belong to one scroll, and the view
+// moves within this time after one.
+const SCROLL_GESTURE_GAP_MS = 150
+// How far the browser scrolls for an arrow key, and for a page, as a part of
+// the visible height.
+const ARROW_SCROLL_PX = 40
+const PAGE_SCROLL_PART = 0.875
 // How far from the end the output must be to offer scrolling to it.
 const SCROLL_TO_END_DISTANCE_PX = 120
 // Farther than this, scrolling to the end jumps instead of animating.
 const SMOOTH_SCROLL_MAX_DISTANCE_PX = 3000
 
-// A wheel event bubbles even when its default scroll stays inside the output.
-const wheelStaysInside = (event: WheelEvent, container: HTMLElement) => {
+// A wheel or key event bubbles even when its scroll stays inside the output.
+const scrollStaysInside = (
+  event: Event,
+  container: HTMLElement,
+  direction: "up" | "down",
+) => {
   for (const target of event.composedPath()) {
     if (target === container) break
     if (!(target instanceof Element)) continue
@@ -105,7 +112,7 @@ const wheelStaysInside = (event: WheelEvent, container: HTMLElement) => {
     // Round away subpixel differences at the bottom (scrollHeight and
     // clientHeight are integers).
     if (
-      event.deltaY < 0
+      direction === "up"
         ? target.scrollTop > 0
         : Math.ceil(target.scrollTop) < maxScrollTop
     ) {
@@ -114,6 +121,45 @@ const wheelStaysInside = (event: WheelEvent, container: HTMLElement) => {
   }
   return false
 }
+
+// Where a key scrolls the element that has the focus.
+const scrollOfKey = (
+  { key, shiftKey, target }: KeyboardEvent,
+  pageHeight: number,
+): { direction: "up" | "down"; pixels: number } | null => {
+  const page = pageHeight * PAGE_SCROLL_PART
+  if (key === " ") {
+    const pressesControl =
+      target instanceof Element && target.closest('button, [role="button"]')
+    if (pressesControl) return null
+    return { direction: shiftKey ? "up" : "down", pixels: page }
+  }
+  if (shiftKey) return null
+  switch (key) {
+    case "ArrowUp":
+      return { direction: "up", pixels: ARROW_SCROLL_PX }
+    case "PageUp":
+      return { direction: "up", pixels: page }
+    case "Home":
+      return { direction: "up", pixels: Infinity }
+    case "ArrowDown":
+      return { direction: "down", pixels: ARROW_SCROLL_PX }
+    case "PageDown":
+      return { direction: "down", pixels: page }
+    case "End":
+      return { direction: "down", pixels: Infinity }
+    default:
+      return null
+  }
+}
+
+const pixelsOfWheel = (event: WheelEvent, pageHeight: number) =>
+  Math.abs(event.deltaY) *
+  (event.deltaMode === WheelEvent.DOM_DELTA_LINE
+    ? 16
+    : event.deltaMode === WheelEvent.DOM_DELTA_PAGE
+      ? pageHeight
+      : 1)
 
 const MessagesContainer = styled.div<{ $scrolled: boolean }>`
   overflow-y: auto;
@@ -655,7 +701,9 @@ export const ChatMessages: React.FC<ChatMessagesProps> = ({
   const messageRefs = useRef<Map<string, HTMLDivElement>>(new Map())
   const { status } = useAIStatus()
   const [scrolled, setScrolled] = useState(false)
-  const userScrolledRef = useRef(false)
+  // Whether the transcript follows its end. Only the user stops that and,
+  // except for a new message, only the user starts it again.
+  const followsEndRef = useRef(true)
   const [showScrollToEnd, setShowScrollToEnd] = useState(false)
   const inProgressRef = useRef(isOperationInProgress)
   // Set while the transcript scrolls to its end, so that the offer does not
@@ -679,12 +727,12 @@ export const ChatMessages: React.FC<ChatMessagesProps> = ({
     setShowScrollToEnd(
       !scrollingToEndRef.current &&
         distanceToEnd > SCROLL_TO_END_DISTANCE_PX &&
-        (userScrolledRef.current || !inProgressRef.current),
+        (!followsEndRef.current || !inProgressRef.current),
     )
   }, [])
 
   const scrollToEnd = useCallback(() => {
-    userScrolledRef.current = false
+    followsEndRef.current = true
     scrollingToEndRef.current = false
     setShowScrollToEnd(false)
     const container = messagesContainerRef.current
@@ -695,11 +743,22 @@ export const ChatMessages: React.FC<ChatMessagesProps> = ({
     if (distanceToEnd > FOLLOW_RESUME_DISTANCE_PX) {
       scrollingToEndRef.current = true
     }
+    // Each piece of a running answer would start a smooth scroll anew, so
+    // that it hardly gets on.
     scrollIntoViewWithin(end, container, {
       behavior:
-        distanceToEnd > SMOOTH_SCROLL_MAX_DISTANCE_PX ? "instant" : "smooth",
+        inProgressRef.current || distanceToEnd > SMOOTH_SCROLL_MAX_DISTANCE_PX
+          ? "instant"
+          : "smooth",
     })
   }, [])
+
+  const stopFollowing = useCallback(() => {
+    if (!followsEndRef.current) return
+    followsEndRef.current = false
+    scrollingToEndRef.current = false
+    updateScrollToEnd()
+  }, [updateScrollToEnd])
 
   useEffect(() => {
     inProgressRef.current = isOperationInProgress
@@ -708,8 +767,8 @@ export const ChatMessages: React.FC<ChatMessagesProps> = ({
 
   // Cmd+Down (Ctrl+End) scrolls to the end, from anywhere in the chat.
   useEffect(() => {
-    if (!showScrollToEnd) return
     const handleKeyDown = (event: KeyboardEvent) => {
+      if (followsEndRef.current && !showScrollToEnd) return
       if (!isScrollToEndShortcut(event) || !isCaretAtEndOfText(event.target)) {
         return
       }
@@ -726,11 +785,12 @@ export const ChatMessages: React.FC<ChatMessagesProps> = ({
   }, [showScrollToEnd, scrollToEnd])
 
   const handleScrollNeeded = useCallback(() => {
-    if (scrolled && userScrolledRef.current) return
+    if (scrolled && !followsEndRef.current) return
     if (scrollToMessageId) return
     const behavior = scrolled ? "smooth" : "instant"
     scrollingToEndRef.current = true
     setTimeout(() => {
+      if (scrolled && !followsEndRef.current) return
       const container = messagesContainerRef.current
       const end = messagesEndRef.current
       if (container && end) scrollIntoViewWithin(end, container, { behavior })
@@ -761,136 +821,173 @@ export const ChatMessages: React.FC<ChatMessagesProps> = ({
     [tables],
   )
 
-  // Scrolling up, or with the wheel, stops following the output. Coming back to the
-  // end and staying there for a moment follows it again; only moving away
-  // from it cancels that wait.
-  //
-  // While an answer streams, the end moves as the user scrolls to it: steps
-  // above collapse, text grows. So a wheel scroll down that the end stopped
-  // short of where it was headed counts as reaching the end, wherever the
-  // end has moved since. Neither collapsing nor growing output fires a
-  // scroll event once the user stopped, so this is checked when the
-  // scrolling settles.
+  // The user stops the following by moving up, by any means, or by opening
+  // something to read. Moving down to the end follows it again. While an
+  // answer streams the end moves on during the way there, so what counts is
+  // whether a wheel or key was enough for the end as it was then.
   useEffect(() => {
     const container = messagesContainerRef.current
     if (!container) return
-    let resumeTimer: ReturnType<typeof setTimeout> | undefined
-    let settleTimer: ReturnType<typeof setTimeout> | undefined
-    // Where the latest wheel scroll down was headed; null after scrolling up
-    // and once a scroll has settled.
-    let wheelTarget: number | null = null
+    // Where the user's last wheel or key is headed, and when it came.
+    let downTarget = 0
+    let downAt = -Infinity
+    let reachesEnd = false
+    // The last of a scroll that the chat started can still arrive at the end
+    // after the user stopped it.
+    let movesDown = false
+    // The scrollbar or a finger holds the view, which then waits: a scroll of
+    // the chat's own would win over a slow drag.
+    let isHeld = false
+    let heldAtEnd = false
     let lastScrollTop = container.scrollTop
     let lastScrollHeight = container.scrollHeight
 
-    const distanceToEnd = () =>
-      container.scrollHeight - container.scrollTop - container.clientHeight
+    const maxScrollTop = () => container.scrollHeight - container.clientHeight
+    const isAtEnd = () =>
+      maxScrollTop() - container.scrollTop <= FOLLOW_RESUME_DISTANCE_PX
 
-    const cancelResume = () => {
-      clearTimeout(resumeTimer)
-      resumeTimer = undefined
+    const isRecentDown = () => Date.now() - downAt < SCROLL_GESTURE_GAP_MS
+
+    // Only the scroll event tells whether the view moves too: the browser can
+    // keep a scroll inside the output it started on.
+    const headDown = (pixels: number) => {
+      const from = container.scrollTop
+      downTarget = (isRecentDown() ? Math.max(downTarget, from) : from) + pixels
+      downAt = Date.now()
+      movesDown = true
+      reachesEnd = downTarget >= maxScrollTop() - FOLLOW_RESUME_DISTANCE_PX
+      if (isAtEnd() && !followsEndRef.current) scrollToEnd()
     }
 
-    const scheduleResume = () => {
-      if (resumeTimer) return
-      resumeTimer = setTimeout(() => {
-        resumeTimer = undefined
-        scrollToEnd()
-      }, FOLLOW_RESUME_DELAY_MS)
+    const stop = () => {
+      downAt = -Infinity
+      movesDown = false
+      stopFollowing()
     }
 
-    const checkSettled = () => {
-      settleTimer = undefined
-      if (!userScrolledRef.current || wheelTarget === null) return
-      const stoppedShort = wheelTarget > container.scrollTop + 1
-      // The browser can scroll less than a wheel event asks for. Measure the
-      // next scroll from where this one landed, so the shortfall cannot add
-      // up to what looks like the end stopping it.
-      wheelTarget = null
-      // Only a streaming answer moves the end while the user scrolls to it.
-      // A scroll that stopped short far from the end was not stopped by it.
-      // Once the answer is done, only being at the end counts: a wheel
-      // scroll down there moves nothing, so no scroll event reports it.
-      const reachedEnd = inProgressRef.current
-        ? stoppedShort && distanceToEnd() <= container.clientHeight
-        : distanceToEnd() <= FOLLOW_RESUME_DISTANCE_PX
-      if (reachedEnd) scheduleResume()
-    }
-
-    const scheduleSettleCheck = () => {
-      clearTimeout(settleTimer)
-      settleTimer = setTimeout(checkSettled, SCROLL_SETTLE_MS)
+    // The chat can be on its way to the end: only a new position ends that,
+    // but it ends the user's own scroll too, so make that one here.
+    const headUp = (event: Event, pixels: number) => {
+      const mayGlide = inProgressRef.current || scrollingToEndRef.current
+      if (followsEndRef.current && mayGlide && event.cancelable) {
+        event.preventDefault()
+        container.scrollTop = Math.max(0, container.scrollTop - pixels)
+      }
+      stop()
     }
 
     const handleWheel = (event: WheelEvent) => {
+      const direction = event.deltaY < 0 ? "up" : "down"
       if (
         event.defaultPrevented ||
         !event.deltaY ||
-        wheelStaysInside(event, container)
+        scrollStaysInside(event, container, direction)
       )
         return
-      userScrolledRef.current = true
-      scrollingToEndRef.current = false
-      if (event.deltaY < 0) {
-        cancelResume()
-        wheelTarget = null
-        return
+      const pixels = pixelsOfWheel(event, container.clientHeight)
+      if (direction === "up") return headUp(event, pixels)
+      headDown(pixels)
+    }
+
+    const opensSomething = ({ target }: Event) =>
+      target instanceof Element &&
+      target.closest("[aria-expanded]")?.getAttribute("aria-expanded") ===
+        "false"
+
+    const stopToRead = () => {
+      if (followsEndRef.current && inProgressRef.current) {
+        container.scrollTop -= 1
       }
-      const pixels =
-        event.deltaMode === WheelEvent.DOM_DELTA_LINE
-          ? event.deltaY * 16
-          : event.deltaMode === WheelEvent.DOM_DELTA_PAGE
-            ? event.deltaY * container.clientHeight
-            : event.deltaY
-      wheelTarget = Math.max(wheelTarget ?? 0, container.scrollTop) + pixels
-      // Already at the end, a wheel scroll down moves nothing and fires no
-      // scroll event.
-      scheduleSettleCheck()
+      stop()
+    }
+
+    const handleKeyDown = (event: KeyboardEvent) => {
+      if (event.defaultPrevented) return
+      const presses = event.key === "Enter" || event.key === " "
+      if (presses && opensSomething(event)) return stopToRead()
+      const scroll = scrollOfKey(event, container.clientHeight)
+      if (!scroll || scrollStaysInside(event, container, scroll.direction))
+        return
+      if (scroll.direction === "up") return headUp(event, scroll.pixels)
+      if (event.key === "End") {
+        event.preventDefault()
+        return scrollToEnd()
+      }
+      headDown(scroll.pixels)
+    }
+
+    const handleClick = (event: MouseEvent) => {
+      if (opensSomething(event)) stopToRead()
+    }
+
+    const hold = () => {
+      if (isHeld) return
+      heldAtEnd = followsEndRef.current
+      isHeld = true
+      stopToRead()
+    }
+    const holdScrollbar = (event: MouseEvent) => {
+      // The content covers everything but the scrollbar.
+      if (event.target === container) hold()
+    }
+    const release = () => {
+      if (!isHeld) return
+      isHeld = false
+      if (!heldAtEnd) return
+      if (inProgressRef.current) scrollToEnd()
+      else followsEndRef.current = true
     }
 
     const handleScroll = () => {
-      // A change of the room moves the view too, and its scroll event comes
-      // before the ResizeObserver below, which needs the distance from before.
-      const roomChanged =
-        observedHeightRef.current !== null &&
-        observedHeightRef.current !== container.clientHeight
-      const movedUp = !roomChanged && container.scrollTop < lastScrollTop - 1
+      const moved = container.scrollTop - lastScrollTop
       const resized = container.scrollHeight !== lastScrollHeight
       lastScrollTop = container.scrollTop
       lastScrollHeight = container.scrollHeight
-      if (movedUp) {
-        scrollingToEndRef.current = false
-        // The scrollbar, keys and touch send no wheel event. Output that
-        // shrinks moves the view up too.
-        if (!resized && distanceToEnd() > FOLLOW_RESUME_DISTANCE_PX) {
-          userScrolledRef.current = true
-        }
-      }
-      if (!roomChanged) updateScrollToEnd()
-      if (!userScrolledRef.current) return
-      // Output that shrinks above moves the view up too, but keeps it at the
-      // end: that is no reason to cancel.
-      if (distanceToEnd() <= FOLLOW_RESUME_DISTANCE_PX) {
-        scheduleResume()
+      // A change of the room moves the view too, and its scroll event comes
+      // before the ResizeObserver below, which needs the distance from before.
+      if (
+        observedHeightRef.current !== null &&
+        observedHeightRef.current !== container.clientHeight
+      )
         return
+      // Output that shrinks moves the view up too.
+      if (moved < -1 && !isAtEnd() && !resized) stop()
+      if (isHeld) {
+        if (moved > 0) movesDown = true
+        if (moved < -1 || isAtEnd()) heldAtEnd = isAtEnd()
+      } else if (
+        moved > 0 &&
+        movesDown &&
+        !followsEndRef.current &&
+        (isAtEnd() || (reachesEnd && isRecentDown()))
+      ) {
+        scrollToEnd()
       }
-      // Moving up, by any means, cancels the wait.
-      if (movedUp) {
-        cancelResume()
-        wheelTarget = null
-        return
-      }
-      scheduleSettleCheck()
+      updateScrollToEnd()
     }
 
     container.addEventListener("wheel", handleWheel)
+    container.addEventListener("keydown", handleKeyDown)
+    // Before the click toggles it.
+    container.addEventListener("click", handleClick, true)
+    container.addEventListener("mousedown", holdScrollbar)
+    container.addEventListener("touchstart", hold, { passive: true })
+    window.addEventListener("mouseup", release)
+    window.addEventListener("touchend", release)
+    window.addEventListener("touchcancel", release)
     container.addEventListener("scroll", handleScroll)
     return () => {
-      cancelResume()
-      clearTimeout(settleTimer)
       container.removeEventListener("wheel", handleWheel)
+      container.removeEventListener("keydown", handleKeyDown)
+      container.removeEventListener("click", handleClick, true)
+      container.removeEventListener("mousedown", holdScrollbar)
+      container.removeEventListener("touchstart", hold)
+      window.removeEventListener("mouseup", release)
+      window.removeEventListener("touchend", release)
+      window.removeEventListener("touchcancel", release)
       container.removeEventListener("scroll", handleScroll)
     }
-  }, [updateScrollToEnd, scrollToEnd])
+  }, [updateScrollToEnd, scrollToEnd, stopFollowing])
 
   // No scroll event tells that a question's card, a longer draft or the window
   // left the transcript less room, or that its content changed its size. A
@@ -902,10 +999,11 @@ export const ChatMessages: React.FC<ChatMessagesProps> = ({
     if (!scrolled || !container || !content) return
     const observer = new ResizeObserver((entries) => {
       observedHeightRef.current = container.clientHeight
-      const atEnd =
-        !userScrolledRef.current &&
-        (scrollingToEndRef.current ||
-          distanceToEndRef.current <= SCROLL_TO_END_DISTANCE_PX)
+      const atEnd = followsEndRef.current
+        ? scrollingToEndRef.current ||
+          distanceToEndRef.current <= SCROLL_TO_END_DISTANCE_PX
+        : !inProgressRef.current &&
+          distanceToEndRef.current <= FOLLOW_RESUME_DISTANCE_PX
       if (atEnd && entries.some(({ target }) => target === container)) {
         container.scrollTop = container.scrollHeight
       }
@@ -918,14 +1016,14 @@ export const ChatMessages: React.FC<ChatMessagesProps> = ({
 
   // What the user adds, a new question or a command's note, follows the end
   // again. Messages the answer adds itself, like tool results and follow-ups,
-  // leave the user where they scrolled.
-  const userMessageCount = useMemo(
-    () => messages.filter((message) => message.role === "user").length,
+  // leave the user where they scrolled. A retried question is a new one.
+  const lastUserMessageId = useMemo(
+    () => messages.findLast((message) => message.role === "user")?.id,
     [messages],
   )
   useEffect(() => {
-    userScrolledRef.current = false
-  }, [userMessageCount, commandNotes.length])
+    followsEndRef.current = true
+  }, [lastUserMessageId, commandNotes.length])
 
   const latestDiffIndex = useMemo(() => {
     for (let i = messages.length - 1; i >= 0; i--) {

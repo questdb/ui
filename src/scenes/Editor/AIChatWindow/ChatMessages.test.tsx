@@ -9,6 +9,7 @@ import {
   type StatusEntry,
 } from "../../../providers/AIStatusProvider"
 import { ChatMessages } from "./ChatMessages"
+import { SCROLL_TO_END_KEYS } from "./scrollToEndShortcut"
 
 vi.mock("react-redux", () => ({ useDispatch: vi.fn(), useSelector: () => [] }))
 vi.mock("../../../providers/AIStatusProvider", async (load) => ({
@@ -327,11 +328,6 @@ it.each([
 
       // Then the transcript follows the output again
       expect(scrollIntoView).toHaveBeenCalledOnce()
-
-      // And a wheel scroll down at the end, which moves nothing, does too
-      scrollIntoView.mockClear()
-      await step(0)
-      expect(scrollIntoView).toHaveBeenCalledOnce()
     } finally {
       Reflect.deleteProperty(Element.prototype, "scrollIntoView")
       vi.useRealTimers()
@@ -361,7 +357,7 @@ it("does not jump to the end after the answer when a wheel step near the end doe
 
 it("shows scroll-to-bottom after scrolling up without a wheel event once resume ran at the end", async () => {
   try {
-    // Given the user scrolled back to the bottom so scheduleResume called scrollToEnd at distance 0
+    // Given the user scrolled back to the bottom and follows it again
     const { transcript, scrollIntoView, step } = await readDown({
       inProgress: false,
       movedPerStep: 39,
@@ -403,15 +399,24 @@ const layOut = (
 
 const renderTranscript = async (inProgress: boolean) => {
   vi.useFakeTimers()
+  const scrollIntoView = vi.fn()
   Object.defineProperty(Element.prototype, "scrollIntoView", {
     configurable: true,
-    value: vi.fn(),
+    value: scrollIntoView,
   })
-  const element = (isRunning: boolean, answer: string) => (
+  const element = (isRunning: boolean, answer: string, question = "user") => (
     <ChatMessages
       messages={[
-        { id: "user", role: "user", timestamp: 0, content: "Explain trades" },
-        { id: "a", role: "assistant", timestamp: 1, content: answer },
+        { id: question, role: "user", timestamp: 0, content: "Explain trades" },
+        {
+          id: "a",
+          role: "assistant",
+          timestamp: 1,
+          content: answer,
+          operationHistory: [
+            { type: AIOperationStatus.RetrievingTables, timestamp: 1 },
+          ],
+        },
       ]}
       onOpenInEditor={vi.fn()}
       onScrollToMessageComplete={vi.fn()}
@@ -424,8 +429,10 @@ const renderTranscript = async (inProgress: boolean) => {
   const transcript = getHook("chat-messages-container")
   return {
     transcript,
+    scrollIntoView,
     content: transcript.firstElementChild!,
     stream: (answer: string) => view.rerender(element(true, answer)),
+    retry: () => view.rerender(element(true, "Again", "retried")),
     endAnswer: () => view.rerender(element(false, "An answer")),
   }
 }
@@ -511,6 +518,204 @@ it.each([
     }
   },
 )
+
+const stepOf = () => getHook("assistant-mode-processing-collapsed")
+
+// A running answer that the chat is scrolling to its end for.
+const followRunningAnswer = async () => {
+  const view = await renderTranscript(true)
+  const { transcript, stream, scrollIntoView } = view
+  layOut(transcript, { room: 600, content: 2000 })
+  transcript.scrollTop = 1400
+  fireEvent.scroll(transcript, { bubbles: false })
+  layOut(transcript, { room: 600, content: 2100 })
+  stream("An answer that grows")
+  await act(() => vi.advanceTimersByTimeAsync(1))
+  scrollIntoView.mockClear()
+  let pieces = 0
+  // Whether more of the answer moves the view to it.
+  const follows = async () => {
+    scrollIntoView.mockClear()
+    stream(`An answer that grows${" on".repeat(++pieces)}`)
+    await act(() => vi.advanceTimersByTimeAsync(1000))
+    return scrollIntoView.mock.calls.length > 0
+  }
+  return { ...view, follows }
+}
+
+it.each<[string, (transcript: HTMLElement) => void, number]>([
+  [
+    "one wheel notch up",
+    (transcript) => fireEvent.wheel(transcript, { deltaY: -100 }),
+    1300,
+  ],
+  ["Page Up", () => fireEvent.keyDown(stepOf(), { key: "PageUp" }), 875],
+  ["Arrow Up", () => fireEvent.keyDown(stepOf(), { key: "ArrowUp" }), 1360],
+  ["Home", () => fireEvent.keyDown(stepOf(), { key: "Home" }), 0],
+  [
+    "the scrollbar, while text arrives",
+    (transcript) => {
+      fireEvent.mouseDown(transcript)
+      transcript.scrollTop = 1350
+      layOut(transcript, { room: 600, content: 2130 })
+      fireEvent.scroll(transcript, { bubbles: false })
+      fireEvent.mouseUp(transcript)
+    },
+    1350,
+  ],
+  [
+    "a finger that pulls the view down",
+    (transcript) => {
+      fireEvent.touchStart(stepOf())
+      transcript.scrollTop = 1350
+      fireEvent.scroll(transcript, { bubbles: false })
+      fireEvent.touchEnd(stepOf())
+    },
+    1350,
+  ],
+  ["opening a step", () => fireEvent.click(stepOf()), 1399],
+  [
+    "opening a step with Enter",
+    () => fireEvent.keyDown(stepOf(), { key: "Enter" }),
+    1399,
+  ],
+])(
+  "stops following a running answer on %s, also when a scroll to the end is under way",
+  async (_, input, expected) => {
+    try {
+      const { transcript, follows } = await followRunningAnswer()
+
+      // When
+      input(transcript)
+
+      // Then the user's input wins
+      expect(transcript.scrollTop).toBe(expected)
+
+      // And the last of the chat's own scroll does not bring the chat back
+      transcript.scrollTop = transcript.scrollHeight - 600
+      fireEvent.scroll(transcript, { bubbles: false })
+      expect(await follows()).toBe(false)
+    } finally {
+      Reflect.deleteProperty(Element.prototype, "scrollIntoView")
+      vi.useRealTimers()
+    }
+  },
+)
+
+it("waits while a finger rests on a running answer, and then goes on following it", async () => {
+  try {
+    const { follows } = await followRunningAnswer()
+    fireEvent.touchStart(stepOf())
+    expect(await follows()).toBe(false)
+    fireEvent.touchEnd(stepOf())
+    expect(await follows()).toBe(true)
+  } finally {
+    Reflect.deleteProperty(Element.prototype, "scrollIntoView")
+    vi.useRealTimers()
+  }
+})
+
+it("goes on following a running answer when a step is closed", async () => {
+  try {
+    // Given a step that was opened, and the chat back at its end
+    const { transcript, follows } = await followRunningAnswer()
+    fireEvent.click(stepOf())
+    fireEvent.keyDown(stepOf(), { key: "End" })
+    expect(stepOf()).toHaveAttribute("aria-expanded", "true")
+
+    // When
+    fireEvent.click(stepOf())
+
+    // Then
+    expect(stepOf()).toHaveAttribute("aria-expanded", "false")
+    expect(transcript).toBeVisible()
+    expect(await follows()).toBe(true)
+  } finally {
+    Reflect.deleteProperty(Element.prototype, "scrollIntoView")
+    vi.useRealTimers()
+  }
+})
+
+it.each<[string, (transcript: HTMLElement) => void]>([
+  ["End", () => fireEvent.keyDown(stepOf(), { key: "End" })],
+  [
+    "the shortcut",
+    () =>
+      fireEvent.keyDown(document.body, {
+        key: SCROLL_TO_END_KEYS[0] === "Ctrl" ? "End" : "ArrowDown",
+        ctrlKey: SCROLL_TO_END_KEYS[0] === "Ctrl",
+        metaKey: SCROLL_TO_END_KEYS[0] !== "Ctrl",
+      }),
+  ],
+  [
+    "dragging the scrollbar to the end",
+    (transcript) => {
+      fireEvent.mouseDown(transcript)
+      transcript.scrollTop = 1500
+      fireEvent.scroll(transcript, { bubbles: false })
+      fireEvent.mouseUp(transcript)
+    },
+  ],
+  [
+    "a wheel scroll to where the end was",
+    (transcript) => {
+      fireEvent.wheel(transcript, { deltaY: 120 })
+      transcript.scrollTop = 1500
+      layOut(transcript, { room: 600, content: 2160 })
+      fireEvent.scroll(transcript, { bubbles: false })
+    },
+  ],
+  [
+    "Page Down to where the end was",
+    (transcript) => {
+      fireEvent.keyDown(stepOf(), { key: "PageDown" })
+      transcript.scrollTop = 1460
+      layOut(transcript, { room: 600, content: 2160 })
+      fireEvent.scroll(transcript, { bubbles: false })
+    },
+  ],
+])("follows a running answer again on %s", async (_, input) => {
+  try {
+    // Given a user a little above the end, so that no button shows
+    const { transcript, follows } = await followRunningAnswer()
+    fireEvent.keyDown(stepOf(), { key: "ArrowUp" })
+    for (const top of [1395, 1385]) {
+      transcript.scrollTop = top
+      fireEvent.scroll(transcript, { bubbles: false })
+    }
+    expect(queryHook("chat-scroll-to-end")).not.toBeInTheDocument()
+
+    // When
+    input(transcript)
+
+    // Then
+    expect(await follows()).toBe(true)
+  } finally {
+    Reflect.deleteProperty(Element.prototype, "scrollIntoView")
+    vi.useRealTimers()
+  }
+})
+
+it("follows a retried question after a step of the failed answer was opened", async () => {
+  try {
+    // Given
+    const { endAnswer, retry, scrollIntoView } = await followRunningAnswer()
+    endAnswer()
+    await act(() => vi.advanceTimersByTimeAsync(1))
+    fireEvent.click(stepOf())
+    scrollIntoView.mockClear()
+
+    // When
+    retry()
+    await act(() => vi.advanceTimersByTimeAsync(1))
+
+    // Then
+    expect(scrollIntoView).toHaveBeenCalled()
+  } finally {
+    Reflect.deleteProperty(Element.prototype, "scrollIntoView")
+    vi.useRealTimers()
+  }
+})
 
 it("renders CopyableCommand only for structured errorCommand, never from untrusted error text", async () => {
   Object.defineProperty(Element.prototype, "scrollIntoView", {
