@@ -272,6 +272,26 @@ describe("ModelPicker", () => {
     })
   })
 
+  it("moves from a search to its first model, not to the provider's name", async () => {
+    // Given
+    const { onSelect } = renderPicker()
+    await userEvent.click(screen.getByRole("button", { name: /Model:/ }))
+
+    // When
+    await userEvent.keyboard("gpt{ArrowDown}")
+
+    // Then
+    expect(screen.getByRole("combobox")).toHaveAttribute(
+      "aria-activedescendant",
+      screen.getAllByRole("option")[0].id,
+    )
+    await userEvent.keyboard("{Enter}")
+    expect(onSelect).toHaveBeenCalledWith({
+      kind: "api",
+      model: "openai:GPT 5",
+    })
+  })
+
   it("highlights a row under the pointer only once the pointer moves", async () => {
     // Given a pointer that rests where the first model appears
     renderPicker()

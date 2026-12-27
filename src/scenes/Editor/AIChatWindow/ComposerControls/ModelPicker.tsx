@@ -320,8 +320,9 @@ export const ModelPicker = ({
     [groups, query],
   )
   const logoAgent = chatAgentOf(agent?.info)
+  const isSearching = query.trim() !== ""
   const showAgentNotice =
-    agent !== null && agent.state !== "ready" && query.trim() === ""
+    agent !== null && agent.state !== "ready" && !isSearching
   const shownGroups = visibleGroups
   const navItems: NavItem[] = shownGroups.flatMap((group) => [
     { kind: "group" as const, key: headerKey(group), group },
@@ -405,7 +406,8 @@ export const ModelPicker = ({
     const next =
       index === -1
         ? direction === 1
-          ? navItems[0]
+          ? (isSearching && navItems.find((item) => item.kind === "option")) ||
+            navItems[0]
           : navItems[navItems.length - 1]
         : navItems[(index + direction + navItems.length) % navItems.length]
     setHighlighted(next.key)
