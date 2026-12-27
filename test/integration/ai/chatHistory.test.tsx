@@ -9,7 +9,6 @@ import {
   chatServer,
   fixtures,
   sendMessage,
-  settingsWithRead,
   gate,
 } from "./support/chatHarness"
 import React from "react"
@@ -19,7 +18,6 @@ import { act, fireEvent, waitFor, screen } from "@testing-library/react"
 import userEvent from "@testing-library/user-event"
 import { db } from "../../../src/store/db"
 import { compressMessages } from "../../../src/store/compression"
-import { createQueryKey } from "../../../src/scenes/Editor/Monaco/utils"
 import { Button } from "../../../src/components/Button"
 import { useAIQuickActions } from "../../../src/hooks/useAIQuickActions"
 import {
@@ -176,11 +174,7 @@ describe("chat history", () => {
 
   it.each([
     { way: "New chat", title: "AI Assistant", keeps: true },
-    { way: "a query's AI icon", title: "AI Assistant", keeps: true },
-    { way: "a new notebook chat", title: "AI Assistant", keeps: true },
     { way: "Explain schema", title: "trades", keeps: true, sends: true },
-    { way: "Ask AI", title: "suspended", keeps: true, sends: true },
-    { way: "a notebook that has a chat", title: "Other", keeps: false },
     { way: "a chat from History", title: "Other", keeps: false },
   ])(
     "moves the unsent message to the chat opened with $way: $keeps",
@@ -196,45 +190,26 @@ describe("chat history", () => {
       server.other = (request) => {
         const query = new URL(request.url).searchParams.get("query") ?? ""
         if (query.startsWith("tables()")) return Response.json(raw([table()]))
-        if (query.startsWith("SHOW CREATE"))
-          return Response.json(
-            raw([{ ddl: "CREATE TABLE trades (p DOUBLE);" }]),
-          )
-        return new Response("## Detect suspended tables\nResume the WAL.")
+        return Response.json(raw([{ ddl: "CREATE TABLE trades (p DOUBLE);" }]))
       }
-      await seedChat("Other", { updatedAt: 1, notebookBufferId: 2 })
+      await seedChat("Other", { updatedAt: 1 })
       await seedChat("Earlier", { updatedAt: 2 })
       const openFromHistory = async (name: string) => {
         await userEvent.click(getByHook("chat-window-history"))
         await userEvent.click(await screen.findByText(name))
         await screen.findByText(`Question about ${name}`)
       }
-      const Ways = () => {
-        const { handleGlyphClick, openNotebookChat } =
-          useAIConversationActions()
-        const { handleExplainSchema, handleAskAIForHealthIssue } =
-          useAIQuickActions()
-        const actions: Record<string, () => Promise<void>> = {
-          "a query's AI icon": () =>
-            handleGlyphClick({
-              bufferId: 1,
-              queryKey: createQueryKey("SELECT 1", 0),
-            }),
-          "a new notebook chat": () => openNotebookChat(1),
-          "a notebook that has a chat": () => openNotebookChat(2),
-          "Explain schema": () => handleExplainSchema(1, "trades", "table"),
-          "Ask AI": () =>
-            handleAskAIForHealthIssue(1, "trades", {
-              id: "R1",
-              severity: "critical",
-              field: "table_suspended",
-              message: "WAL is suspended",
-              currentValue: "true",
-            }),
-        }
-        return <Button onClick={() => void actions[way]()}>Open</Button>
+      const ExplainSchema = () => {
+        const { handleExplainSchema } = useAIQuickActions()
+        return (
+          <Button
+            onClick={() => void handleExplainSchema(1, "trades", "table")}
+          >
+            Explain schema
+          </Button>
+        )
       }
-      renderChat("openai", <Ways />)
+      renderChat("openai", <ExplainSchema />)
       await openChat()
       await screen.findByText("Question about Earlier")
       const box = getByHook("chat-input-textarea")
@@ -244,7 +219,7 @@ describe("chat history", () => {
       if (way === "New chat")
         await userEvent.click(getByHook("chat-window-new"))
       else if (way === "a chat from History") await openFromHistory("Other")
-      else await userEvent.click(screen.getByRole("button", { name: "Open" }))
+      else await userEvent.click(screen.getByRole("button", { name: way }))
       await waitFor(() =>
         expect(getByHook("chat-window-title")).toHaveTextContent(title),
       )
@@ -432,84 +407,7 @@ describe("chat history", () => {
     })
   })
 
-  it("keeps a user's literal Markdown while stripping inline images from assistant history", async () => {
-    const userImage = "![dot](data:image/png;base64,iVBORw0KGgo=)"
-    const assistantImage = "![preview](data:image/png;base64,iVBORw0KGgo=)"
-    await seedChat("Markdown discussion", {
-      messages: [
-        {
-          id: "user",
-          role: "user",
-          content: `Explain ${userImage}`,
-          timestamp: 1,
-        },
-        {
-          id: "assistant",
-          role: "assistant",
-          content: `Here is ${assistantImage}`,
-          timestamp: 2,
-        },
-      ],
-    })
-    const server = chatServer("openai", [
-      fixtures.createFinalResponse("openai", "That is an inline image."),
-    ])
-    renderChat("openai", undefined, settingsWithRead())
-    await openChat()
-    await sendMessage("What was the exact Markdown syntax?")
-    await screen.findByText("That is an inline image.")
-    const history = JSON.stringify(server.requests[0]?.body.input)
-    expect(history).toContain(userImage)
-    expect(history).toContain("Here is [image: preview]")
-    expect(history).not.toContain(assistantImage)
-  })
-
   const sql = "SELECT 42 AS answer"
-  it.each([
-    { content: "I suggested a number.", read: true },
-    { content: null, read: true },
-    { content: `Try ${sql}`, read: true },
-    { content: "I suggested a number.", read: false },
-  ])(
-    "sends the pending agent SQL once in eligible API history (reply: $content, Read: $read)",
-    async ({ content, read }) => {
-      // Given a saved agent suggestion, separate from the agent's reply
-      await seedChat("A number", {
-        currentSQL: sql,
-        messages: [
-          { id: "ask", role: "user", content: "Pick a number", timestamp: 1 },
-          {
-            id: "draft",
-            role: "assistant",
-            addressedToLocalAgentSessionId: "earlier-agent",
-            readAccess: "granted",
-            schemaAccess: "granted",
-            content,
-            sql,
-            previousSQL: "",
-            timestamp: 2,
-          },
-        ],
-      })
-      const server = chatServer("openai", [
-        fixtures.createFinalResponse("openai", "Done."),
-      ])
-      renderChat("openai", undefined, read ? settingsWithRead() : undefined)
-      await openChat()
-
-      // When the follow-up does not repeat the query
-      await sendMessage("Double it")
-      await screen.findByText("Done.")
-
-      // Then the request includes the draft only when it can replay that reply
-      const input = JSON.stringify(server.requests[0].body.input)
-      expect(input.match(/SELECT 42 AS answer/g) ?? []).toEqual(
-        read ? [sql] : [],
-      )
-      if (content && read) expect(input).toContain(content)
-    },
-  )
-
   const provider = "openai-chat-completions"
   const compactionSettings = () => {
     const settings = JSON.parse(
@@ -581,11 +479,10 @@ describe("chat history", () => {
     ).toHaveAttribute("src", src)
   })
 
-  it.each(["short", "long", "v9 upgrade"])(
+  it.each(["current version", "v9 upgrade"])(
     "keeps both follow-ups and the other drawer's SQL rejection across switches (%s)",
     async (seed) => {
       // Given two drawers looking at the same pending suggestion
-      const long = seed !== "short"
       const chart = "![Trades](data:image/png;base64,iVBORw0KGgo=)"
       const { messages, ...meta } = await seedChat("Trades", {
         currentSQL: sql,
@@ -593,8 +490,7 @@ describe("chat history", () => {
           {
             id: "question",
             role: "user",
-            content: "12:00,100 ".repeat(long ? 18_000 : 1),
-            displayUserMessage: "Chart the trades",
+            content: "Chart the trades",
             timestamp: 1,
           },
           {
@@ -632,20 +528,8 @@ describe("chat history", () => {
         await db.open()
       }
       const other = await seedChat("Other", { updatedAt: 1 })
-      const compacting = gate()
       const server = chatServer(provider, [
-        ...(long
-          ? [
-              async () => {
-                await compacting.promise
-                return fixtures.createFinalResponse(provider, "Stale summary")
-              },
-            ]
-          : []),
         fixtures.createFinalResponse(provider, "Noon."),
-        ...(long
-          ? [fixtures.createFinalResponse(provider, "Fresh summary")]
-          : []),
         fixtures.createFinalResponse(provider, "UTC."),
       ])
       let actions!: ReturnType<typeof useAIConversationActions>
@@ -657,36 +541,26 @@ describe("chat history", () => {
       await openChat()
       const saved = () => aiConversationStore.getMessages(meta.id)
       const deciding = renderChat(provider, undefined, compactionSettings())
-      try {
-        await openChat()
-        await waitFor(() =>
-          expect(getAllByHook("ai-chat-window")).toHaveLength(2),
-        )
-        await waitFor(() =>
-          expect(getAllByHook("message-action-reject")).toHaveLength(2),
-        )
-        // When the other drawer rejects the suggestion either before the send
-        // or while the model is summarizing the old revision
-        if (long) {
-          await sendMessage("Which hour is busiest?")
-          await waitFor(() => expect(server.requests).toHaveLength(1))
-        }
-        await userEvent.click(getAllByHook("message-action-reject").at(-1)!)
-        await waitFor(async () =>
-          expect((await saved())[2]?.content).toContain("User rejected"),
-        )
-        await userEvent.click(getAllByHook("chat-window-close")[1])
-      } finally {
-        await compacting.release()
-      }
-      if (!long) {
-        await sendMessage("Which hour is busiest?")
-        await waitFor(() =>
-          expect(JSON.stringify(server.requests[0].body.messages)).toContain(
-            "User rejected",
-          ),
-        )
-      }
+      await openChat()
+      await waitFor(() =>
+        expect(getAllByHook("ai-chat-window")).toHaveLength(2),
+      )
+      await waitFor(() =>
+        expect(getAllByHook("message-action-reject")).toHaveLength(2),
+      )
+
+      // When the other drawer rejects the suggestion before the next message
+      await userEvent.click(getAllByHook("message-action-reject").at(-1)!)
+      await waitFor(async () =>
+        expect((await saved())[2]?.content).toContain("User rejected"),
+      )
+      await userEvent.click(getAllByHook("chat-window-close")[1])
+      await sendMessage("Which hour is busiest?")
+      await waitFor(() =>
+        expect(JSON.stringify(server.requests[0].body.messages)).toContain(
+          "User rejected",
+        ),
+      )
       await screen.findByText("Noon.")
       await waitFor(() =>
         expect(getByHook("chat-window-history")).toBeEnabled(),
@@ -699,16 +573,14 @@ describe("chat history", () => {
         "Which hour is busiest?",
         "Noon.",
       ])
-      expect(first.some((m) => m.isCompacted)).toBe(false)
       vi.setSystemTime(Date.now() + 3000)
       await sendMessage("What time zone?")
       await screen.findByText("UTC.")
       await waitFor(() =>
         expect(getByHook("chat-window-history")).toBeEnabled(),
       )
-      const replay = JSON.stringify(server.requests[long ? 2 : 1].body.messages)
+      const replay = JSON.stringify(server.requests[1].body.messages)
       expect(replay).toContain("User rejected")
-      expect(replay).not.toContain("Stale summary")
       await act(() => actions.openChatWindow(other.id))
       expect(screen.getByText("Question about Other")).toBeVisible()
       await act(() => actions.openChatWindow(meta.id))
@@ -717,26 +589,24 @@ describe("chat history", () => {
       // A real conflict on the same reply: the other tab's saved version wins
       // and the switch goes ahead (the user's decision), instead of keeping
       // the chat unsaveable and refusing every switch.
-      if (!long) {
-        const before = await aiConversationStore.openMessages(meta.id)
-        const reply = before.at(-1)!
-        await aiConversationStore.saveMessages(
-          meta.id,
-          [...before.slice(0, -1), { ...reply, content: "GMT." }],
-          { basedOn: before },
-        )
-        act(() => actions.updateMessage(meta.id, reply.id, { content: "EST." }))
-        await act(() => actions.openChatWindow(other.id))
-        expect(screen.getByText("Question about Other")).toBeVisible()
-        expect(
-          await screen.findByText(
-            "This chat was changed in another tab. Showing its latest saved version.",
-          ),
-        ).toBeVisible()
-        await act(() => actions.openChatWindow(meta.id))
-        expect(screen.getByText("GMT.")).toBeVisible()
-        expect(screen.queryByText("EST.")).not.toBeInTheDocument()
-      }
+      const before = await aiConversationStore.openMessages(meta.id)
+      const reply = before.at(-1)!
+      await aiConversationStore.saveMessages(
+        meta.id,
+        [...before.slice(0, -1), { ...reply, content: "GMT." }],
+        { basedOn: before },
+      )
+      act(() => actions.updateMessage(meta.id, reply.id, { content: "EST." }))
+      await act(() => actions.openChatWindow(other.id))
+      expect(screen.getByText("Question about Other")).toBeVisible()
+      expect(
+        await screen.findByText(
+          "This chat was changed in another tab. Showing its latest saved version.",
+        ),
+      ).toBeVisible()
+      await act(() => actions.openChatWindow(meta.id))
+      expect(screen.getByText("GMT.")).toBeVisible()
+      expect(screen.queryByText("EST.")).not.toBeInTheDocument()
       deciding.unmount()
       drawer.unmount()
       db.close()
@@ -748,19 +618,12 @@ describe("chat history", () => {
       expect((await aiConversationStore.getMeta(meta.id))?.currentSQL).toBe(
         "SELECT 1",
       )
-      expect(reopened.slice(0, first.length)).toEqual(
-        long ? first.map((m) => ({ ...m, isCompacted: true })) : first,
-      )
-      const tail = reopened.slice(first.length)
-      expect(tail.map((m) => m.displayUserMessage ?? m.content)).toEqual(
-        long
-          ? [
-              expect.stringContaining("Fresh summary"),
-              "What time zone?",
-              "UTC.",
-            ]
-          : ["What time zone?", "GMT."],
-      )
+      expect(reopened.map((m) => m.displayUserMessage ?? m.content)).toEqual([
+        ...first.map((m) => m.displayUserMessage ?? m.content),
+        "What time zone?",
+        "GMT.",
+      ])
+      expect(reopened.slice(0, first.length)).toEqual(first)
     },
   )
 

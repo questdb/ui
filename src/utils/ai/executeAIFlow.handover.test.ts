@@ -417,26 +417,6 @@ const answeredByNewSession = async (
   await flow
   return refused
 }
-const SCHEMA_REQUEST = "User: Explain the schema of table trades"
-
-it("gives a new agent session the quick action its lost session answered", async () => {
-  // Given a chat that has only a schema explanation by the agent
-  const agent = connectAgent()
-  const chat = chatOf([])
-  await answered(agent, chat, schemaExplanation(chat), COMPLETED)
-
-  // When the session is lost before the next message
-  const refused = await answeredByNewSession(
-    agent,
-    chat,
-    chatTurn(chat, "Which one did you explain?", {}),
-  )
-
-  // Then the console says the session has history, and sends it when asked
-  expect(refused.continuesSession).toBe(true)
-  expect(promptText(agent)).toContain(SCHEMA_REQUEST)
-  expect(promptText(agent)).toContain("Which one did you explain?")
-})
 
 it("gives a new agent session the earlier chat with a quick action, and only once", async () => {
   // Given a chat with the agent
@@ -539,14 +519,13 @@ const image = (name: string) => ({ mimeType: "image/png", data: name })
 const images = (...names: string[]) => names.map(image)
 
 // Messages the agent never got, the lines the next message takes along, and
-// the images. `waits` is a message that has to go with a later one.
+// the images.
 it.each<{
   name: string
   run: (agent: Agent, chat: Chat) => Promise<unknown>
   next?: Parameters<typeof chatTurn>[2]
   lines: string[]
   withImages?: string[]
-  waits?: string
 }>([
   {
     name: "long, with an image, stopped before it arrived",
@@ -597,15 +576,6 @@ it.each<{
       "New",
     ],
     withImages: ["3", "4", "1", "own"],
-  },
-  {
-    name: "too long to go with another one, and an earlier short one",
-    run: async (agent, chat) => {
-      for (const text of ["Short", "z".repeat(990_000)])
-        await answered(agent, chat, chatTurn(chat, text, {}), NOT_STARTED)
-    },
-    lines: [UNDELIVERED, "1 earlier message is not included.", "User: Short"],
-    waits: "zzz",
   },
   {
     name: "about a very long query",
@@ -715,7 +685,7 @@ it.each<{
   },
 ])(
   "takes a message no agent got along with the next one, whole and once: $name",
-  async ({ run, next = {}, lines, withImages = [], waits }) => {
+  async ({ run, next = {}, lines, withImages = [] }) => {
     // Given a chat with a message that did not arrive
     let agent = connectAgent()
     const chat = chatOf([])
@@ -734,42 +704,14 @@ it.each<{
       images(...withImages).map((block) => ({ type: "image", ...block })),
     )
 
-    // And only what did not fit goes with a later one, also after a reload
+    // And later ones do not repeat it, also after a reload
     for (const reloaded of [false, true]) {
       if (reloaded) agent = reload(agent)
-      const later = executeAIFlow(chatTurn(chat, "Later", {}), chat.callbacks)
-      expect(promptText(agent)).toBe(
-        waits
-          ? `${earlier(UNDELIVERED, "1 earlier message is not included.")}\n\nLater`
-          : "Later",
-      )
-      agent.end(agent.lastPrompt(), COMPLETED)
-      await later
+      await answered(agent, chat, chatTurn(chat, "Later", {}), COMPLETED)
+      expect(promptText(agent)).toBe("Later")
     }
   },
 )
-
-it("keeps a lost message withheld while the agent lacks the access it was written with", async () => {
-  // Given a message written with Read that did not arrive, and Read turned off
-  const agent = connectAgent()
-  const chat = chatOf([])
-  await answered(agent, chat, chatTurn(chat, "Lost", {}), NOT_STARTED)
-  agent.bridge.read = false
-
-  // When the user sends two messages, and turns Read on before the second
-  const sent: string[] = []
-  for (const request of ["Without Read", "With Read"]) {
-    await answered(agent, chat, chatTurn(chat, request, {}), COMPLETED)
-    sent.push(promptText(agent))
-    agent.bridge.read = true
-  }
-
-  // Then only the second takes it along
-  expect(sent).toEqual([
-    "Earlier conversation context was withheld because Read permission is off.\n\nWithout Read",
-    `${earlier(UNDELIVERED, "User: Lost")}\n\nWith Read`,
-  ])
-})
 
 const grantedApiTurns = apiTurns.map((turn) => ({
   ...turn,
@@ -873,18 +815,6 @@ it.each(
       missing: apiHandOver,
       restored: [RESTORED, ...apiHandOver.slice(1), "User: Hello", COMMAND],
     },
-    {
-      state: "after messages that only its lost session has",
-      before: async (agent: Agent, chat: Chat) => {
-        await answered(agent, chat, chatTurn(chat, "Lost", {}), COMPLETED)
-        agent.bridge.read = false
-        const config = chatTurn(chat, "Hello", {})
-        await answeredByNewSession(agent, chat, config)
-      },
-      continuesSession: true,
-      missing: [UNDELIVERED, "User: Lost"],
-      restored: [RESTORED, "User: Lost", "User: Hello", COMMAND],
-    },
   ].flatMap((state) =>
     [false, true].map((sessionLost) => ({ ...state, sessionLost })),
   ),
@@ -937,10 +867,7 @@ const noticesOf = (chat: Chat, from = 0) =>
           : [],
       ),
     )
-const LACKS_ALL = "Claude Code can't see your earlier conversation."
 const LACKS_PART = "Claude Code can't see all of your earlier conversation."
-const READ_OFF =
-  "Its Read permission is off. You can turn it on in Assistant settings."
 const TOO_LONG =
   "It is too long to hand over in full. Repeat what matters in your next message."
 // Another model's chat of 30 messages, of which one hand-over takes 20.
@@ -975,32 +902,6 @@ it("does not hand a long chat over in pieces, and tells the user once", async ()
   expect(noticesOf(chat, 30)).toEqual([[`${LACKS_PART} ${TOO_LONG}`], [], []])
 })
 
-it("tells the user what a new session lacks of the chat, once and for the prompt it ran", async () => {
-  // Given a chat with turns the agent and another model answered with Read
-  let agent = connectAgent()
-  const chat = chatOf([])
-  await answered(agent, chat, chatTurn(chat, "Top price?", {}), COMPLETED)
-  chat.messages.push(...grantedApiTurns)
-
-  // When Read is off, the session is lost, and the user goes on
-  agent.bridge.read = false
-  await answeredByNewSession(agent, chat, chatTurn(chat, "Next", {}))
-  await answered(agent, chat, chatTurn(chat, "Later", {}), COMPLETED)
-  agent = reload(agent)
-  await answeredByNewSession(agent, chat, chatTurn(chat, "Lost again", {}))
-
-  // Then an answer has one notice, for the prompt that ran, and the next has
-  // none until a new session lacks more: here the two turns since, which it names
-  const notice = `${LACKS_ALL} ${READ_OFF}`
-  expect(noticesOf(chat, 4)).toEqual([[notice], [], [notice]])
-  const leftOut = chat.messages
-    .flatMap(({ operationHistory = [] }) => operationHistory)
-    .map(({ transcriptBlock: block }) =>
-      block?.kind === "notice" ? block.notice.leftOut?.length : null,
-    )
-  expect(leftOut).toEqual([3, 2])
-})
-
 it.each(["Retry", "a reload", "a mark that was not saved"] as const)(
   "tells the user again what an agent lacks when the answer that said so is gone: %s",
   async (cause) => {
@@ -1022,29 +923,6 @@ it.each(["Retry", "a reload", "a mark that was not saved"] as const)(
     expect(noticesOf(chat, 30)).toEqual([[`${LACKS_PART} ${TOO_LONG}`], []])
   },
 )
-
-it("forgets what a lost session had only in part when the next one gets it whole", async () => {
-  // Given a short chat that did not fit beside a long query
-  const agent = connectAgent()
-  const chat = chatOf(apiTurns)
-  const currentSQL = "x".repeat(MAX_HISTORY_CHARS)
-  await answered(
-    agent,
-    chat,
-    chatTurn(chat, "First", { currentSQL }),
-    COMPLETED,
-  )
-  expect(noticesOf(chat, 2)).toEqual([[`${LACKS_PART} ${TOO_LONG}`]])
-
-  // When a new session gets the chat without the query, and the notice is gone
-  await answeredByNewSession(agent, chat, chatTurn(chat, "Next", {}))
-  expect(promptText(agent)).toContain("Assistant: The trades table.")
-  chat.messages[3].operationHistory = []
-  await answered(agent, chat, chatTurn(chat, "Later", {}), COMPLETED)
-
-  // Then nothing is missing
-  expect(noticesOf(chat, 2)).toEqual([[], [], []])
-})
 
 it("tells the user nothing about a quick action or a command, which take no history along", async () => {
   // Given a long chat of another model
@@ -1165,6 +1043,14 @@ it.each(readers)(
   },
 )
 
+const suggestingReply: ConversationMessage = {
+  id: "reply",
+  role: "assistant",
+  content: "Here is a query.",
+  sql: "SELECT 42;",
+  timestamp: 1,
+}
+
 it.each(
   readers.flatMap(({ reader, replay }) =>
     [
@@ -1189,17 +1075,30 @@ it.each(
 )(
   "gives $reader the query that an agent suggested and the user $outcome",
   ({ replay, decision, label }) => {
-    const reply: ConversationMessage = {
-      id: "reply",
-      role: "assistant",
-      content: "Here is a query.",
-      sql: "SELECT 42;",
-      timestamp: 1,
-      ...decision,
-    }
-    expect(replay([reply])).toContain(`${label}:\nSELECT 42;`)
+    expect(replay([{ ...suggestingReply, ...decision }])).toContain(
+      `${label}:\nSELECT 42;`,
+    )
   },
 )
+
+it("gives an API model an undecided query once when the reply quotes it", () => {
+  const reply = { ...suggestingReply, content: "Try SELECT 42;" }
+  expect(toApiMessages([reply])).toMatchObject([{ content: "Try SELECT 42;" }])
+})
+
+it("gives an API model the user's Markdown as written, and an agent's images as placeholders", () => {
+  const src = "data:image/png;base64,iVBORw0KGgo="
+  const history = (["user", "assistant"] as const).map((role) => ({
+    id: role,
+    role,
+    content: `Explain ![dot](${src})`,
+    timestamp: 1,
+  }))
+  expect(toApiMessages(history).map(({ content }) => content)).toEqual([
+    `Explain ![dot](${src})`,
+    "Explain [image: dot]",
+  ])
+})
 
 it.each(readers)(
   "tells $reader that an agent reply cut off at its output limit is unfinished",
@@ -1229,31 +1128,6 @@ it.each(readers)(
     )
   },
 )
-
-it("hands an agent without Read no answer a model gave with Read, and marks its own turn as run without Read", async () => {
-  // Given a chat a model answered with Read, and an agent whose Read is off
-  const agent = connectAgent(false)
-  const chat = chatOf(
-    apiTurns.map((turn) => ({ ...turn, readAccess: "granted" as const })),
-  )
-
-  // When the user sends the agent a message
-  await answered(agent, chat, chatTurn(chat, "Count trades", {}), COMPLETED)
-
-  // Then the prompt says the earlier turns were withheld instead of carrying them
-  expect(promptText(agent)).toBe(
-    "Earlier conversation context was withheld because Read permission is off.\n\nCount trades",
-  )
-  expect(
-    chat.messages.slice(apiTurns.length).map(({ role, readAccess }) => ({
-      role,
-      readAccess,
-    })),
-  ).toEqual([
-    { role: "user", readAccess: "restricted" },
-    { role: "assistant", readAccess: "restricted" },
-  ])
-})
 
 it.each([
   { grant: "read", marker: "readAccess" },

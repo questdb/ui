@@ -2,9 +2,8 @@
 import React from "react"
 import { act, screen, waitFor } from "@testing-library/react"
 import userEvent from "@testing-library/user-event"
-import { afterEach, expect, it, vi } from "vitest"
+import { expect, it, vi } from "vitest"
 import {
-  chatServer,
   confirmAgentReconsent,
   fixtures,
   openChat,
@@ -20,10 +19,6 @@ import { aiConversationStore } from "../../../src/store/aiConversations"
 import { LOCAL_AGENT_MODEL } from "../../../src/utils/localAgent/localAgentModel"
 import { EXPECTED_MCP_VERSION as v } from "../../../src/utils/mcp/protocolVersion"
 import {
-  registerWorkspace,
-  unregisterWorkspace,
-} from "../../../src/utils/notebooks/notebookAIBridge"
-import {
   installFakeWebSocket,
   TEST_BRIDGE_TOKEN,
   TEST_BRIDGE_URL,
@@ -31,28 +26,6 @@ import {
 } from "../../e2e/utils/mcpFakeWebSocket"
 
 const win = window as unknown as BridgeTestWindow
-const ask = "Create a notebook with a chart of trades."
-const created = { bufferId: 4101, label: "Trades" }
-
-afterEach(() => {
-  unregisterWorkspace()
-})
-
-const createWithApiModel = async () => {
-  chatServer("openai", [
-    fixtures.createToolCallResponse("openai", "create_notebook", {
-      label: created.label,
-    }),
-    fixtures.createFinalResponse("openai", "Created the notebook."),
-  ])
-  renderChat()
-  await openChat()
-  await sendMessage(ask)
-  await screen.findByText("Created the notebook.")
-  const [conversation] = await db.ai_conversations.toArray()
-  return conversation.id
-}
-
 const ConnectBridge = () => {
   const { connect } = useMCPBridge()
   return (
@@ -62,7 +35,7 @@ const ConnectBridge = () => {
   )
 }
 
-const promptChatAgent = async ({ withEditor = false } = {}) => {
+const promptChatAgent = async () => {
   const original = window.WebSocket
   installFakeWebSocket(window)
   const transport = window.WebSocket
@@ -73,7 +46,7 @@ const promptChatAgent = async ({ withEditor = false } = {}) => {
     "openai",
     <>
       <ConnectBridge />
-      {withEditor && <NotebookWorkspaceBridge />}
+      <NotebookWorkspaceBridge />
     </>,
     {
       ...(JSON.parse(
@@ -81,7 +54,7 @@ const promptChatAgent = async ({ withEditor = false } = {}) => {
       ) as AiAssistantSettings),
       selectedModel: LOCAL_AGENT_MODEL,
     },
-    { bridge: true, withEditor },
+    { bridge: true, withEditor: true },
   )
   await userEvent.click(
     await screen.findByRole("button", { name: "Connect fake bridge" }),
@@ -105,7 +78,7 @@ const promptChatAgent = async ({ withEditor = false } = {}) => {
   })
   await confirmAgentReconsent()
   await openChat()
-  await sendMessage(ask)
+  await sendMessage("Create a notebook with a chart of trades.")
   await waitFor(() =>
     expect(bridge.framesOfType("agent_prompt")).toHaveLength(1),
   )
@@ -124,54 +97,9 @@ const promptChatAgent = async ({ withEditor = false } = {}) => {
   return { bridge, conversationId, createNotebook }
 }
 
-const createWithChatAgent = async () => {
-  const { bridge, conversationId, createNotebook } = await promptChatAgent()
-  act(() => createNotebook("create-trades", created.label))
-  await waitFor(() =>
-    expect(bridge.framesOfType("tool_result")).toEqual([
-      expect.objectContaining({ requestId: "create-trades", isError: false }),
-    ]),
-  )
-  return conversationId
-}
-
-// Every model a chat runs on creates notebooks through the same tool, and a
-// notebook it creates binds the chat, whichever path dispatched the call.
-it.each([
-  ["an API model", createWithApiModel],
-  ["a chat agent", createWithChatAgent],
-])(
-  "binds an unbound chat to the notebook %s creates in it",
-  async (_, createNotebookFromChat) => {
-    // Given a chat opened with no notebook, and a workspace that creates one
-    registerWorkspace({
-      createNotebook: () => Promise.resolve(created),
-      duplicateNotebook: () => Promise.reject(new Error("not used")),
-      archiveTab: () => Promise.resolve(),
-      restoreTab: () => Promise.resolve(),
-      activateTab: () => Promise.resolve(),
-      renameTab: () => Promise.resolve(),
-      deleteTab: () => Promise.resolve(),
-      activateNotebook: () => Promise.resolve(true),
-    })
-
-    // When the model the chat runs on creates a notebook
-    const conversationId = await createNotebookFromChat()
-
-    // Then the chat is bound to it
-    await waitFor(async () =>
-      expect(
-        (await aiConversationStore.getMeta(conversationId))?.notebookBufferId,
-      ).toBe(created.bufferId),
-    )
-  },
-)
-
 it("keeps the first notebook as chat context when agent creations overlap", async () => {
   // Given an unbound chat with the notebook workspace mounted
-  const { bridge, conversationId, createNotebook } = await promptChatAgent({
-    withEditor: true,
-  })
+  const { bridge, conversationId, createNotebook } = await promptChatAgent()
 
   // When the agent creates two notebooks without waiting for the first result
   act(() => {

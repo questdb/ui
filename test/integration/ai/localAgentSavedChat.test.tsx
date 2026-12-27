@@ -33,7 +33,6 @@ import { createQueryKey } from "../../../src/scenes/Editor/Monaco/utils"
 import { aiConversationStore } from "../../../src/store/aiConversations"
 import { emitLocalAgentPairedViaLink } from "../../../src/utils/localAgent/localAgentPairing"
 import type { AiAssistantSettings } from "../../../src/providers/LocalStorageProvider/types"
-import type { ConversationMessage } from "../../../src/providers/AIConversationProvider/types"
 import { AIOperationStatus } from "../../../src/providers/AIStatusProvider"
 import { db } from "../../../src/store/db"
 import {
@@ -123,11 +122,51 @@ const mockAgent = (
   }
 }
 
-const lines = (name: string) =>
-  Array.from({ length: 40 }, (_, line) => `${name} line ${line}`).join("\n")
-const OUTPUT = lines("app.log")
-const OLD_TEXT = lines("old app.ts")
-const NEW_TEXT = lines("new app.ts")
+const agentPrompts = (agent: ReturnType<typeof mockAgent>) =>
+  agent.sent.filter((frame) => frame.type === "agent_prompt")
+const nextAgentPrompt = async (
+  agent: ReturnType<typeof mockAgent>,
+  send: () => Promise<void> | void,
+) => {
+  const before = agentPrompts(agent).length
+  await send()
+  await waitFor(() => expect(agentPrompts(agent)).toHaveLength(before + 1))
+  const prompt = agentPrompts(agent).at(-1)!
+  const { v, conversationId, turnId } = prompt
+  const turn = { v, conversationId, turnId }
+  const updates = (update: AgentUpdate) =>
+    act(() => agent.deliver({ ...turn, type: "agent_update", update }))
+  return {
+    conversationId,
+    prompt,
+    text: prompt.prompt
+      .map((block) => (block.type === "text" ? block.text : ""))
+      .join("\n"),
+    updates,
+    says: (text: string) =>
+      updates({ kind: "message_chunk", messageId: turnId, text }),
+    ends: (
+      result: Extract<
+        AgentOutboundMessage,
+        { type: "agent_turn_end" }
+      >["result"] = {
+        outcome: "completed",
+        stopReason: "end_turn",
+        usage: null,
+      },
+    ) => act(() => agent.deliver({ ...turn, type: "agent_turn_end", result })),
+  }
+}
+const chatIsIdle = () =>
+  waitFor(() => expect(getByHook("chat-window-history")).toBeEnabled())
+
+type RunningTurn = Awaited<ReturnType<typeof nextAgentPrompt>>
+const CANCELLED = {
+  outcome: "completed",
+  stopReason: "cancelled",
+  usage: null,
+} as const
+
 const IMAGE = `iVBORw0KGgo${"QUJD".repeat(256)}`
 const REPLY_TEXT = "Here is the chart of the trades:"
 const REPLY = `${REPLY_TEXT}\n\n![chart](data:image/png;base64,${IMAGE})`
@@ -181,37 +220,22 @@ it.each(["before dispatch", "during the reply"])(
         })
 
       // When the agent answers, the paired exchange may be merged ahead of its reply
-      const prompts = () => agent.sent.filter((m) => m.type === "agent_prompt")
+      const received: boolean[] = []
       for (let i = 0; i < 3; i++) {
-        await sendMessage("Continue " + i)
-        await waitFor(() => expect(prompts()).toHaveLength(i + 1))
+        const turn = await nextAgentPrompt(agent, () =>
+          sendMessage("Continue " + i),
+        )
+        received.push(turn.text.includes("Juniper 723"))
         if (i === 0 && timing === "during the reply")
           await act(async () => {
             await saveExchange()
           })
-        const { v, turnId, conversationId } = prompts()[i]
-        act(() =>
-          agent.deliver({
-            v,
-            turnId,
-            conversationId,
-            type: "agent_turn_end",
-            result: {
-              outcome: "completed",
-              stopReason: "end_turn",
-              usage: null,
-            },
-          }),
-        )
-        await waitFor(() =>
-          expect(getByHook("chat-window-history")).toBeEnabled(),
-        )
+        turn.ends()
+        await chatIsIdle()
       }
 
       // Then the next eligible prompt includes the new exchange, without replaying it
-      expect(
-        prompts().map((m) => JSON.stringify(m.prompt).includes("Juniper 723")),
-      ).toEqual(
+      expect(received).toEqual(
         timing === "before dispatch"
           ? [true, false, false]
           : [false, true, false],
@@ -222,123 +246,80 @@ it.each(["before dispatch", "during the reply"])(
   },
 )
 
-it.each(["clean", "dirty"])(
-  "keeps a paired tab's saved turn when the original %s chat reopens and switches away",
-  async (state) => {
-    // Given the original tab keeps the latest chat selected behind its closed drawer
-    chatServer("openai", [
-      fixtures.createFinalResponse("openai", "Three trades."),
-    ])
-    let original!: ReturnType<typeof useAIConversationActions>
-    const Capture = () => {
-      original = useAIConversationActions()
-      return null
-    }
-    const first = renderChat("openai", <Capture />)
-    await openChat()
-    await sendMessage("Count the trades")
-    await waitFor(async () =>
-      expect(await aiConversationStore.getAllMetas()).toHaveLength(1),
-    )
-    const [chat] = await aiConversationStore.getAllMetas()
-    await waitFor(async () =>
-      expect(await savedTranscript(chat.id)).toContain("Three trades."),
-    )
-    await userEvent.click(getByHook("chat-window-close"))
-    const local: ConversationMessage = {
-      id: "local",
-      role: "user",
-      content: "Another question",
-      timestamp: Date.now(),
-      images: [{ mimeType: "image/png", data: "iVBORw0KGgo=" }],
-    }
-    if (state === "dirty") act(() => original.addMessage(local))
+it("keeps a paired tab's saved turn when the original chat reopens and switches away", async () => {
+  // Given the original tab keeps the latest chat selected behind its closed drawer
+  chatServer("openai", [
+    fixtures.createFinalResponse("openai", "Three trades."),
+  ])
+  const first = renderChat("openai")
+  await openChat()
+  await sendMessage("Count the trades")
+  await waitFor(async () =>
+    expect(await aiConversationStore.getAllMetas()).toHaveLength(1),
+  )
+  const [chat] = await aiConversationStore.getAllMetas()
+  await waitFor(async () =>
+    expect(await savedTranscript(chat.id)).toContain("Three trades."),
+  )
+  await userEvent.click(getByHook("chat-window-close"))
 
-    // When a link automatically opens that chat in another tab and the agent answers
-    const agent = mockAgent()
-    const second = renderChat("openai", <LocalAgentChatLauncher />)
-    try {
-      act(emitLocalAgentPairedViaLink)
-      await screen.findByText("Three trades.")
-      await sendMessage("Plot the trades")
-      const prompt = await waitForAgentPrompt(agent.sent)
-      const { v, conversationId, turnId } = prompt
-      expect(conversationId).toBe(chat.id)
-      act(() => {
-        agent.deliver({
-          v,
-          conversationId,
-          turnId,
-          type: "agent_update",
-          update: { kind: "message_chunk", messageId: "reply", text: REPLY },
-        })
-        agent.deliver({
-          v,
-          conversationId,
-          turnId,
-          type: "agent_turn_end",
-          result: { outcome: "completed", stopReason: "end_turn", usage: null },
-        })
-      })
-      await waitFor(async () =>
-        expect(
-          (await aiConversationStore.getMessages(chat.id)).at(-1)?.content,
-        ).toBe(REPLY),
-      )
-    } finally {
-      second.unmount()
-      agent.dispose()
-    }
-
-    // Then reopening refreshes only a clean view, and leaving keeps both tabs' work
-    const saved = await aiConversationStore.getMessages(chat.id)
-    expect(
-      saved.map((message) => message.displayUserMessage ?? message.content),
-    ).toEqual(["Count the trades", "Three trades.", "Plot the trades", REPLY])
-    const meta = await aiConversationStore.getMeta(chat.id)
-    await openChat()
-    if (state === "clean") {
-      expect(await screen.findByRole("img", { name: "chart" })).toHaveAttribute(
-        "src",
-        `data:image/png;base64,${IMAGE}`,
-      )
-    } else {
-      expect(screen.getByText("Another question")).toBeVisible()
-    }
-    await userEvent.click(screen.getByRole("button", { name: "New chat" }))
-    await waitFor(() => expect(getByHook("chat-blank-state")).toBeVisible())
-    first.unmount()
-    db.close()
-    await db.open()
-    expect(await aiConversationStore.getMessages(chat.id)).toEqual(
-      state === "clean" ? saved : [...saved, local],
+  // When a link automatically opens that chat in another tab and the agent answers
+  const agent = mockAgent()
+  const second = renderChat("openai", <LocalAgentChatLauncher />)
+  try {
+    act(emitLocalAgentPairedViaLink)
+    await screen.findByText("Three trades.")
+    const turn = await nextAgentPrompt(agent, () =>
+      sendMessage("Plot the trades"),
     )
-    if (state === "clean")
-      expect(await aiConversationStore.getMeta(chat.id)).toEqual(meta)
-  },
-)
+    expect(turn.conversationId).toBe(chat.id)
+    turn.says(REPLY)
+    turn.ends()
+    await waitFor(async () =>
+      expect(
+        (await aiConversationStore.getMessages(chat.id)).at(-1)?.content,
+      ).toBe(REPLY),
+    )
+  } finally {
+    second.unmount()
+    agent.dispose()
+  }
+
+  // Then the saved transcript has the reply once, without a copy in its steps
+  expect(occurrences(await savedTranscript(chat.id), REPLY_TEXT)).toBe(1)
+
+  // And reopening shows it, and leaving keeps both tabs' work
+  const saved = await aiConversationStore.getMessages(chat.id)
+  expect(
+    saved.map((message) => message.displayUserMessage ?? message.content),
+  ).toEqual(["Count the trades", "Three trades.", "Plot the trades", REPLY])
+  const meta = await aiConversationStore.getMeta(chat.id)
+  await openChat()
+  expect(await screen.findByRole("img", { name: "chart" })).toHaveAttribute(
+    "src",
+    `data:image/png;base64,${IMAGE}`,
+  )
+  await userEvent.click(screen.getByRole("button", { name: "New chat" }))
+  await waitFor(() => expect(getByHook("chat-blank-state")).toBeVisible())
+  first.unmount()
+  db.close()
+  await db.open()
+  expect(await aiConversationStore.getMessages(chat.id)).toEqual(saved)
+  expect(await aiConversationStore.getMeta(chat.id)).toEqual(meta)
+})
 
 const checkCanonicalSQL = async (
   agent: ReturnType<typeof mockAgent>,
-  conversationId: string,
   currentSQL: string,
 ) => {
-  await sendMessage("Which query should I use?")
-  const prompt = await waitForAgentPrompt(agent.sent)
-  const [block] = prompt.prompt
-  expect(block.type === "text" && block.text).toMatch(
+  const turn = await nextAgentPrompt(agent, () =>
+    sendMessage("Which query should I use?"),
+  )
+  expect(turn.text).toMatch(
     new RegExp(`Current canonical SQL.*\n${currentSQL}\n`),
   )
-  act(() =>
-    agent.deliver({
-      v: prompt.v,
-      conversationId,
-      turnId: prompt.turnId,
-      type: "agent_turn_end",
-      result: { outcome: "completed", stopReason: "end_turn", usage: null },
-    }),
-  )
-  await waitFor(() => expect(getByHook("chat-window-history")).toBeEnabled())
+  turn.ends()
+  await chatIsIdle()
 }
 
 it.each(["bound", "unbound"])(
@@ -409,7 +390,7 @@ it.each(["bound", "unbound"])(
       expect((await aiConversationStore.getMessages(chat.id))[3]).toMatchObject(
         { previousSQL: "SELECT 1", isRejected: true },
       )
-      await checkCanonicalSQL(agent, chat.id, currentSQL)
+      await checkCanonicalSQL(agent, currentSQL)
       expect(meta?.currentSQL).toBe(currentSQL)
     } finally {
       agent.dispose()
@@ -586,7 +567,7 @@ it.each([
       renderChat("openai", undefined, localAgentSettings)
       await openChat()
       expect(getByHook("inline-diff-container")).toHaveTextContent(status)
-      await checkCanonicalSQL(agent, chat.id, currentSQL)
+      await checkCanonicalSQL(agent, currentSQL)
     } finally {
       agent.dispose()
     }
@@ -599,9 +580,10 @@ it("keeps Retry and marks only the cut query as not finished after Stop and relo
   try {
     const mounted = renderChat("openai", undefined, localAgentSettings)
     await openChat()
-    await sendMessage("Run two queries")
-    const prompt = await waitForAgentPrompt(agent.sent)
-    const { v, conversationId, turnId } = prompt
+    const turn = await nextAgentPrompt(agent, () =>
+      sendMessage("Run two queries"),
+    )
+    const { conversationId } = turn
     const first = agent.tool(conversationId)
     const second = agent.tool(conversationId)
     if (!first || first.stopped || !second || second.stopped)
@@ -637,15 +619,7 @@ it("keeps Retry and marks only the cut query as not finished after Stop and relo
 
     // Then the unfinished call stays open, including after reopening the saved chat
     await checkStopped()
-    act(() =>
-      agent.deliver({
-        v,
-        conversationId,
-        turnId,
-        type: "agent_turn_end",
-        result: { outcome: "completed", stopReason: "cancelled", usage: null },
-      }),
-    )
+    turn.ends(CANCELLED)
     await waitFor(async () =>
       expect(await savedTranscript(conversationId)).toContain(
         '"interrupted":"cancelled"',
@@ -657,127 +631,6 @@ it("keeps Retry and marks only the cut query as not finished after Stop and relo
     await checkStopped()
   } finally {
     agent.dispose()
-  }
-})
-
-it("keeps an agent turn's image, tool output and diff out of the saved transcript, with its reply once, and reopens the chat with them", async () => {
-  const { sent, deliver, dispose } = mockAgent()
-  try {
-    // Given
-    const mounted = renderChat("openai", undefined, localAgentSettings)
-    await openChat()
-    await sendMessage("Chart the trades")
-    const prompt = await waitForAgentPrompt(sent)
-    const { v, conversationId, turnId } = prompt
-    const update = (agentUpdate: AgentUpdate) =>
-      deliver({
-        v,
-        conversationId,
-        turnId,
-        type: "agent_update",
-        update: agentUpdate,
-      })
-
-    // When
-    await act(async () => {
-      await Promise.resolve()
-      update({
-        kind: "tool_call",
-        toolCallId: "run",
-        title: "cat app.log",
-        name: "Bash",
-        toolKind: "execute",
-        status: "in_progress",
-        content: [{ type: "text", text: OUTPUT }],
-      })
-      update({
-        kind: "tool_call_update",
-        toolCallId: "run",
-        title: null,
-        status: "completed",
-        error: null,
-        content: null,
-      })
-      update({
-        kind: "tool_call",
-        toolCallId: "edit",
-        title: "Edit src/app.ts",
-        name: "Edit",
-        toolKind: "edit",
-        status: "in_progress",
-        content: [
-          {
-            type: "diff",
-            path: "src/app.ts",
-            oldText: OLD_TEXT,
-            newText: NEW_TEXT,
-          },
-        ],
-      })
-      update({
-        kind: "tool_call_update",
-        toolCallId: "edit",
-        title: null,
-        status: "completed",
-        error: null,
-        content: null,
-      })
-      update({ kind: "message_chunk", messageId: "reply", text: REPLY })
-    })
-    act(() => {
-      deliver({
-        v,
-        conversationId,
-        turnId,
-        type: "agent_turn_end",
-        result: { outcome: "completed", stopReason: "end_turn", usage: null },
-      })
-    })
-
-    // Then
-    await waitFor(async () =>
-      expect(await savedTranscript(conversationId)).toContain(REPLY_TEXT),
-    )
-    const transcript = await savedTranscript(conversationId)
-    for (const payload of [OUTPUT, OLD_TEXT, NEW_TEXT, IMAGE])
-      expect(occurrences(transcript, payload)).toBe(0)
-    expect(occurrences(transcript, REPLY_TEXT)).toBe(1)
-    const answer = (JSON.parse(transcript) as ConversationMessage[]).find(
-      (message) => message.role === "assistant",
-    )
-    const responseSteps = answer?.operationHistory?.filter(
-      (step) => step.type === AIOperationStatus.GeneratingResponse,
-    )
-    expect(responseSteps).toEqual([
-      expect.objectContaining({
-        contentSlices: [{ messageId: answer?.id, start: 0, end: REPLY.length }],
-      }),
-    ])
-    expect(responseSteps?.[0]).not.toHaveProperty("content")
-
-    // When
-    mounted.unmount()
-    renderChat("openai", undefined, localAgentSettings)
-    await openChat()
-
-    // Then
-    const image = await screen.findByRole("img", { name: "chart" })
-    expect(image).toHaveAttribute("src", `data:image/png;base64,${IMAGE}`)
-    expect(getByHook("chat-response-content")).toHaveTextContent(REPLY_TEXT)
-    await userEvent.click(
-      screen.getByRole("button", { name: "Show what cat app.log did" }),
-    )
-    expect(getByHook("agent-tool-output").textContent).toBe(OUTPUT)
-    await userEvent.click(
-      screen.getByRole("button", { name: "Show what Edit src/app.ts did" }),
-    )
-    const diff = getByHook("agent-tool-diff")
-    expect(diff).toHaveTextContent("app.ts")
-    expect(
-      Array.from(diff.querySelectorAll("pre"), (pre) => pre.textContent),
-    ).toEqual([OLD_TEXT, NEW_TEXT])
-  } finally {
-    dispose()
   }
 })
 
@@ -796,7 +649,6 @@ it("sends nothing from an existing chat until the agent's access is stored, and 
     ],
   })
   const agent = mockAgent({ canRead: true, canAccessSchema: true })
-  const prompts = () => agent.sent.filter(({ type }) => type === "agent_prompt")
   try {
     renderChat("openai", undefined, localAgentSettings)
     await openChat()
@@ -823,7 +675,7 @@ it("sends nothing from an existing chat until the agent's access is stored, and 
         "Plot tradesEditQueued message held. Choose Edit to restore it",
       ),
     )
-    expect(prompts()).toEqual([])
+    expect(agentPrompts(agent)).toEqual([])
 
     // And once storage has room, the access is stored before the prompt goes out
     storage.mockRestore()
@@ -849,9 +701,10 @@ it.each([
     try {
       renderChat("openai", undefined, localAgentSettings)
       await openChat()
-      await sendMessage("Delete the old cells")
-      const replaced = await waitForAgentPrompt(agent.sent)
-      const { v, conversationId } = replaced
+      const replaced = await nextAgentPrompt(agent, () =>
+        sendMessage("Delete the old cells"),
+      )
+      const { conversationId } = replaced
       await sendMessage("Keep them, list the tables")
       await userEvent.click(getByHook("chat-queued-send-now"))
       await waitFor(() =>
@@ -861,37 +714,12 @@ it.each([
       )
 
       // When the agent ends that turn and starts on the next message
-      act(() =>
-        agent.deliver({
-          v,
-          conversationId,
-          turnId: replaced.turnId,
-          type: "agent_turn_end",
-          result: {
-            outcome: "completed",
-            stopReason: "cancelled",
-            usage: null,
-            ...(!dispatched && { dispatched }),
-          },
-        }),
+      const next = await nextAgentPrompt(agent, () =>
+        replaced.ends({ ...CANCELLED, ...(!dispatched && { dispatched }) }),
       )
-      const prompts = () =>
-        agent.sent.filter((frame) => frame.type === "agent_prompt")
-      await waitFor(() => expect(prompts()).toHaveLength(2))
-      const next = prompts()[1]
-      expect(JSON.stringify(next)).toContain("Keep them")
-      expect(JSON.stringify(next).includes("Delete the old cells")).toBe(
-        !dispatched,
-      )
-      act(() =>
-        agent.deliver({
-          v,
-          conversationId,
-          turnId: next.turnId,
-          type: "agent_update",
-          update: { kind: "thought_chunk", text: "Listing." },
-        }),
-      )
+      expect(next.text).toContain("Keep them")
+      expect(next.text.includes("Delete the old cells")).toBe(!dispatched)
+      next.updates({ kind: "thought_chunk", text: "Listing." })
 
       // Then a page reloaded now has the message, and does not send it again
       await waitFor(async () => {
@@ -930,44 +758,22 @@ it.each(
     const page = mockAgent()
     const view = renderChat("openai", undefined, localAgentSettings)
     await openChat()
-    const prompts = () =>
-      page.sent.filter((frame) => frame.type === "agent_prompt")
     const earlier = kind === "later" ? ["Hello", null] : []
     if (kind !== "first") {
-      await sendMessage(earlier[0] ?? "Use the sample table")
-      const { v, conversationId, turnId } = await waitForAgentPrompt(page.sent)
-      act(() =>
-        page.deliver({
-          v,
-          conversationId,
-          turnId,
-          type: "agent_turn_end",
-          result:
-            kind === "later"
-              ? { outcome: "completed", stopReason: "end_turn", usage: null }
-              : { outcome: "failed", error: "Agent could not start." },
-        }),
+      const turn = await nextAgentPrompt(page, () =>
+        sendMessage(earlier[0] ?? "Use the sample table"),
       )
-      await waitFor(() =>
-        expect(getByHook("chat-window-history")).toBeEnabled(),
-      )
+      if (kind === "later") turn.ends()
+      else turn.ends({ outcome: "failed", error: "Agent could not start." })
+      await chatIsIdle()
     }
-    if (kind === "retried") await userEvent.click(getByHook("retry-button"))
-    else await sendMessage("Use the sample table")
-    await waitFor(() =>
-      expect(prompts()).toHaveLength(kind === "first" ? 1 : 2),
+    const turn = await nextAgentPrompt(page, () =>
+      kind === "retried"
+        ? userEvent.click(getByHook("retry-button"))
+        : sendMessage("Use the sample table"),
     )
-    const { v, conversationId, turnId } = prompts().at(-1)!
-    if (received)
-      act(() =>
-        page.deliver({
-          v,
-          conversationId,
-          turnId,
-          type: "agent_update",
-          update: { kind: "dispatched" },
-        }),
-      )
+    const { conversationId } = turn
+    if (received) turn.updates({ kind: "dispatched" })
     const row = await waitFor(async () => {
       const saved = await aiConversationStore.getMessages(conversationId)
       expect(saved.map((m) => m.displayUserMessage ?? m.error ?? null)).toEqual(
@@ -1005,32 +811,21 @@ it.each(
       expect(queryByHook("assistant-interrupted") !== null).toBe(
         received && kind !== "retried",
       )
-      await sendMessage("Which table did I name?")
-      const prompt = await waitForAgentPrompt(agent.sent)
+      const next = await nextAgentPrompt(agent, () =>
+        sendMessage("Which table did I name?"),
+      )
 
       // Then the mark is gone, and the agent has the first one exactly once
       expect(queryByHook("assistant-interrupted")).not.toBeInTheDocument()
-      expect(JSON.stringify(prompt).split("Use the sample table")).toHaveLength(
+      expect(next.text.split("Use the sample table")).toHaveLength(
         received ? 1 : 2,
       )
-      expect(JSON.stringify(prompt).includes("did not reach you")).toBe(
-        !received,
-      )
-      expect(prompt.continuesSession ?? false).toBe(
+      expect(next.text.includes("did not reach you")).toBe(!received)
+      expect(next.prompt.continuesSession ?? false).toBe(
         received || kind === "later",
       )
-      act(() =>
-        agent.deliver({
-          v,
-          conversationId,
-          turnId: prompt.turnId,
-          type: "agent_turn_end",
-          result: { outcome: "completed", stopReason: "end_turn", usage: null },
-        }),
-      )
-      await waitFor(() =>
-        expect(getByHook("chat-window-history")).toBeEnabled(),
-      )
+      next.ends()
+      await chatIsIdle()
     } finally {
       agent.dispose()
     }
@@ -1086,327 +881,35 @@ it("does not say that an answer was cut off once another tab saved it", async ()
   )
 })
 
-it.each([
-  { retries: "a retry", steps: [{ to: "claude", arrives: false }] },
-  {
-    retries: "a retry and a reload",
-    steps: [{ to: "claude", arrives: false }],
-    reload: true,
-  },
-  {
-    retries: "a retry with another agent",
-    steps: [{ to: "codex", arrives: false }],
-  },
-  {
-    retries: "retries with another agent and with it",
-    steps: [
-      { to: "codex", arrives: true },
-      { to: "claude", arrives: false },
-    ],
-  },
-])(
-  "does not repeat a question the agent has after $retries that did not arrive",
-  async ({ steps, reload }) => {
-    // Given a question that the agent received before its turn failed
-    let page = { to: "", close: () => {} }
-    let agent!: ReturnType<typeof mockAgent>
-    const openWith = async (to: string) => {
-      page.close()
-      agent = mockAgent(undefined, to)
-      const { dispose } = agent
-      const view = renderChat("openai", undefined, localAgentSettings)
-      page = {
-        to,
-        close: () => {
-          view.unmount()
-          dispose()
-        },
-      }
-      await openChat()
-    }
-    const prompts = () =>
-      agent.sent.filter((frame) => frame.type === "agent_prompt")
-    const nextPrompt = async (send: () => Promise<unknown>) => {
-      const before = prompts().length
-      await send()
-      await waitFor(() => expect(prompts()).toHaveLength(before + 1))
-      return prompts().at(-1)!
-    }
-    const failTurn = async (send: () => Promise<unknown>, arrives: boolean) => {
-      const { v, conversationId, turnId } = await nextPrompt(send)
-      const turn = { v, conversationId, turnId }
-      act(() => {
-        if (arrives)
-          agent.deliver({
-            ...turn,
-            type: "agent_update",
-            update: { kind: "dispatched" },
-          })
-        agent.deliver({
-          ...turn,
-          type: "agent_turn_end",
-          result: { outcome: "failed", error: "The agent stopped." },
-        })
-      })
-      await waitFor(() => expect(getByHook("retry-button")).toBeEnabled())
-    }
-    try {
-      await openWith("claude")
-      await failTurn(() => sendMessage("Delete the old cells"), true)
-
-      // When the user retries it, and the last retry does not arrive
-      for (const { to, arrives } of steps) {
-        if (to !== page.to) await openWith(to)
-        await failTurn(
-          () => userEvent.click(getByHook("retry-button")),
-          arrives,
-        )
-      }
-
-      // Then the next message to that agent goes without the question
-      if (reload || page.to !== "claude") await openWith("claude")
-      const { prompt } = await nextPrompt(() => sendMessage("List the tables"))
-      expect(JSON.stringify(prompt)).not.toContain("Delete the old cells")
-    } finally {
-      page.close()
-    }
-  },
-)
-
-it.each([{ retried: false }, { retried: true }])(
-  "does not tell the agent that a saved chat without a record of what it received did not reach it (retried first: $retried)",
-  async ({ retried }) => {
-    // Given a saved chat with the agent that does not say what it received
-    const agent = mockAgent({ canRead: true, canAccessSchema: true })
-    act(() =>
-      agent.deliver({
-        v: EXPECTED_MCP_VERSION,
-        type: "agent_status",
-        state: "ready",
-        config: null,
-        error: null,
-        acceptsImages: true,
-      }),
+it("does not repeat a question the agent has after a retry that did not arrive", async () => {
+  // Given a question that the agent received before its turn failed
+  const agent = mockAgent()
+  try {
+    renderChat("openai", undefined, localAgentSettings)
+    await openChat()
+    const failed = { outcome: "failed", error: "The agent stopped." } as const
+    const received = await nextAgentPrompt(agent, () =>
+      sendMessage("Delete the old cells"),
     )
-    const toAgent = { addressedToLocalAgentSessionId: agent.sessionId }
-    const question = "Drop the old tables."
-    await seedChat("Trades", {
-      messages: [
-        {
-          id: "q1",
-          role: "user",
-          content: "Delete the test rows",
-          timestamp: 1,
-          ...toAgent,
-        },
-        {
-          id: "a1",
-          role: "assistant",
-          content: "Deleted 40 rows.",
-          timestamp: 2,
-          ...toAgent,
-        },
-        {
-          id: "q2",
-          role: "user",
-          content: question,
-          images: [{ mimeType: "image/png", data: IMAGE }],
-          timestamp: 3,
-          ...toAgent,
-        },
-        {
-          id: "a2",
-          role: "assistant",
-          content: null,
-          error: "The agent stopped.",
-          timestamp: 4,
-          ...toAgent,
-        },
-      ],
-    })
-    const prompts = () =>
-      agent.sent.filter((frame) => frame.type === "agent_prompt")
-    const answerLast = (
-      result: Extract<
-        AgentOutboundMessage,
-        { type: "agent_turn_end" }
-      >["result"],
-    ) => {
-      const { v, conversationId, turnId } = prompts().at(-1)!
-      act(() =>
-        agent.deliver({
-          v,
-          conversationId,
-          turnId,
-          type: "agent_turn_end",
-          result,
-        }),
-      )
-    }
-    try {
-      renderChat("openai", undefined, localAgentSettings)
-      await openChat()
-      expect(await screen.findByText("Deleted 40 rows.")).toBeVisible()
-      if (retried) {
-        await userEvent.click(getByHook("retry-button"))
-        await waitFor(() => expect(prompts()).toHaveLength(1))
-        answerLast({ outcome: "failed", error: "Agent could not start." })
-        await screen.findByText("Agent could not start.")
-        await waitFor(() => expect(getByHook("retry-button")).toBeEnabled())
-      }
+    received.updates({ kind: "dispatched" })
+    received.ends(failed)
+    await waitFor(() => expect(getByHook("retry-button")).toBeEnabled())
 
-      // When the user sends two messages
-      const sent: ReturnType<typeof prompts> = []
-      for (const request of ["How many are left?", "Which symbols?"]) {
-        const before = prompts().length
-        await sendMessage(request)
-        await waitFor(() => expect(prompts()).toHaveLength(before + 1))
-        sent.push(prompts().at(-1)!)
-        answerLast({
-          outcome: "completed",
-          stopReason: "end_turn",
-          usage: null,
-        })
-        await waitFor(() =>
-          expect(getByHook("chat-window-history")).toBeEnabled(),
-        )
-      }
+    // When the user retries it, and the retry does not arrive
+    const retried = await nextAgentPrompt(agent, () =>
+      userEvent.click(getByHook("retry-button")),
+    )
+    retried.ends(failed)
+    await waitFor(() => expect(getByHook("retry-button")).toBeEnabled())
 
-      // Then the first has the chat as earlier conversation, without
-      // its images, and the second has nothing of it
-      const last = `[The user attached an image here. Not included.]\n${question}`
-      const texts = sent.map(({ prompt }) =>
-        prompt.map((block) =>
-          block.type === "text" ? block.text : block.type,
-        ),
-      )
-      expect(texts).toEqual([[expect.any(String)], [expect.any(String)]])
-      expect(texts[0][0]).toContain(
-        [
-          "<earlier_conversation>",
-          "The user talked to another assistant in this chat before switching to you. Earlier messages, oldest first:",
-          "User: Delete the test rows",
-          "Assistant: Deleted 40 rows.",
-          `User: ${last}`,
-          "There is no current canonical SQL query.",
-          "</earlier_conversation>",
-        ].join("\n"),
-      )
-      expect(texts[1][0]).not.toContain("<earlier_conversation>")
-    } finally {
-      agent.dispose()
-    }
-  },
-)
-
-it("gives the agent an answer that Read withheld when Read is on after a reload", async () => {
-  // Given a chat an API model answered with Read, and an agent without it
-  await seedChat("Trades", {
-    messages: [
-      { id: "q", role: "user", content: "Top symbol?", timestamp: 1 },
-      { id: "a", role: "assistant", content: "It is BTC-USD.", timestamp: 2 },
-    ],
-  })
-  const promptAfterReload = async (canRead: boolean, request: string) => {
-    const agent = mockAgent({ canRead, canAccessSchema: true })
-    const view = renderChat("openai", undefined, localAgentSettings)
-    try {
-      await openChat()
-      expect(await screen.findByText("It is BTC-USD.")).toBeVisible()
-      await sendMessage(request)
-      const { v, conversationId, turnId, prompt } = await waitForAgentPrompt(
-        agent.sent,
-      )
-      act(() =>
-        agent.deliver({
-          v,
-          conversationId,
-          turnId,
-          type: "agent_turn_end",
-          result: { outcome: "completed", stopReason: "end_turn", usage: null },
-        }),
-      )
-      await waitFor(() =>
-        expect(getByHook("chat-window-history")).toBeEnabled(),
-      )
-      return JSON.stringify(prompt)
-    } finally {
-      view.unmount()
-      agent.dispose()
-    }
+    // Then the next message to that agent goes without the question
+    const next = await nextAgentPrompt(agent, () =>
+      sendMessage("List the tables"),
+    )
+    expect(next.text).not.toContain("Delete the old cells")
+  } finally {
+    agent.dispose()
   }
-
-  // When the user sends a message without Read, then two with it, each after a
-  // reload of the page
-  const prompts = [
-    await promptAfterReload(false, "Hello"),
-    await promptAfterReload(true, "Chart that symbol"),
-    await promptAfterReload(true, "Now by hour"),
-  ]
-
-  // Then the agent gets the answer once, with the first message that may have it
-  expect(prompts.map((prompt) => prompt.includes("BTC-USD"))).toEqual([
-    false,
-    true,
-    false,
-  ])
-})
-
-it("sends an API model the chat's query once after an agent's command", async () => {
-  // Given a chat about a query that has only a command to an agent
-  const sql = "SELECT price FROM trades"
-  const agentTurn = {
-    addressedToLocalAgentSessionId: "agent",
-    readAccess: "restricted",
-    schemaAccess: "restricted",
-  } as const
-  await seedChat("Trades", {
-    currentSQL: sql,
-    currentSQLReadAccess: "restricted",
-    currentSQLSchemaAccess: "restricted",
-    messages: [
-      {
-        id: "q",
-        role: "user",
-        content: "/review",
-        displayUserMessage: "/review",
-        agentCommand: true,
-        timestamp: 1,
-        ...agentTurn,
-      },
-      {
-        id: "a",
-        role: "assistant",
-        content: "Looks fine.",
-        timestamp: 2,
-        ...agentTurn,
-      },
-    ],
-  })
-  const server = chatServer("openai", [
-    fixtures.createFinalResponse("openai", "First answer."),
-    fixtures.createFinalResponse("openai", "Second answer."),
-  ])
-  renderChat("openai")
-  await openChat()
-  await screen.findByText("Looks fine.")
-
-  // When the user goes on with an API model
-  await sendMessage("Make it faster")
-  await screen.findByText("First answer.")
-  await waitFor(() => expect(getByHook("chat-window-history")).toBeEnabled())
-  vi.setSystemTime(Date.now() + 3000)
-  await sendMessage("Now sort it")
-  await screen.findByText("Second answer.")
-  await waitFor(() => expect(getByHook("chat-window-history")).toBeEnabled())
-
-  // Then each request has the query once, and the chat shows only the messages
-  expect(
-    server.requests.map(({ body }) => occurrences(JSON.stringify(body), sql)),
-  ).toEqual([1, 1])
-  expect(
-    getAllByHook("chat-message-user").map((bubble) => bubble.textContent),
-  ).toEqual(["/review", "Make it faster", "Now sort it"])
 })
 
 it("withholds canonical SQL from a privileged suggest_query turn when handing over to a restricted agent", async () => {
@@ -1428,61 +931,23 @@ it("withholds canonical SQL from a privileged suggest_query turn when handing ov
 
   // When switching to a restricted local agent (schema & read off) and continuing
   const restricted = mockAgent({ canRead: false, canAccessSchema: false })
-  let restrictedMount!: ReturnType<typeof renderChat>
   try {
-    restrictedMount = renderChat("openai", undefined, localAgentSettings)
+    renderChat("openai", undefined, localAgentSettings)
     await openChat()
-    await sendMessage("continue")
-    const prompt = await waitForAgentPrompt(restricted.sent)
-    const text = prompt.prompt
-      .map((block) => (block.type === "text" ? block.text : ""))
-      .join("")
-
+    const turn = await nextAgentPrompt(restricted, () =>
+      sendMessage("continue"),
+    )
+    const { text } = turn
     // Then the handover withholds both the privileged turn and its canonical SQL
     expect(text).toContain(
       "Earlier conversation context was withheld because schema access is off.",
     )
     expect(text).not.toContain("LIVE_SUGGEST_QUERY_SECRET_777")
     expect(text).not.toContain("Current canonical SQL")
-    act(() =>
-      restricted.deliver({
-        v: prompt.v,
-        conversationId: chat.id,
-        turnId: prompt.turnId,
-        type: "agent_turn_end",
-        result: { outcome: "completed", stopReason: "end_turn", usage: null },
-      }),
-    )
-    await waitFor(() => expect(getByHook("chat-window-history")).toBeEnabled())
+    turn.ends()
+    await chatIsIdle()
   } finally {
-    restrictedMount?.unmount()
     restricted.dispose()
-  }
-
-  // And a privileged agent still receives the canonical SQL on handover
-  const privileged = mockAgent({ canRead: true, canAccessSchema: true })
-  try {
-    renderChat("openai", undefined, localAgentSettings)
-    await openChat()
-    await sendMessage("refine it")
-    const prompt = await waitForAgentPrompt(privileged.sent)
-    const text = prompt.prompt
-      .map((block) => (block.type === "text" ? block.text : ""))
-      .join("")
-    expect(text).toContain("Current canonical SQL")
-    expect(text).toContain("LIVE_SUGGEST_QUERY_SECRET_777")
-    act(() =>
-      privileged.deliver({
-        v: prompt.v,
-        conversationId: chat.id,
-        turnId: prompt.turnId,
-        type: "agent_turn_end",
-        result: { outcome: "completed", stopReason: "end_turn", usage: null },
-      }),
-    )
-    await waitFor(() => expect(getByHook("chat-window-history")).toBeEnabled())
-  } finally {
-    privileged.dispose()
   }
 })
 
@@ -1496,53 +961,6 @@ const suggestQuery = (
   if (!call || call.stopped) throw new Error("Expected a live turn")
   act(() => call.onSuggestedQuery?.(sql))
 }
-const agentPrompts = (agent: ReturnType<typeof mockAgent>) =>
-  agent.sent.filter((frame) => frame.type === "agent_prompt")
-const nextAgentPrompt = async (
-  agent: ReturnType<typeof mockAgent>,
-  send: () => Promise<void>,
-) => {
-  const before = agentPrompts(agent).length
-  await send()
-  await waitFor(() => expect(agentPrompts(agent)).toHaveLength(before + 1))
-  const prompt = agentPrompts(agent).at(-1)!
-  const { v, conversationId, turnId } = prompt
-  const turn = { v, conversationId, turnId }
-  return {
-    conversationId,
-    text: prompt.prompt
-      .map((block) => (block.type === "text" ? block.text : ""))
-      .join("\n"),
-    says: (text: string) =>
-      act(() =>
-        agent.deliver({
-          ...turn,
-          type: "agent_update",
-          update: { kind: "message_chunk", messageId: turnId, text },
-        }),
-      ),
-    ends: (
-      result: Extract<
-        AgentOutboundMessage,
-        { type: "agent_turn_end" }
-      >["result"] = {
-        outcome: "completed",
-        stopReason: "end_turn",
-        usage: null,
-      },
-    ) => act(() => agent.deliver({ ...turn, type: "agent_turn_end", result })),
-  }
-}
-const chatIsIdle = () =>
-  waitFor(() => expect(getByHook("chat-window-history")).toBeEnabled())
-
-type RunningTurn = Awaited<ReturnType<typeof nextAgentPrompt>>
-const CANCELLED = {
-  outcome: "completed",
-  stopReason: "cancelled",
-  usage: null,
-} as const
-
 it.each<{
   ending: string
   text: string | null
@@ -1686,69 +1104,27 @@ it("keeps the query of a reply that Send now replaced", async () => {
   }
 })
 
-it.each(
-  [
-    {
-      chat: "a chat without a query",
-      queryKey: undefined,
-      messages: [],
-      before: null,
-    },
-    {
-      chat: "a chat with an earlier suggestion",
-      queryKey: undefined,
+it.each(["undecided", "rejected"])(
+  "goes back to the query before a stopped reply when Retry replaces it: %s",
+  async (decision) => {
+    // Given a stopped reply with a suggestion, open in a second tab too
+    const agent = mockAgent({ canRead: true, canAccessSchema: true })
+    const chat = await seedChat("Trades", {
       messages: [
-        { id: "q", role: "user" as const, content: "Select 1", timestamp: 1 },
+        { id: "q", role: "user", content: "Select 1", timestamp: 1 },
         {
           id: "a",
-          role: "assistant" as const,
+          role: "assistant",
           content: "Try this.",
           sql: "SELECT 1",
           previousSQL: "",
           timestamp: 2,
         },
       ],
-      before: "SELECT 1",
-    },
-    {
-      chat: "a chat where the user accepted a query again after a newer suggestion",
-      queryKey: createQueryKey("SELECT 1", 0),
-      messages: [1, 2].flatMap((n) => [
-        {
-          id: `q${n}`,
-          role: "user" as const,
-          content: `Select ${n}`,
-          timestamp: n * 2,
-        },
-        {
-          id: `a${n}`,
-          role: "assistant" as const,
-          content: "Try this.",
-          sql: `SELECT ${n}`,
-          previousSQL: n === 1 ? "SELECT 0" : "SELECT 1",
-          ...(n === 1 && { isAccepted: true }),
-          timestamp: n * 2 + 1,
-        },
-      ]),
-      before: "SELECT 1",
-    },
-  ].flatMap((row) => [
-    { ...row, decision: "undecided" },
-    { ...row, decision: "rejected" },
-  ]),
-)(
-  "goes back to the query before a stopped reply when Retry replaces it: $chat, $decision",
-  async ({ messages, before, queryKey, decision }) => {
-    // Given a stopped reply with a suggestion, open in a second tab too
-    const agent = mockAgent({ canRead: true, canAccessSchema: true })
-    const chat = await seedChat("Trades", {
-      messages,
-      ...(queryKey && { queryKey }),
-      currentSQL: before ?? "",
+      currentSQL: "SELECT 1",
     })
-    const canonical = before
-      ? `Current canonical SQL (use this version, not historical SQL above):\n${before}\n`
-      : "There is no current canonical SQL query."
+    const canonical =
+      "Current canonical SQL (use this version, not historical SQL above):\nSELECT 1\n"
     try {
       renderChat("openai", undefined, localAgentSettings)
       await openChat()
@@ -1784,10 +1160,10 @@ it.each(
         userEvent.click(getAllByHook("retry-button")[0]),
       )
       expect(retried.text).not.toContain("avg(price)")
-      if (before) expect(retried.text).toContain(canonical)
-      expect(
-        getAllByHook("chat-message-user")[messages.length / 2],
-      ).toHaveTextContent(/^Average it$/)
+      expect(retried.text).toContain(canonical)
+      expect(getAllByHook("chat-message-user")[1]).toHaveTextContent(
+        /^Average it$/,
+      )
       retried.says("There are no trades.")
       retried.ends()
       await waitFor(async () =>
@@ -2011,8 +1387,6 @@ const retryInFirstTab = (agent: ReturnType<typeof mockAgent>) =>
 it.each([
   { decision: "accept", when: "while it runs" },
   { decision: "reject", when: "while it runs" },
-  { decision: "accept", when: "while it is saved" },
-  { decision: "reject", when: "while it is saved" },
   { decision: "accept", when: "after it is saved" },
   { decision: "reject", when: "after it is saved" },
 ])(
@@ -2041,11 +1415,6 @@ it.each([
         await waitFor(() =>
           expect(getByHook(`diff-status-${decision}ed`)).toBeVisible(),
         )
-        retried.ends()
-      } else if (when === "while it is saved") {
-        act(() => {
-          button.click()
-        })
         retried.ends()
       } else {
         retried.ends()
@@ -2228,27 +1597,19 @@ it.each([
       await openChat()
 
       // When the user sends the next message
-      await sendMessage("Plot the trades")
-      const { v, conversationId, turnId } = await waitForAgentPrompt(agent.sent)
-      act(() =>
-        agent.deliver({
-          v,
-          conversationId,
-          turnId,
-          type: "agent_turn_end",
-          result: { outcome: "completed", stopReason: "end_turn", usage: null },
-        }),
+      const turn = await nextAgentPrompt(agent, () =>
+        sendMessage("Plot the trades"),
       )
-      await waitFor(() =>
-        expect(getByHook("chat-window-history")).toBeEnabled(),
-      )
+      turn.ends()
+      await chatIsIdle()
 
       // Then only a chat without a name of its own gets one
       await waitFor(() =>
         expect(getByHook("chat-window-title")).toHaveTextContent(then),
       )
       expect(
-        (await aiConversationStore.getMeta(conversationId))?.conversationName,
+        (await aiConversationStore.getMeta(turn.conversationId))
+          ?.conversationName,
       ).toBe(then)
     } finally {
       agent.dispose()

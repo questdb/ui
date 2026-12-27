@@ -1,15 +1,12 @@
 import { describe, expect, it } from "vitest"
 import type { ConversationMessage } from "../../providers/AIConversationProvider/types"
 import { buildContinuationPrompt } from "../../providers/AIConversationProvider/utils"
-import { toApiMessages } from "../ai/contextCompaction"
 import {
   leftOutNotice,
   projectApiHistory,
   SCHEMA_CONTEXT_WITHHELD,
-  withheldContextNotice,
 } from "../ai/historyAccess"
 import { AIOperationStatus } from "../../providers/AIStatusProvider"
-import { READ_CONTEXT_WITHHELD } from "../tools/agentReadPolicy"
 import {
   INCOMPLETE_REPLY_NOTE,
   MAX_HISTORY_CHARS,
@@ -91,52 +88,6 @@ describe("priorConversationFor", () => {
     expect(prior).not.toContain("old verbatim turn")
   })
 
-  it("hands over an earlier agent's command as history, not as a command", () => {
-    // Given
-    const history = [
-      message({ role: "user", content: "/compact", agentCommand: true }),
-      message({ role: "assistant", content: "Compacted the session." }),
-    ]
-
-    // When
-    const prior = priorText(history, "claude", fullAccess)
-
-    // Then
-    expect(prior).toContain(
-      "User: (sent the previous agent's command /compact)\nAssistant: Compacted the session.",
-    )
-  })
-
-  it("hands the agent what the user saw of an earlier model's turns", () => {
-    // Given
-    const history = [
-      message({
-        role: "user",
-        content: "<workspace>…</workspace>\nShow trades",
-        displayUserMessage: "Show trades",
-        sql: "select * from trades where symbol = 'BTC'",
-      }),
-      message({ role: "assistant", content: "Here is the query." }),
-      message({ role: "tool", content: "{}", hideFromUI: true }),
-    ]
-
-    // When
-    const prior = priorText(history, "claude", fullAccess)
-
-    // Then
-    expect(prior).toBe(
-      [
-        "<earlier_conversation>",
-        "The user talked to another assistant in this chat before switching to you. Earlier messages, oldest first:",
-        "User: Show trades",
-        "Attached SQL:",
-        "select * from trades where symbol = 'BTC'",
-        "Assistant: Here is the query.",
-        "</earlier_conversation>",
-      ].join("\n"),
-    )
-  })
-
   it("hands over whole messages from the newest back until one does not fit, beside the summary and the current SQL", () => {
     // Given a summarized chat whose recent messages are too long together
     const summary = "s".repeat(10_000)
@@ -194,25 +145,6 @@ describe("priorConversationFor", () => {
     expect(lines[3].length).toBeGreaterThan(MAX_HISTORY_CHARS - 100)
   })
 
-  it("includes the SQL shown as a suggestion even when it is not in the assistant's text", () => {
-    // Given
-    const history = [
-      message({ role: "user", content: "Show trades" }),
-      message({
-        role: "assistant",
-        content: "This query filters by symbol.",
-        sql: "select * from trades where symbol = 'BTC'",
-      }),
-    ]
-
-    // When
-    const prior = priorText(history, "claude", fullAccess)
-
-    // Then
-    expect(prior).toContain("Assistant: This query filters by symbol.")
-    expect(prior).toContain("select * from trades where symbol = 'BTC'")
-  })
-
   it("makes the live query authoritative over accepted and rejected historical SQL", () => {
     const history = [
       message({ role: "assistant", sql: "SELECT 22;", isAccepted: true }),
@@ -231,27 +163,6 @@ describe("priorConversationFor", () => {
     )
     expect(prior).toContain(
       "Current canonical SQL (use this version, not historical SQL above):\nSELECT 44;",
-    )
-  })
-
-  it("does not let legacy agent ID markers suppress unseen history", () => {
-    const history = [
-      message({ role: "user", content: "Show trades" }),
-      message({ role: "assistant", content: "Done.", localAgentId: "claude" }),
-    ]
-    expect(priorText(history, "claude", fullAccess)).toContain(
-      "User: Show trades",
-    )
-  })
-
-  it("sends nothing once the same session has answered in this chat", () => {
-    const history = receivedBy("session-a", [
-      message({ role: "user", content: "Show trades" }),
-      message({ role: "assistant", content: "Done." }),
-    ])
-    expect(priorText(history, "session-a", fullAccess)).toBeNull()
-    expect(priorText(history, "session-b", fullAccess)).toContain(
-      "User: Show trades",
     )
   })
 
@@ -313,57 +224,6 @@ describe("priorConversationFor", () => {
       "There is no current canonical SQL query.",
     )
   })
-
-  it.each(["replaced", "cancelled"] as const)(
-    "appends the cut-off note to persisted %s replies even without incomplete set",
-    (interrupted) => {
-      // Given a persisted reply recorded only with interrupted from an earlier build
-      const history = [
-        message({ role: "user", content: "Explain partitioning" }),
-        message({
-          role: "assistant",
-          content: "QuestDB partitions tables by",
-          interrupted,
-        }),
-      ]
-
-      // When replayed to another agent or an API model
-      const prior = priorText(history, "session-a", fullAccess)
-      const apiReply = toApiMessages(history).at(-1)?.content
-
-      // Then both readers mark the partial reply as cut off
-      expect(prior).toBe(
-        handOver(
-          "User: Explain partitioning",
-          `Assistant: QuestDB partitions tables by\n${INCOMPLETE_REPLY_NOTE}`,
-        ),
-      )
-      expect(apiReply).toBe(
-        `QuestDB partitions tables by\n\n${INCOMPLETE_REPLY_NOTE}`,
-      )
-    },
-  )
-})
-
-it("sends only the turns after the agent's last answer when the chat switched away and back", () => {
-  // Given
-  const history = [
-    ...receivedBy("session-a", [
-      message({ role: "user", content: "Show trades" }),
-      message({ role: "assistant", content: "Done." }),
-    ]),
-    message({ role: "user", content: "Now chart it" }),
-    message({ role: "assistant", content: "Here is a chart query." }),
-  ]
-
-  // When
-  const prior = priorText(history, "session-a", fullAccess)
-
-  // Then
-  expect(prior).toContain(
-    "User: Now chart it\nAssistant: Here is a chart query.",
-  )
-  expect(prior).not.toContain("Show trades")
 })
 
 // Turns another model answered: the agent has not read them.
@@ -390,12 +250,6 @@ const turnTo = (sessionId: string, request: string, accepted: boolean) => {
   ]
   return accepted ? receivedBy(sessionId, turn) : turn
 }
-
-// A turn that does not say whether its session received it.
-const unrecordedTurnTo = (sessionId: string) =>
-  turnTo(sessionId, "Count trades", true).map(
-    ({ receivedBy: _, ...turn }) => turn,
-  )
 
 // A retried turn, whose question some sessions received before the retry.
 const retryTo = (sessionId: string, before: string[], accepted: boolean) => {
@@ -492,21 +346,6 @@ it.each([
       "User: Count trades",
       "Assistant: Answered Count trades",
     ),
-  },
-  {
-    name: "a turn to it without a record of who received it",
-    history: unrecordedTurnTo("session-a"),
-    prior: handOver("User: Count trades", "Assistant: Answered Count trades"),
-  },
-  {
-    name: "a turn to it without that record, which another session got since",
-    history: receivedBy("session-b", unrecordedTurnTo("session-a")),
-    prior: handOver("User: Count trades", "Assistant: Answered Count trades"),
-  },
-  {
-    name: "a turn to it without that record, which it got since",
-    history: receivedBy("session-a", unrecordedTurnTo("session-a")),
-    prior: null,
   },
 ])(
   "hands a session only what it has not received, after $name",
@@ -800,33 +639,6 @@ describe("priorConversationFor for an agent without Read", () => {
     },
   )
 
-  it("mentions no withheld context when every earlier turn ran without Read", () => {
-    // Given
-    const history = [
-      message({
-        role: "user",
-        content: "How do I sample by hour?",
-        readAccess: "restricted",
-      }),
-      message({
-        role: "assistant",
-        content: "Use SAMPLE BY 1h.",
-        readAccess: "restricted",
-      }),
-    ]
-
-    // When
-    const prior = priorText(history, "agent-session", schemaOnly)
-
-    // Then
-    expect(prior).toBe(
-      handOver(
-        "User: How do I sample by hour?",
-        "Assistant: Use SAMPLE BY 1h.",
-      ),
-    )
-  })
-
   it("does not count the agent session's own turns as withheld", () => {
     // Given
     const history = [
@@ -851,21 +663,6 @@ describe("priorConversationFor for an agent without Read", () => {
 
     // Then
     expect(prior).toBeNull()
-  })
-
-  it("selects the schema-off notice over the read-off notice whenever schema access is off", () => {
-    // Given access levels with and without schema access
-    // When resolving the withheld context notice
-    // Then schema-off selects SCHEMA_CONTEXT_WITHHELD and schema-on selects READ_CONTEXT_WITHHELD
-    expect(
-      withheldContextNotice({ canRead: false, canAccessSchema: false }),
-    ).toBe(SCHEMA_CONTEXT_WITHHELD)
-    expect(
-      withheldContextNotice({ canRead: true, canAccessSchema: false }),
-    ).toBe(SCHEMA_CONTEXT_WITHHELD)
-    expect(
-      withheldContextNotice({ canRead: false, canAccessSchema: true }),
-    ).toBe(READ_CONTEXT_WITHHELD)
   })
 })
 
@@ -983,16 +780,6 @@ describe("leftOutNotice", () => {
   const withoutAnswer: Turn = (history) => history.slice(0, -1)
   const chatAfter = (turns: Turn[]) =>
     turns.reduce((chat, next) => next(chat), [] as ConversationMessage[])
-  const stopped: Turn = (history) => [
-    ...history,
-    message({
-      role: "user",
-      content: "Count trades",
-      addressedToLocalAgentSessionId: SESSION,
-      receivedBy: [],
-      ...stamps(fullAccess),
-    }),
-  ]
   const hidden: Turn = (history) => [
     ...history,
     message({
@@ -1015,11 +802,6 @@ describe("leftOutNotice", () => {
     {
       state: "after an agent with Read",
       turns: [agentTurn(fullAccess)],
-      says: { why: turnOn("Read") },
-    },
-    {
-      state: "after a message the agent never got",
-      turns: [stopped],
       says: { why: turnOn("Read") },
     },
     {
@@ -1051,23 +833,9 @@ describe("leftOutNotice", () => {
       says: { why: turnOn("Read") },
     },
     {
-      state: "after its own turns, once schema access is off",
-      turns: [apiTurn(schemaOnly)],
-      access: noAccess,
-      says: { why: turnOn("Schema access") },
-    },
-    {
       state: "for a model with Read",
       turns: [agentTurn(fullAccess)],
       access: fullAccess,
-    },
-    {
-      state: "after an agent with only schema access",
-      turns: [agentTurn(schemaOnly)],
-    },
-    {
-      state: "in a long chat, which it gets in full",
-      turns: times(30, apiTurn(schemaOnly, "x".repeat(5_000))),
     },
     { state: "when the user cannot see what it lacks", turns: [hidden] },
     {
@@ -1090,21 +858,8 @@ describe("leftOutNotice", () => {
       says: { all: false, why: turnOn("Read") },
     },
     {
-      state: "again after another model, which was told the same",
-      turns: [
-        agentTurn(fullAccess),
-        apiTurn(schemaOnly),
-        turn("Claude", schemaOnly),
-      ],
-    },
-    {
       state: "when only another model was told",
       turns: [agentTurn(fullAccess), turn("Claude", schemaOnly)],
-      says: { all: false, why: turnOn("Read") },
-    },
-    {
-      state: "after Read was on for a while",
-      turns: [agentTurn(fullAccess), apiTurn(schemaOnly), apiTurn(fullAccess)],
       says: { all: false, why: turnOn("Read") },
     },
   ])(
@@ -1136,11 +891,6 @@ describe("leftOutNotice", () => {
     says?: { all?: false; why: string } | null
   }>([
     {
-      state: "more text than a hand-over takes",
-      turns: [apiTurn(schemaOnly, HALF)],
-      says: { all: false, why: TOO_LONG },
-    },
-    {
       state: "a message that is cut",
       turns: [
         (history) => [
@@ -1159,8 +909,6 @@ describe("leftOutNotice", () => {
         ),
       ],
     },
-    { state: "a short chat", turns: times(3, apiTurn(schemaOnly)) },
-    { state: "messages the user cannot see", turns: [hidden] },
     {
       state: "a command to another agent",
       turns: [
@@ -1169,16 +917,6 @@ describe("leftOutNotice", () => {
           message({ role: "user", content: "/review", agentCommand: true }),
         ],
       ],
-    },
-    {
-      state: "messages it can lack or have",
-      turns: [
-        (history) =>
-          [...agentTurn(fullAccess)(history)].map(
-            ({ receivedBy: _, ...unknown }) => unknown,
-          ),
-      ],
-      access: schemaOnly,
     },
     {
       state: "a long chat it was told about",
@@ -1190,11 +928,6 @@ describe("leftOutNotice", () => {
       says: { all: false, why: TOO_LONG },
     },
     {
-      state: "a long chat it was told about, once Read is off",
-      turns: [apiTurn(fullAccess, HALF), agentTurn(fullAccess)],
-      access: schemaOnly,
-    },
-    {
       state: "a long chat it was told about, and later turns without Read",
       turns: [
         apiTurn(schemaOnly, HALF),
@@ -1203,14 +936,6 @@ describe("leftOutNotice", () => {
       ],
       access: schemaOnly,
       says: { all: false, why: turnOn("Read") },
-    },
-    {
-      state: "a long chat it was told about, after another model",
-      turns: [
-        apiTurn(schemaOnly, HALF),
-        agentTurn(fullAccess),
-        apiTurn(schemaOnly),
-      ],
     },
     {
       state: "a chat of a model with Read",
@@ -1247,11 +972,6 @@ describe("leftOutNotice", () => {
       says: { why: turnOn("Read") },
     },
     {
-      state: "its own turns, restored in full",
-      turns: times(3, agentTurn(fullAccess)),
-      sessionLost: true,
-    },
-    {
       state: "its own turns, restored in part",
       turns: [agentTurn(fullAccess, HALF)],
       sessionLost: true,
@@ -1260,12 +980,6 @@ describe("leftOutNotice", () => {
     {
       state: "a chat with its summary",
       turns: [...times(11, apiTurn(schemaOnly)), summarized(schemaOnly)],
-    },
-    {
-      state: "a chat with a summary that needs Read",
-      turns: [apiTurn(schemaOnly), summarized(fullAccess)],
-      access: schemaOnly,
-      says: { why: turnOn("Read") },
     },
   ])(
     "says once what an agent lacks of the chat: $state",

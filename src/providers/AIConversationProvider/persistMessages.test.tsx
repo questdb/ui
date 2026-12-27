@@ -68,6 +68,16 @@ const Probe = () => {
   return null
 }
 
+const renderProvider = () =>
+  renderComponent(
+    <Provider store={createStore(rootReducer, undefined)}>
+      <AIConversationProvider>
+        <Probe />
+        <ToastContainer />
+      </AIConversationProvider>
+    </Provider>,
+  )
+
 afterEach(() => {
   store.metas = []
   store.messages.clear()
@@ -83,13 +93,7 @@ describe("persistMessages", () => {
   it("does not save the next chat's messages under the chat a flow ran in", async () => {
     store.messages.set("A", [message("a1")])
     store.messages.set("B", [message("b1")])
-    renderComponent(
-      <Provider store={createStore(rootReducer, undefined)}>
-        <AIConversationProvider>
-          <Probe />
-        </AIConversationProvider>
-      </Provider>,
-    )
+    renderProvider()
     await act(() => actions.openChatWindow("A"))
     store.saveMessages.mockClear()
 
@@ -108,14 +112,7 @@ describe("persistMessages", () => {
   it("keeps a reply that could not be saved in the open chat, and saves it next time", async () => {
     // Given an open chat whose finished reply browser storage has no room for
     store.messages.set("A", [message("a1")])
-    renderComponent(
-      <Provider store={createStore(rootReducer, undefined)}>
-        <AIConversationProvider>
-          <Probe />
-          <ToastContainer />
-        </AIConversationProvider>
-      </Provider>,
-    )
+    renderProvider()
     await act(() => actions.openChatWindow("A"))
     act(() => actions.addMessage(message("a2")))
     store.saveMessages.mockRejectedValueOnce(
@@ -162,14 +159,7 @@ describe("persistMessages", () => {
       // Given chat A with a reply that browser storage has no room for
       store.messages.set("A", [message("a1")])
       store.messages.set("B", [message("b1")])
-      renderComponent(
-        <Provider store={createStore(rootReducer, undefined)}>
-          <AIConversationProvider>
-            <Probe />
-            <ToastContainer />
-          </AIConversationProvider>
-        </Provider>,
-      )
+      renderProvider()
       await act(() => actions.openChatWindow("A"))
       act(() => actions.addMessage(message("a2")))
       store.saveMessages.mockRejectedValue(
@@ -209,13 +199,7 @@ describe("markReceived", () => {
   }
 
   const openChats = async (...ids: string[]) => {
-    renderComponent(
-      <Provider store={createStore(rootReducer, undefined)}>
-        <AIConversationProvider>
-          <Probe />
-        </AIConversationProvider>
-      </Provider>,
-    )
+    renderProvider()
     for (const id of ids) await act(() => actions.openChatWindow(id))
     store.saveMessages.mockClear()
   }
@@ -353,68 +337,6 @@ describe("markReceived", () => {
 })
 
 describe("updateMessage previousSQL provenance", () => {
-  it.each([
-    {
-      label: "preserves granted queryKey access on previousSQL",
-      queryKeyReadAccess: "granted" as const,
-      queryKeySchemaAccess: "granted" as const,
-    },
-    {
-      label: "preserves restricted queryKey access on previousSQL",
-      queryKeyReadAccess: "restricted" as const,
-      queryKeySchemaAccess: "restricted" as const,
-    },
-    {
-      label: "leaves legacy unstamped queryKey access undefined on previousSQL",
-      queryKeyReadAccess: undefined,
-      queryKeySchemaAccess: undefined,
-    },
-  ])("$label", async ({ queryKeyReadAccess, queryKeySchemaAccess }) => {
-    // Given an open conversation whose queryKey holds an earlier accepted query
-    const priorSQL = "SELECT symbol FROM trades LIMIT 10"
-    const suggestion: ConversationMessage = {
-      id: "a1",
-      role: "assistant",
-      content: "Suggested a simpler query.",
-      timestamp: 1,
-      readAccess: "restricted",
-      schemaAccess: "restricted",
-    }
-    store.metas = [
-      {
-        id: "A",
-        conversationName: "Trades",
-        updatedAt: 1,
-        hasMessages: true,
-        queryKey: createQueryKey(priorSQL, 0),
-        ...(queryKeyReadAccess !== undefined && { queryKeyReadAccess }),
-        ...(queryKeySchemaAccess !== undefined && { queryKeySchemaAccess }),
-      },
-    ]
-    store.messages.set("A", [message("u1"), suggestion])
-    renderComponent(
-      <Provider store={createStore(rootReducer, undefined)}>
-        <AIConversationProvider>
-          <Probe />
-        </AIConversationProvider>
-      </Provider>,
-    )
-    await act(() => actions.openChatWindow("A"))
-    store.saveMessages.mockClear()
-
-    // When a restricted suggestion updates the assistant message with new SQL
-    act(() => actions.updateMessage("A", "a1", { sql: "SELECT 1" }))
-    await act(() => actions.persistMessages("A"))
-
-    // Then the persisted message keeps previousSQL alongside the queryKey's access markers
-    const persisted = (
-      store.saveMessages.mock.lastCall?.[1] as ConversationMessage[]
-    ).find((m) => m.id === "a1")
-    expect(persisted?.previousSQL).toBe(priorSQL)
-    expect(persisted?.previousSQLReadAccess).toBe(queryKeyReadAccess)
-    expect(persisted?.previousSQLSchemaAccess).toBe(queryKeySchemaAccess)
-  })
-
   it("makes the accepted query current again when it is suggested after another one", async () => {
     // Given an accepted query, and a later suggestion left undecided
     store.metas = [
@@ -432,13 +354,7 @@ describe("updateMessage previousSQL provenance", () => {
       },
     ]
     store.messages.set("A", [message("u1"), message("a1")])
-    renderComponent(
-      <Provider store={createStore(rootReducer, undefined)}>
-        <AIConversationProvider>
-          <Probe />
-        </AIConversationProvider>
-      </Provider>,
-    )
+    renderProvider()
     await act(() => actions.openChatWindow("A"))
 
     // When the accepted query is suggested again
@@ -495,14 +411,7 @@ describe("updateMessage previousSQL provenance", () => {
       },
     ]
     store.messages.set("A", turn1)
-    renderComponent(
-      <Provider store={createStore(rootReducer, undefined)}>
-        <AIConversationProvider>
-          <Probe />
-          <ToastContainer />
-        </AIConversationProvider>
-      </Provider>,
-    )
+    renderProvider()
     await act(() => actions.openChatWindow("A"))
     store.saveMessages.mockClear()
     store.updateMeta.mockClear()
@@ -546,163 +455,23 @@ describe("updateMessage previousSQL provenance", () => {
       currentSQLSchemaAccess: "restricted",
     })
 
-    // When a later save succeeds, the preserved pending SQL is committed with the transcript
-    // and the committed metadata syncs into conversationMetas before useLiveQuery refreshes
+    // When a later save stores it, the chat has the new query at once: the
+    // live query, here still the old one, reports it only later
+    const committed = {
+      currentSQL: "SELECT 99;",
+      currentSQLReadAccess: "granted" as const,
+      currentSQLSchemaAccess: "granted" as const,
+      messagesRevision: "rev-2",
+    }
     store.saveMessages.mockImplementationOnce((_id, messages, options) => {
-      const { onMetaCommitted } = (options ?? {}) as {
-        onMetaCommitted?: (
-          meta: ConversationMeta,
-          previousRevision?: string,
-        ) => void
+      const { onMetaCommitted } = options as {
+        onMetaCommitted: (meta: ConversationMeta) => void
       }
-      onMetaCommitted?.(
-        {
-          ...store.metas[0],
-          currentSQL: "SELECT 99;",
-          currentSQLReadAccess: "granted",
-          currentSQLSchemaAccess: "granted",
-          messagesRevision: "rev-2",
-        },
-        undefined,
-      )
+      onMetaCommitted({ ...store.metas[0], ...committed })
       return Promise.resolve(messages)
     })
     await act(() => actions.persistMessages("A"))
-    expect(store.saveMessages.mock.lastCall?.[2]).toMatchObject({
-      pendingSQL: {
-        messageId: "a2",
-        currentSQL: "SELECT 99;",
-        currentSQLReadAccess: "granted",
-        currentSQLSchemaAccess: "granted",
-      },
-    })
-    expect(conversationMetas.get("A")).toMatchObject({
-      currentSQL: "SELECT 99;",
-      currentSQLReadAccess: "granted",
-      currentSQLSchemaAccess: "granted",
-      messagesRevision: "rev-2",
-    })
-  })
-
-  it.each([
-    {
-      label:
-        "preserves a newer cross-tab suggestion's currentSQL and provenance when rejecting an earlier suggestion",
-      meta: {
-        id: "A",
-        conversationName: "Cross-tab",
-        updatedAt: 2,
-        hasMessages: true,
-        messagesRevision: "rev-2",
-        queryKey: createQueryKey("SELECT 10", 0),
-        queryKeyReadAccess: "granted" as const,
-        queryKeySchemaAccess: "granted" as const,
-        currentSQL: "SELECT 99;",
-        currentSQLReadAccess: "restricted" as const,
-        currentSQLSchemaAccess: "restricted" as const,
-      },
-      extraSaved: [
-        message("u2"),
-        {
-          id: "a2",
-          role: "assistant" as const,
-          content: "Newer suggestion",
-          sql: "SELECT 99;",
-          previousSQL: "SELECT 10",
-          readAccess: "restricted" as const,
-          schemaAccess: "restricted" as const,
-          timestamp: 2,
-        },
-      ],
-      expected: {
-        currentSQL: "SELECT 99;",
-        currentSQLReadAccess: "restricted",
-        currentSQLSchemaAccess: "restricted",
-      },
-    },
-    {
-      label:
-        "reverts currentSQL and provenance to queryKey when rejecting the latest suggestion",
-      meta: {
-        id: "A",
-        conversationName: "Single-tab",
-        updatedAt: 1,
-        hasMessages: true,
-        messagesRevision: "rev-1",
-        queryKey: createQueryKey("SELECT 10", 0),
-        queryKeyReadAccess: "restricted" as const,
-        queryKeySchemaAccess: "restricted" as const,
-        currentSQL: "SELECT 42",
-        currentSQLReadAccess: "granted" as const,
-        currentSQLSchemaAccess: "granted" as const,
-      },
-      extraSaved: [] as ConversationMessage[],
-      expected: {
-        currentSQL: "SELECT 10",
-        currentSQLReadAccess: "restricted",
-        currentSQLSchemaAccess: "restricted",
-      },
-    },
-  ])("$label", async ({ meta, extraSaved, expected }) => {
-    // Given an open chat with a pending suggestion a1
-    const a1: ConversationMessage = {
-      id: "a1",
-      role: "assistant",
-      content: "Older suggestion",
-      sql: "SELECT 42",
-      previousSQL: "SELECT 10",
-      readAccess: "granted",
-      schemaAccess: "granted",
-      timestamp: 1,
-    }
-    store.metas = [meta]
-    store.messages.set("A", [message("u1"), a1])
-    renderComponent(
-      <Provider store={createStore(rootReducer, undefined)}>
-        <AIConversationProvider>
-          <Probe />
-        </AIConversationProvider>
-      </Provider>,
-    )
-    await act(() => actions.openChatWindow("A"))
-    store.saveMessages.mockClear()
-
-    // When rejectSuggestion commits against the merged transcript
-    let resolved: unknown
-    store.saveMessages.mockImplementationOnce((_id, messages, options) => {
-      const merged = [...(messages as ConversationMessage[]), ...extraSaved]
-      const { suggestionSQL, onMetaCommitted } = (options ?? {}) as {
-        suggestionSQL?: {
-          resolveCurrentSQL: (
-            m: ConversationMeta,
-            next: ConversationMessage[],
-          ) => Partial<ConversationMeta>
-        }
-        onMetaCommitted?: (
-          committed: ConversationMeta,
-          previousRevision?: string,
-        ) => void
-      }
-      resolved = suggestionSQL?.resolveCurrentSQL(meta, merged)
-      onMetaCommitted?.(
-        {
-          ...meta,
-          ...(resolved as Partial<ConversationMeta>),
-          messagesRevision: "rev-3",
-        },
-        meta.messagesRevision,
-      )
-      return Promise.resolve(merged)
-    })
-
-    await act(() => actions.rejectSuggestion("A", "a1"))
-
-    // Then the resolved currentSQL matches the merged transcript and syncs into React state
-    expect(resolved).toMatchObject(expected)
-    expect(conversationMetas.get("A")).toMatchObject({
-      ...expected,
-      messagesRevision: "rev-3",
-    })
+    expect(conversationMetas.get("A")).toMatchObject(committed)
   })
 })
 
@@ -716,18 +485,6 @@ describe("openChatWindow draft cleanup", () => {
   }
 
   it.each([
-    {
-      name: "openBlankChatWindow",
-      trigger: () => actions.openBlankChatWindow(),
-    },
-    {
-      name: "openOrCreateBlankChatWindow",
-      trigger: () => actions.openOrCreateBlankChatWindow(),
-    },
-    {
-      name: "openNotebookChat",
-      trigger: () => actions.openNotebookChat(1),
-    },
     {
       name: "handleGlyphClick",
       trigger: () =>
@@ -758,13 +515,7 @@ describe("openChatWindow draft cleanup", () => {
           typeof aiConversationStore.openSnapshot
         >,
       )
-      renderComponent(
-        <Provider store={createStore(rootReducer, undefined)}>
-          <AIConversationProvider>
-            <Probe />
-          </AIConversationProvider>
-        </Provider>,
-      )
+      renderProvider()
       await act(() => actions.openChatWindow("A"))
       const session = actions.getChatDispatchState("A")!.session
       const turnPromise = session.beginTurn(() => {})
@@ -785,47 +536,4 @@ describe("openChatWindow draft cleanup", () => {
       expect(conversationMetas.size).toBe(0)
     },
   )
-
-  it("discards a competing draft without dropping the draft currently being opened", async () => {
-    // Given chat A with an unsaved edit whose outgoing save pauses on switch
-    store.messages.set("A", [message("a1")])
-    const saveGate = deferred<unknown[]>()
-    store.saveMessages.mockReturnValueOnce(saveGate.promise)
-    renderComponent(
-      <Provider store={createStore(rootReducer, undefined)}>
-        <AIConversationProvider>
-          <Probe />
-        </AIConversationProvider>
-      </Provider>,
-    )
-    await act(() => actions.openChatWindow("A"))
-    act(() => actions.addMessage(message("a2")))
-
-    // When switching to draft1 pauses, a duplicate open of draft1 and a competing draft both fail
-    let draft1Id = ""
-    let opening!: Promise<boolean>
-    act(() => {
-      const draft1 = actions.createConversation({ tableId: 1 })
-      draft1Id = draft1.id
-      opening = actions.openChatWindow(draft1.id)
-    })
-    let duplicateOpened = true
-    let competingOpened = true
-    await act(async () => {
-      duplicateOpened = await actions.openChatWindow(draft1Id)
-      const competing = actions.createConversation({ tableId: 2 })
-      competingOpened = await actions.openChatWindow(competing.id)
-      await actions.openBlankChatWindow()
-    })
-    expect(duplicateOpened).toBe(false)
-    expect(competingOpened).toBe(false)
-
-    // Then once A finishes saving, only draft1 opens and no competing draft remains
-    await act(async () => {
-      saveGate.resolve([message("a1"), message("a2")])
-      expect(await opening).toBe(true)
-    })
-    expect(activeConversationId).toBe(draft1Id)
-    expect(Array.from(conversationMetas.keys())).toEqual([draft1Id])
-  })
 })

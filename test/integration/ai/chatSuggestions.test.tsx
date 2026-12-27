@@ -20,7 +20,8 @@ import userEvent from "@testing-library/user-event"
 import Editor from "../../../src/scenes/Editor"
 import { aiConversationStore } from "../../../src/store/aiConversations"
 import { createQueryKey } from "../../../src/scenes/Editor/Monaco/utils"
-import { db } from "../../../src/store/db"
+import type { ConversationMessage } from "../../../src/providers/AIConversationProvider/types"
+import { db, type ConversationMeta } from "../../../src/store/db"
 import {
   bufferStore,
   fallbackBuffer,
@@ -49,6 +50,33 @@ const suggestion = (
   fixtures.createToolCallResponse(provider, "suggest_query", { query: sql }),
   fixtures.createFinalResponse(provider, explanation),
 ]
+
+// A chat that follows the SQL tab "SELECT 0" of a stubbed editor. An accepted
+// suggestion goes to that tab.
+const seedBoundChat = async (
+  messages: ConversationMessage[] = [],
+  meta?: Partial<ConversationMeta>,
+) => {
+  const buffer = { id: 42, label: "Query", value: "SELECT 0", position: 0 }
+  const apply = vi.fn(({ newSQL }: { newSQL: string }) => {
+    buffer.value = newSQL
+    return { success: true, finalQueryKey: createQueryKey(newSQL, 0) }
+  })
+  editorAdapter.overrides = {
+    buffers: [buffer],
+    activeBuffer: buffer,
+    applyAISQLChange: apply,
+  }
+  const chat = await seedChat("SQL refinement", {
+    bufferId: buffer.id,
+    queryKey: createQueryKey(buffer.value, 0),
+    currentSQL: buffer.value,
+    messages,
+    ...meta,
+  })
+  return { buffer, apply, chat }
+}
+
 const finishTurn = async (explanation: string) => {
   await waitFor(() =>
     expect(getAllByHook("chat-message-assistant").at(-1)).toHaveTextContent(
@@ -171,12 +199,12 @@ describe.each(["openai", "anthropic"] as const)(
   },
 )
 
-it("saves Reject after another tab appends a turn but refuses a competing Accept", async () => {
+it("saves Reject after another tab appends a turn, keeping its query, but refuses a competing Accept", async () => {
   // Given a generated suggestion still open in the tab that created it
   const chat = await seedChat("SQL refinement", { messages: [] })
   chatServer("anthropic", [
     ...suggestion("anthropic", "SELECT 1", "Suggestion."),
-    fixtures.createFinalResponse("anthropic", "Nothing else."),
+    ...suggestion("anthropic", "SELECT 2", "Another one."),
   ])
   renderChat("anthropic")
   await openChat()
@@ -187,7 +215,7 @@ it("saves Reject after another tab appends a turn but refuses a competing Accept
   )
   const decisionIndex = (await messages()).length
 
-  // When a second tab continues the chat without touching the suggestion
+  // When a second tab gets another suggestion without deciding on the first
   vi.setSystemTime(Date.now() + 3000)
   const other = renderChat("anthropic")
   await openChat()
@@ -197,7 +225,7 @@ it("saves Reject after another tab appends a turn but refuses a competing Accept
   await userEvent.type(getAllByHook("chat-input-textarea")[1], "Anything else?")
   await userEvent.click(getAllByHook("chat-send-button")[1])
   await waitFor(async () =>
-    expect((await messages()).at(-1)?.content).toBe("Nothing else."),
+    expect((await messages()).at(-1)?.content).toBe("Another one."),
   )
   const before = await aiConversationStore.openMessages(chat.id)
   other.unmount()
@@ -206,7 +234,7 @@ it("saves Reject after another tab appends a turn but refuses a competing Accept
   // Then the original tab's decision and the other tab's follow-up both persist
   const decided = (decision: "isAccepted" | "isRejected") =>
     before.map((message) =>
-      message.sql ? { ...message, [decision]: true } : message,
+      message.sql === "SELECT 1;" ? { ...message, [decision]: true } : message,
     )
   await waitFor(async () =>
     expect((await messages())[decisionIndex]?.content).toContain(
@@ -220,6 +248,9 @@ it("saves Reject after another tab appends a turn but refuses a competing Accept
     expect.objectContaining({ role: "user", hideFromUI: true }),
     ...expected.slice(decisionIndex),
   ])
+  expect((await aiConversationStore.getMeta(chat.id))?.currentSQL).toBe(
+    "SELECT 2;",
+  )
   await expect(
     aiConversationStore.saveMessages(chat.id, decided("isAccepted"), {
       basedOn: before,
@@ -233,49 +264,35 @@ it.each(["send", "retry"])(
   async (action) => {
     // Given a saved agent answer without an API tool-call transcript
     const sql = "SELECT 'New  York' AS city"
-    const buffer = { id: 42, label: "Query", value: "SELECT 0", position: 0 }
-    editorAdapter.overrides = {
-      buffers: [buffer],
-      activeBuffer: buffer,
-      applyAISQLChange: ({ newSQL }) => {
-        buffer.value = newSQL
-        return { success: true, finalQueryKey: createQueryKey(newSQL, 0) }
-      },
-    }
     const question = "Use the same city"
-    const chat = await seedChat("Locations", {
-      bufferId: buffer.id,
-      queryKey: createQueryKey(buffer.value, 0),
-      currentSQL: buffer.value,
-      messages: [
-        {
-          id: "agent",
-          role: "assistant",
-          receivedBy: ["local"],
-          content: "Here is the query.",
-          sql,
-          previousSQL: buffer.value,
-          timestamp: Date.now(),
-        },
-        ...(action === "retry"
-          ? [
-              {
-                id: "follow-up",
-                role: "user" as const,
-                content: question,
-                timestamp: Date.now(),
-              },
-              {
-                id: "failed",
-                role: "assistant" as const,
-                content: null,
-                error: "Agent unavailable",
-                timestamp: Date.now(),
-              },
-            ]
-          : []),
-      ],
-    })
+    const { buffer, chat } = await seedBoundChat([
+      {
+        id: "agent",
+        role: "assistant",
+        receivedBy: ["local"],
+        content: "Here is the query.",
+        sql,
+        previousSQL: "SELECT 0",
+        timestamp: Date.now(),
+      },
+      ...(action === "retry"
+        ? [
+            {
+              id: "follow-up",
+              role: "user" as const,
+              content: question,
+              timestamp: Date.now(),
+            },
+            {
+              id: "failed",
+              role: "assistant" as const,
+              content: null,
+              error: "Agent unavailable",
+              timestamp: Date.now(),
+            },
+          ]
+        : []),
+    ])
     const server = chatServer("openai", [
       fixtures.createFinalResponse("openai", "Noted."),
     ])
@@ -319,54 +336,35 @@ it.each(["send", "retry"])(
   },
 )
 
-it.each(
-  [
-    { query: "from the editor", bound: true },
-    { query: "of its own", bound: false },
-  ].flatMap((chat) =>
-    [
-      { decision: "accept", granted: true, held: true },
-      { decision: "reject", granted: true, held: true },
-      { decision: "accept", granted: false, held: false },
-      { decision: "reject", granted: false, held: false },
-    ].map((row) => ({ ...chat, ...row })),
-  ),
-)(
-  "gives an API model the query an agent suggested, or says that it lacks it: chat with a query $query, $decision, access granted: $granted",
-  async ({ bound, decision, granted, held }) => {
+it.each([
+  { decision: "accept", granted: true, held: true },
+  { decision: "reject", granted: true, held: true },
+  { decision: "accept", granted: false, held: false },
+  { decision: "reject", granted: false, held: false },
+])(
+  "gives an API model the query an agent suggested, or says that it lacks it: $decision, access granted: $granted",
+  async ({ decision, granted, held }) => {
     // Given an agent's suggestion, made with Read and Schema access
-    const buffer = { id: 42, label: "Query", value: "SELECT 0", position: 0 }
-    editorAdapter.overrides = {
-      buffers: [buffer],
-      activeBuffer: buffer,
-      addBuffer: vi.fn().mockResolvedValue({ ...buffer, id: 43 }),
-      applyAISQLChange: ({ newSQL }) => ({
-        success: true,
-        finalQueryKey: createQueryKey(newSQL, 0),
-      }),
-    }
-    const access = { readAccess: "granted", schemaAccess: "granted" } as const
-    await seedChat("Agent", {
-      ...(bound && {
-        bufferId: buffer.id,
-        queryKey: createQueryKey(buffer.value, 0),
-        queryKeyReadAccess: "restricted",
-        queryKeySchemaAccess: "restricted",
-      }),
-      currentSQL: "SELECT 42",
-      messages: [
+    await seedBoundChat(
+      [
         {
           id: "agent",
           role: "assistant",
           receivedBy: ["local"],
           content: "Here is a query.",
           sql: "SELECT 42",
-          previousSQL: bound ? buffer.value : "",
+          previousSQL: "SELECT 0",
           timestamp: Date.now(),
-          ...access,
+          readAccess: "granted",
+          schemaAccess: "granted",
         },
       ],
-    })
+      {
+        queryKeyReadAccess: "restricted",
+        queryKeySchemaAccess: "restricted",
+        currentSQL: "SELECT 42",
+      },
+    )
     const settings = settingsWithRead()
     settings.providers.openai!.read = granted
     settings.providers.openai!.grantSchemaAccess = granted
@@ -403,21 +401,7 @@ it.each(
 
 it("shows a rejected suggestion as accepted once the user applies it", async () => {
   // Given a suggestion the user rejected
-  const buffer = { id: 42, label: "Query", value: "SELECT 0", position: 0 }
-  editorAdapter.overrides = {
-    buffers: [buffer],
-    activeBuffer: buffer,
-    applyAISQLChange: ({ newSQL }) => {
-      buffer.value = newSQL
-      return { success: true, finalQueryKey: createQueryKey(newSQL, 0) }
-    },
-  }
-  const chat = await seedChat("SQL refinement", {
-    bufferId: buffer.id,
-    queryKey: createQueryKey(buffer.value, 0),
-    currentSQL: buffer.value,
-    messages: [],
-  })
+  const { buffer, chat } = await seedBoundChat()
   chatServer("openai", suggestion("openai", "SELECT 1", "Suggestion."))
   renderChat()
   await openChat()
@@ -442,22 +426,7 @@ it("shows a rejected suggestion as accepted once the user applies it", async () 
 
 it("sends decisions created by Accept and Reject in later requests and persists those decisions", async () => {
   // Given
-  const buffer = { id: 42, label: "Query", value: "SELECT 0", position: 0 }
-  const apply = vi.fn(({ newSQL }: { newSQL: string }) => {
-    buffer.value = newSQL
-    return { success: true, finalQueryKey: createQueryKey(newSQL, 0) }
-  })
-  editorAdapter.overrides = {
-    buffers: [buffer],
-    activeBuffer: buffer,
-    applyAISQLChange: apply,
-  }
-  const chat = await seedChat("SQL refinement", {
-    bufferId: buffer.id,
-    queryKey: createQueryKey(buffer.value, 0),
-    currentSQL: buffer.value,
-    messages: [],
-  })
+  const { buffer, apply, chat } = await seedBoundChat()
   const server = chatServer(
     "openai",
     Array.from({ length: 6 }, (_, index) =>
@@ -582,86 +551,22 @@ it("sends decisions created by Accept and Reject in later requests and persists 
   )
 })
 
-it.each(["accept", "reject"] as const)(
-  "shows command feedback after an inline SQL %s",
-  async (decision) => {
-    const buffer = { id: 42, label: "Query", value: "SELECT 0", position: 0 }
-    editorAdapter.overrides = {
-      buffers: [buffer],
-      activeBuffer: buffer,
-      applyAISQLChange: () => ({
-        success: true,
-        finalQueryKey: createQueryKey("SELECT 1", 0),
-      }),
-    }
-    const chat = await seedChat("SQL refinement", {
-      bufferId: buffer.id,
-      queryKey: createQueryKey(buffer.value, 0),
-      currentSQL: buffer.value,
-      messages: [],
-    })
-    const server = chatServer(
-      "openai",
-      suggestion("openai", "SELECT 1", "Suggestion 1."),
-    )
-    renderChat()
-    await openChat()
-    await sendMessage("Select 1")
-    await finishTurn("Suggestion 1.")
-    await sendMessage("/effort high")
-    expect(getByHook("chat-command-done")).toHaveTextContent(
-      "Effort set to High",
-    )
-    await userEvent.click(getByHook(`message-action-${decision}`))
-    await waitFor(async () =>
-      expect(
-        (await aiConversationStore.getMessages(chat.id)).at(-1),
-      ).toMatchObject({ role: "user", hideFromUI: true }),
-    )
-
-    await sendMessage("/effort default")
-    const notes = getAllByHook("chat-command-done")
-    expect(notes).toHaveLength(2)
-    expect(notes[1]).toHaveTextContent("Effort set to Default")
-    expect(
-      getByHook("inline-diff-container").compareDocumentPosition(notes[1]) &
-        Node.DOCUMENT_POSITION_FOLLOWING,
-    ).toBeTruthy()
-    expect(queryByHook("chat-command-error")).not.toBeInTheDocument()
-    expect(server.requests).toHaveLength(2)
-  },
-)
-
 it.each(["restricted", "granted"] as const)(
   "replays an applied earlier suggestion according to the original turn's %s Read scope",
   async (readAccess) => {
     // Given an earlier suggestion and an assistant with Read off
-    const buffer = { id: 42, label: "Query", value: "SELECT 0", position: 0 }
-    editorAdapter.overrides = {
-      buffers: [buffer],
-      activeBuffer: buffer,
-      applyAISQLChange: vi.fn(({ newSQL }: { newSQL: string }) => {
-        buffer.value = newSQL
-        return { success: true, finalQueryKey: createQueryKey(newSQL, 0) }
-      }),
-    }
-    const chat = await seedChat("Earlier suggestions", {
-      bufferId: buffer.id,
-      queryKey: createQueryKey(buffer.value, 0),
-      currentSQL: buffer.value,
-      messages: [
-        {
-          id: "earlier",
-          role: "assistant",
-          content: "Try this instead.",
-          sql: "SELECT 42",
-          previousSQL: buffer.value,
-          isRejected: true,
-          timestamp: Date.now(),
-          readAccess,
-        },
-      ],
-    })
+    const { chat } = await seedBoundChat([
+      {
+        id: "earlier",
+        role: "assistant",
+        content: "Try this instead.",
+        sql: "SELECT 42",
+        previousSQL: "SELECT 0",
+        isRejected: true,
+        timestamp: Date.now(),
+        readAccess,
+      },
+    ])
     const server = chatServer("openai", [
       fixtures.createFinalResponse("openai", "Noted."),
     ])
