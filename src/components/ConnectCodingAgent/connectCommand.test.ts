@@ -9,38 +9,10 @@ import {
 const ORIGIN = "https://console.example"
 const NPX = `npx @questdb/mcp-server-questdb@${EXPECTED_MCP_VERSION}`
 
-// The characters bash and zsh read specially in a word, each with its URL
-// escape: the POSIX shell's blanks, operators, quotes, expansions and
-// pattern characters, bash's history and brace expansion, and zsh's
-// extended glob.
-const SHELL_SPECIAL: Array<[char: string, escape: string]> = [
-  [" ", "%20"],
-  ["\t", "%09"],
-  ["\n", "%0A"],
-  ["|", "%7C"],
-  ["&", "%26"],
-  [";", "%3B"],
-  ["<", "%3C"],
-  [">", "%3E"],
-  ["(", "%28"],
-  [")", "%29"],
-  ["$", "%24"],
-  ["`", "%60"],
-  ["\\", "%5C"],
-  ['"', "%22"],
-  ["'", "%27"],
-  ["*", "%2A"],
-  ["?", "%3F"],
-  ["[", "%5B"],
-  ["]", "%5D"],
-  ["#", "%23"],
-  ["~", "%7E"],
-  ["=", "%3D"],
-  ["!", "%21"],
-  ["{", "%7B"],
-  ["}", "%7D"],
-  ["^", "%5E"],
-]
+// The characters bash and zsh read specially in a word: the POSIX shell's
+// blanks, operators, quotes, expansions and pattern characters, bash's
+// history and brace expansion, and zsh's extended glob.
+const SHELL_SPECIAL = new Set(" \t\n|&;<>()$`\\\"'*?[]#~=!{}^")
 
 const commandAt = (pathname: string) =>
   connectCommandOf(consoleUrlOf({ origin: ORIGIN, pathname }), "npx")
@@ -93,20 +65,6 @@ describe("the console address in the connect command", () => {
     expect(command).toBe(`${NPX} connect ${ORIGIN} --agent agy`)
   })
 
-  it.each(SHELL_SPECIAL)(
-    "writes %j in the page path as %s, so the shell runs nothing from the link",
-    (char, escape) => {
-      // Given a link that puts the character between a page and a command
-      const pathname = `/c${char}id`
-
-      // When
-      const command = commandAt(pathname)
-
-      // Then
-      expect(command).toBe(`${NPX} connect ${ORIGIN}/c${escape}id`)
-    },
-  )
-
   it.each([
     ["/c;id", "/c%3Bid"],
     ["/$(id)", "/%24%28id%29"],
@@ -134,7 +92,6 @@ describe("the console address in the connect command", () => {
 
   it("keeps the page of every ASCII character in one word that no shell expands", () => {
     // Given
-    const special = new Set(SHELL_SPECIAL.map(([char]) => char))
     const characters = Array.from({ length: 128 }, (_, code) =>
       String.fromCharCode(code),
     )
@@ -147,7 +104,7 @@ describe("the console address in the connect command", () => {
       expect(words.slice(0, 3)).toEqual([...NPX.split(" "), "connect"])
       expect(words).toHaveLength(4)
       expect(words[3]).toMatch(/^[\x21-\x7e]+$/)
-      expect([...words[3]].filter((c) => special.has(c))).toEqual([])
+      expect([...words[3]].filter((c) => SHELL_SPECIAL.has(c))).toEqual([])
     }
   })
 

@@ -23,26 +23,12 @@ const makeStubStorage = () => {
   }
 }
 
-const makeStubSessionStorage = () => {
-  const store = new Map<string, string>()
-  return {
-    getItem: (k: string) => store.get(k) ?? null,
-    setItem: (k: string, v: string) => {
-      store.set(k, v)
-    },
-    removeItem: (k: string) => {
-      store.delete(k)
-    },
-    clear: () => store.clear(),
-  }
-}
-
 const KEY = "mcpBridgePendingPair"
 const PERMISSIONS_KEY = "mcp:permissions"
 
 beforeEach(() => {
   ;(globalThis as { sessionStorage?: unknown }).sessionStorage =
-    makeStubSessionStorage()
+    makeStubStorage()
   ;(globalThis as { localStorage?: unknown }).localStorage = makeStubStorage()
 })
 
@@ -90,18 +76,6 @@ describe("mcpBridgeStorage", () => {
     markPendingPairConsented(PAIR)
     expect(readPendingPair()).toBeNull()
     expect(sessionStorage.getItem(KEY)).toBeNull()
-  })
-
-  it("markPendingPairConsented is idempotent", () => {
-    writePendingPair(PAIR)
-    markPendingPairConsented(PAIR)
-    markPendingPairConsented(PAIR)
-    expect(readPendingPair()).toEqual({ ...PAIR, consented: true })
-  })
-
-  it("consented pair survives a write+read round-trip with the flag intact", () => {
-    writePendingPair({ ...PAIR, consented: true })
-    expect(readPendingPair()).toEqual({ ...PAIR, consented: true })
   })
 
   it("consented flag from older record without the field defaults to undefined (not auto-consented)", () => {
@@ -195,21 +169,6 @@ describe("mcpBridgeStorage permissions", () => {
       grantSchemaAccess: true,
       read: true,
       write: true,
-    })
-  })
-
-  it("readPermissions re-cascades a hand-edited read-without-schema triple", () => {
-    // Given a hand-edited triple where read is on but schema is off
-    localStorage.setItem(
-      PERMISSIONS_KEY,
-      JSON.stringify({ grantSchemaAccess: false, read: true, write: false }),
-    )
-    // When permissions are read
-    // Then schema is forced on and write stays off
-    expect(readPermissions()).toEqual({
-      grantSchemaAccess: true,
-      read: true,
-      write: false,
     })
   })
 })

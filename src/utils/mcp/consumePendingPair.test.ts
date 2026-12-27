@@ -35,51 +35,6 @@ describe("consumePendingPairFromUrl", () => {
     expect(result).toEqual({ kind: "no_params" })
   })
 
-  it("rejects when mcp-ws or mcp-token missing", () => {
-    expect(
-      consumePendingPairFromUrl(
-        { search: "?mcp-pair=1&mcp-token=t", pathname: "/", hash: "" },
-        { replaceState: () => undefined },
-      ),
-    ).toEqual({ kind: "rejected", reason: "missing_field" })
-    expect(
-      consumePendingPairFromUrl(
-        {
-          search: "?mcp-pair=1&mcp-ws=ws://127.0.0.1:1",
-          pathname: "/",
-          hash: "",
-        },
-        { replaceState: () => undefined },
-      ),
-    ).toEqual({ kind: "rejected", reason: "missing_field" })
-  })
-
-  it("rejects non-localhost mcp-ws (CSRF guard)", () => {
-    expect(
-      consumePendingPairFromUrl(
-        {
-          search: `?mcp-pair=1&mcp-ws=ws://attacker.com:443&mcp-token=${VALID_TOKEN}`,
-          pathname: "/",
-          hash: "",
-        },
-        { replaceState: () => undefined },
-      ),
-    ).toEqual({ kind: "rejected", reason: "invalid_ws" })
-  })
-
-  it("rejects malformed tokens", () => {
-    expect(
-      consumePendingPairFromUrl(
-        {
-          search: "?mcp-pair=1&mcp-ws=ws://127.0.0.1:1234&mcp-token=short",
-          pathname: "/",
-          hash: "",
-        },
-        { replaceState: () => undefined },
-      ),
-    ).toEqual({ kind: "rejected", reason: "invalid_token" })
-  })
-
   it("accepts ws://127.0.0.1, ws://localhost, ws://[::1] with port", () => {
     for (const host of ["127.0.0.1", "localhost", "[::1]"]) {
       const result = consumePendingPairFromUrl(
@@ -229,66 +184,34 @@ describe("consumePendingPairFromUrl", () => {
   })
 
   it.each([
-    [
-      "missing mcp-ws",
-      {
-        "mcp-pair": "1",
-        "mcp-token": VALID_TOKEN,
-        "mcp-agent": "Claude Code",
-        "mcp-agent-cwd": "/tmp/workspace",
-        "mcp-client": "claude-code",
-        keep: "me",
-      },
-      "missing_field",
-    ],
-    [
-      "missing mcp-token",
-      {
-        "mcp-pair": "1",
-        "mcp-ws": "ws://127.0.0.1:9876",
-        "mcp-agent": "Claude Code",
-        "mcp-agent-cwd": "/tmp/workspace",
-        "mcp-client": "claude-code",
-        keep: "me",
-      },
-      "missing_field",
-    ],
-    [
-      "invalid mcp-ws",
-      {
-        "mcp-pair": "1",
-        "mcp-ws": "ws://example.com:9876",
-        "mcp-token": VALID_TOKEN,
-        "mcp-agent": "Claude Code",
-        "mcp-agent-cwd": "/tmp/workspace",
-        "mcp-client": "claude-code",
-        keep: "me",
-      },
-      "invalid_ws",
-    ],
-    [
-      "invalid mcp-token",
-      {
-        "mcp-pair": "1",
-        "mcp-ws": "ws://127.0.0.1:9876",
-        "mcp-token": "short",
-        "mcp-agent": "Claude Code",
-        "mcp-agent-cwd": "/tmp/workspace",
-        "mcp-client": "claude-code",
-        keep: "me",
-      },
-      "invalid_token",
-    ],
-  ] as const)(
-    "scrubs pairing parameters from the URL when rejecting a link with %s",
-    (_, query, reason) => {
-      // Given
+    ["mcp-ws", null, "missing_field"],
+    ["mcp-token", null, "missing_field"],
+    ["mcp-ws", "ws://attacker.com:443", "invalid_ws"],
+    ["mcp-token", "short", "invalid_token"],
+  ])(
+    "rejects a link whose %s is %s, and scrubs its pairing parameters from the URL",
+    (param, value, reason) => {
+      // Given a valid link with one broken parameter
       const replace = vi.fn()
-      const search = `?${new URLSearchParams(query).toString()}`
+      const query = new URLSearchParams({
+        "mcp-pair": "1",
+        "mcp-ws": "ws://127.0.0.1:9876",
+        "mcp-token": VALID_TOKEN,
+        "mcp-agent": "Claude Code",
+        "mcp-agent-cwd": "/tmp/workspace",
+        "mcp-client": "claude-code",
+        keep: "me",
+      })
+      if (value === null) query.delete(param)
+      else query.set(param, value)
 
       // When
       const result = consumePendingPairFromUrl(
-        { search, pathname: "/console", hash: "#section" },
+        {
+          search: `?${query.toString()}`,
+          pathname: "/console",
+          hash: "#section",
+        },
         { replaceState: replace },
       )
 
