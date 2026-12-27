@@ -548,6 +548,10 @@ it("renders CopyableCommand only for structured errorCommand, never from untrust
     )
     expect(getHook("chat-message-error").querySelector("code")).toBeNull()
     expect(queryHook("copy-value")).not.toBeInTheDocument()
+    // And a long piece without spaces wraps, so that Retry stays in view
+    expect(
+      within(getHook("chat-message-error")).getByText(/^Session expired/),
+    ).toHaveStyle({ overflowWrap: "anywhere" })
 
     // When a console-authored errorCommand is present
     rerender(
