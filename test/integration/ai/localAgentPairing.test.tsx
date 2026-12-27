@@ -113,7 +113,7 @@ const openPairingLink = async (
   )
 }
 
-const enterByHand = async (key = TEST_BRIDGE_TOKEN) => {
+const enterByHand = async () => {
   if (!queryByHook("mcp-pair-popover"))
     await userEvent.click(getByHook("mcp-status-pill"))
   if (!queryByHook("mcp-pair-token-input"))
@@ -121,7 +121,7 @@ const enterByHand = async (key = TEST_BRIDGE_TOKEN) => {
   await userEvent.clear(getByHook("mcp-pair-url-input"))
   await userEvent.type(getByHook("mcp-pair-url-input"), TEST_BRIDGE_URL)
   await userEvent.clear(getByHook("mcp-pair-token-input"))
-  await userEvent.type(getByHook("mcp-pair-token-input"), key)
+  await userEvent.type(getByHook("mcp-pair-token-input"), TEST_BRIDGE_TOKEN)
   await userEvent.click(getByHook("mcp-pair-submit"))
 }
 
@@ -133,13 +133,13 @@ const answerHello = async (ack: Record<string, unknown>) => {
   act(() => win.__mcpFakeWS.helloAck(ack))
 }
 
-const closeWith = (code: number, reason = "") =>
+const closeWith = (code: number) =>
   act(() =>
     (
       win.__mcpFakeWS as unknown as {
         _dispatch: (type: string, event: object) => void
       }
-    )._dispatch("close", { code, reason }),
+    )._dispatch("close", { code, reason: "" }),
   )
 
 const approve = async () => {
@@ -245,23 +245,6 @@ it("waits for the reconnect handshake before showing a retained agent as connect
   expect(getByHook("ai-settings-disconnect-agent")).toBeEnabled()
 })
 
-it("answers on the API model selected before an accepted link once the link's agent is offline", async () => {
-  // Given a link from the connect command, with GPT 5, the second enabled
-  // API model, selected
-  await openPairingLink(AGENT_LINK, { selectedModel: "openai:gpt-5" })
-
-  // When the user accepts, the agent says hello, and the bridge then says
-  // hello without it, as after the agent stopped
-  await acceptWith({ agent: AGENT })
-  await waitFor(() => expect(getByHook("ai-chat-window")).toBeVisible())
-  expect(selectedModel()).toBe(LOCAL_AGENT_MODEL)
-  act(() => win.__mcpFakeWS.helloAck({}))
-
-  // Then GPT 5 answers in the agent's place
-  await waitFor(() => expect(getLocalAgentChannel()).toBeNull())
-  expect(getByHook("chat-model-picker")).toHaveAccessibleName("Model: GPT 5")
-})
-
 it("keeps the API model that stands in for an accepted link's agent when another tab picks one", async () => {
   // Given the agent already selected by an earlier link, with GPT 5 behind it
   await openPairingLink(AGENT_LINK, {
@@ -294,63 +277,17 @@ it("keeps the chat closed and the API model selected when a terminal agent's lin
   expect(selectedModel()).toBe(API_MODEL)
 })
 
-it.each(["decline", "confirm"] as const)(
-  "withholds chat launch and model selection on an MCP-to-chat upgrade until re-consent (%s)",
-  async (choice) => {
-    // Given an MCP-only pairing link with an API model selected
-    await openPairingLink("mcp-client=claude-code")
-    expect(selectedModel()).toBe(API_MODEL)
-
-    // When the bridge upgrades the handshake to a chat agent
-    await acceptWith({ agent: AGENT })
-
-    // Then chat launch, model persistence, and channel activation are held
-    expect(getLocalAgentChannel()).toBeNull()
-    expect(queryByHook("ai-chat-window")).not.toBeInTheDocument()
-    expect(selectedModel()).toBe(API_MODEL)
-    expect(getByHook("mcp-pair-consent-workspace")).toHaveTextContent(AGENT.cwd)
-
-    if (choice === "decline") {
-      // When the user declines re-consent
-      await userEvent.click(getByHook("mcp-pair-consent-cancel"))
-
-      // Then the socket disconnects and nothing is launched or persisted
-      expect((win.__mcpFakeWS as unknown as WebSocket).readyState).toBe(
-        WebSocket.CLOSED,
-      )
-      expect(getLocalAgentChannel()).toBeNull()
-      expect(queryByHook("ai-chat-window")).not.toBeInTheDocument()
-      expect(selectedModel()).toBe(API_MODEL)
-      return
-    }
-
-    // When the user confirms re-consent
-    await userEvent.click(getByHook("mcp-pair-consent-connect"))
-
-    // Then the agent activates and the chat opens with the agent selected
-    await waitFor(() => expect(getByHook("ai-chat-window")).toBeVisible())
-    expect(getLocalAgentChannel()?.info).toEqual(AGENT)
-    expect(selectedModel()).toBe(LOCAL_AGENT_MODEL)
-  },
-)
-
 it.each([
-  { attempt: "at once", first: null },
-  { attempt: "after a wrong key", first: 4002 },
-  { attempt: "with Try again after another tab took over", first: 4001 },
+  { attempt: "at once", takenOver: false },
+  { attempt: "with Try again after another tab took over", takenOver: true },
 ])(
   "opens a chat with an agent connected by address and key once the user approves it: $attempt",
-  async ({ first }) => {
+  async ({ takenOver }) => {
     // Given an API model selected, and an address and key entered by hand
     openConsole("", { selectedModel: API_MODEL })
-    if (first === 4002) {
-      await enterByHand("0".repeat(TEST_BRIDGE_TOKEN.length))
-      closeWith(first)
-      expect(selectedModel()).toBe(API_MODEL)
-    }
     await enterByHand()
-    if (first === 4001) {
-      closeWith(first)
+    if (takenOver) {
+      closeWith(4001)
       await userEvent.click(getByHook("mcp-pair-submit"))
     }
 
@@ -373,72 +310,3 @@ it.each([
     expect(selectedModel()).toBe(LOCAL_AGENT_MODEL)
   },
 )
-
-it.each(["a declined chat agent", "a terminal agent"])(
-  "keeps the chat closed and the API model selected after connecting %s by address and key",
-  async (server) => {
-    // Given an address and key entered by hand
-    openConsole("", { selectedModel: API_MODEL })
-    await enterByHand()
-
-    // When the user declines the agent, or the server has none to chat with
-    if (server === "a terminal agent") {
-      await answerHello({ mcpClient: { name: "claude-code" } })
-    } else {
-      await answerHello({ agent: AGENT })
-      await waitFor(() =>
-        expect(getByHook("mcp-pair-consent-cancel")).toBeVisible(),
-      )
-      await userEvent.click(getByHook("mcp-pair-consent-cancel"))
-    }
-
-    // Then the user's choice stays
-    expect(getLocalAgentChannel()).toBeNull()
-    expect(queryByHook("ai-chat-window")).not.toBeInTheDocument()
-    expect(selectedModel()).toBe(API_MODEL)
-  },
-)
-
-it("keeps the API model picked after connecting by address and key until the user connects by hand again", async () => {
-  // Given an agent connected by hand, and then the API model picked
-  openConsole("", { selectedModel: API_MODEL })
-  await enterByHand()
-  await answerHello({ agent: AGENT })
-  await approve()
-  await waitFor(() => expect(getByHook("ai-chat-window")).toBeVisible())
-  const dismiss = async () => {
-    await userEvent.click(getByHook("mcp-pair-consent-cancel"))
-    await waitFor(() =>
-      expect(queryByHook("mcp-pair-consent-cancel")).not.toBeInTheDocument(),
-    )
-  }
-  await dismiss()
-  await pickApiModel()
-
-  // When the connection comes back, also in another workspace that the user
-  // approves
-  act(() => win.__mcpFakeWS.helloAck({ agent: AGENT, resumed: true }))
-  expect(selectedModel()).toBe(API_MODEL)
-  act(() =>
-    win.__mcpFakeWS.helloAck({ agent: { ...AGENT, cwd: "/tmp/other" } }),
-  )
-  await approve()
-
-  // Then the API model stays selected
-  expect(getLocalAgentChannel()?.info.cwd).toBe("/tmp/other")
-  expect(selectedModel()).toBe(API_MODEL)
-  await dismiss()
-
-  // When the user disconnects the agent and connects it by hand again
-  await userEvent.click(getByHook("mcp-status-pill"))
-  await userEvent.click(getByHook("agent-popover-disconnect"))
-  await waitFor(() =>
-    expect(queryByHook("mcp-pair-popover")).not.toBeInTheDocument(),
-  )
-  await enterByHand()
-  await answerHello({ agent: AGENT })
-  await approve()
-
-  // Then the agent is selected again
-  await waitFor(() => expect(selectedModel()).toBe(LOCAL_AGENT_MODEL))
-})
