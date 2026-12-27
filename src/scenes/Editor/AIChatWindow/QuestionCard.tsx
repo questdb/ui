@@ -103,7 +103,7 @@ const Tab = styled(ButtonBase)`
   height: 2.6rem;
   padding: 0 0.9rem;
   border: 1px solid ${({ theme }) => theme.color.borderDefault};
-  border-radius: 999px;
+  border-radius: 0.8rem;
   background: transparent;
   color: ${({ theme }) => theme.color.contentSecondary};
   font-size: 1.2rem;
