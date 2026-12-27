@@ -665,9 +665,9 @@ const start = async (
   vi.stubGlobal(
     "ResizeObserver",
     class {
-      constructor(private readonly onResize: () => void) {}
-      observe() {
-        this.onResize()
+      constructor(private readonly onResize: ResizeObserverCallback) {}
+      observe(target: Element) {
+        this.onResize([{ target } as unknown as ResizeObserverEntry], this)
       }
       unobserve() {}
       disconnect() {}
