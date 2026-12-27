@@ -12,6 +12,7 @@ import { AIOperationStatus } from "../../providers/AIStatusProvider"
 import { READ_CONTEXT_WITHHELD } from "../tools/agentReadPolicy"
 import {
   INCOMPLETE_REPLY_NOTE,
+  MAX_HISTORY_CHARS,
   priorConversationFor,
   titleFromMessage,
   withReceipt,
@@ -136,53 +137,61 @@ describe("priorConversationFor", () => {
     )
   })
 
-  it("caps the handoff at 20 visible entries, not 20 stored rows, and says how many it left out", () => {
-    const history = [
-      message({ role: "user", content: "Older visible turn" }),
-      message({ role: "user", content: "Use UTC for dates." }),
-      ...Array.from({ length: 18 }, (_, index) =>
-        message({ role: "assistant", content: `Visible reply ${index}` }),
-      ),
-      ...Array.from({ length: 10 }, () => [
-        message({ role: "tool", content: "{}", hideFromUI: true }),
-        message({ role: "assistant", content: null }),
-      ]).flat(),
-      message({ role: "assistant", content: "Final reply" }),
-    ]
-
-    const prior = priorText(history, "claude", fullAccess)
-
-    expect(prior?.split("\n").slice(2, -1)).toEqual([
-      "1 earlier message is not included.",
-      "User: Use UTC for dates.",
-      ...Array.from(
-        { length: 18 },
-        (_, index) => `Assistant: Visible reply ${index}`,
-      ),
-      "Assistant: Final reply",
-    ])
-  })
-
-  it("keeps the summary, per-message, and total content budgets", () => {
+  it("hands over whole messages from the newest back until one does not fit, beside the summary and the current SQL", () => {
+    // Given a summarized chat whose recent messages are too long together
+    const summary = "s".repeat(10_000)
+    const long = "x".repeat(MAX_HISTORY_CHARS - 20_000)
     const history = [
       message({
         role: "user",
         hideFromUI: true,
-        content: `## PREVIOUS CONVERSATION SUMMARY:\n\n${"s".repeat(6_001)}\n\n\n**Continue helping the user from where we left off.**`,
+        content: buildContinuationPrompt(summary),
       }),
-      message({ role: "user", content: "x".repeat(2_001) }),
-      message({ role: "user", content: "y".repeat(2_001) }),
-      message({ role: "user", content: "z".repeat(2_001) }),
+      message({ role: "user", content: "Use UTC." }),
+      message({ role: "assistant", content: "z".repeat(20_000) }),
+      message({ role: "user", content: long }),
+      ...Array.from({ length: 30 }, () =>
+        message({ role: "tool", content: "{}", hideFromUI: true }),
+      ),
+      message({ role: "assistant", content: "Final reply" }),
     ]
 
-    const prior = priorText(history, "claude", fullAccess)
+    // When the chat goes to an agent
+    const prior = priorText(history, "claude", fullAccess, "SELECT 22;")
 
-    expect(prior?.split("\n").slice(2, -1)).toEqual([
-      `Summary of older turns: ${"s".repeat(6_000)}…`,
+    // Then only the older messages are missing, also one that would fit
+    expect(prior).toBe(
+      handOver(
+        `Summary of older turns: ${summary}`,
+        "2 earlier messages are not included.",
+        `User: ${long}`,
+        "Assistant: Final reply",
+        "Current canonical SQL (use this version, not historical SQL above):\nSELECT 22;",
+      ),
+    )
+  })
+
+  it("cuts the newest message rather than leaving it out, and keeps its cut-off note", () => {
+    // Given a last reply that is too long by itself, and stopped early
+    const history = [
+      message({ role: "user", content: "List the logs" }),
+      message({
+        role: "assistant",
+        content: "x".repeat(MAX_HISTORY_CHARS + 1),
+        incomplete: true,
+      }),
+    ]
+
+    // When the chat goes to an agent
+    const lines = priorText(history, "claude", fullAccess)?.split("\n") ?? []
+
+    // Then it gets the start of the reply
+    expect(lines.slice(2, -1)).toEqual([
       "1 earlier message is not included.",
-      `User: ${"y".repeat(2_000)}…`,
-      `User: ${"z".repeat(2_000)}…`,
+      expect.stringMatching(/^Assistant: x+…$/),
+      INCOMPLETE_REPLY_NOTE,
     ])
+    expect(lines[3].length).toBeGreaterThan(MAX_HISTORY_CHARS - 100)
   })
 
   it("includes the SQL shown as a suggestion even when it is not in the assistant's text", () => {
@@ -223,48 +232,6 @@ describe("priorConversationFor", () => {
     expect(prior).toContain(
       "Current canonical SQL (use this version, not historical SQL above):\nSELECT 44;",
     )
-  })
-
-  it("reserves current SQL space even when a summary crowds out old decisions", () => {
-    const prior = priorText(
-      [
-        message({ role: "assistant", sql: "SELECT 33;", isRejected: true }),
-        message({
-          role: "user",
-          hideFromUI: true,
-          content: `## PREVIOUS CONVERSATION SUMMARY:\n\nPreviously discussed SELECT 33;. ${"s".repeat(6_001)}\n\n\n**Continue helping the user from where we left off.**`,
-        }),
-        ...Array.from({ length: 20 }, () =>
-          message({ role: "user", content: "Recent request ".repeat(200) }),
-        ),
-      ],
-      "session-a",
-      fullAccess,
-      "SELECT 22;",
-    )
-    expect(prior).toContain(
-      "Summary of older turns: Previously discussed SELECT 33;",
-    )
-    expect(prior).toContain(
-      "Current canonical SQL (use this version, not historical SQL above):\nSELECT 22;",
-    )
-  })
-
-  it("leaves space for attached SQL in the per-message budget", () => {
-    const sql = "select * from trades where symbol = 'BTC'"
-    const history = [
-      message({
-        role: "user",
-        displayUserMessage: "Show trades ".repeat(200),
-        sql,
-      }),
-    ]
-    const prior = priorText(history, "session-a", fullAccess)
-    expect(prior).toContain("User: Show trades")
-    expect(prior).toContain(`Attached SQL:\n${sql}`)
-    expect(
-      prior?.split("\n").slice(2, -1).join("\n").length,
-    ).toBeLessThanOrEqual(2_006)
   })
 
   it("does not let legacy agent ID markers suppress unseen history", () => {
@@ -916,6 +883,9 @@ describe("leftOutNotice", () => {
   const AGENT = "Claude Code"
   const SESSION = "session-a"
 
+  // Two of them do not fit in one hand-over.
+  const HALF = "x".repeat(MAX_HISTORY_CHARS / 2)
+
   const noticeFor = (
     reader: string,
     history: ConversationMessage[],
@@ -1166,18 +1136,18 @@ describe("leftOutNotice", () => {
     says?: { all?: false; why: string } | null
   }>([
     {
-      state: "more messages than a hand-over takes",
-      turns: times(11, apiTurn(schemaOnly)),
-      says: { all: false, why: TOO_LONG },
-    },
-    {
       state: "more text than a hand-over takes",
-      turns: times(8, apiTurn(schemaOnly, "x".repeat(1_500))),
+      turns: [apiTurn(schemaOnly, HALF)],
       says: { all: false, why: TOO_LONG },
     },
     {
       state: "a message that is cut",
-      turns: [apiTurn(schemaOnly, "x".repeat(2_500))],
+      turns: [
+        (history) => [
+          ...history,
+          message({ role: "user", content: `${HALF}${HALF}` }),
+        ],
+      ],
       says: { all: false, why: TOO_LONG },
     },
     {
@@ -1212,45 +1182,22 @@ describe("leftOutNotice", () => {
     },
     {
       state: "a long chat it was told about",
-      turns: [...times(11, apiTurn(schemaOnly)), agentTurn(fullAccess)],
+      turns: [apiTurn(schemaOnly, HALF), agentTurn(fullAccess)],
     },
     {
       state: "a long chat, after the answer that said so is gone",
-      turns: [
-        ...times(11, apiTurn(schemaOnly)),
-        agentTurn(fullAccess),
-        withoutAnswer,
-      ],
-      says: { all: false, why: TOO_LONG },
-    },
-    {
-      state: "a message that was cut, after the answer that said so is gone",
-      turns: [
-        apiTurn(schemaOnly, "x".repeat(2_500)),
-        agentTurn(fullAccess),
-        withoutAnswer,
-      ],
-      says: { all: false, why: TOO_LONG },
-    },
-    {
-      state: "a cut summary, after the answer that said so is gone",
-      turns: [
-        apiTurn(schemaOnly),
-        summarized(schemaOnly, "x".repeat(6_500)),
-        agentTurn(fullAccess),
-        withoutAnswer,
-      ],
+      turns: [apiTurn(schemaOnly, HALF), agentTurn(fullAccess), withoutAnswer],
       says: { all: false, why: TOO_LONG },
     },
     {
       state: "a long chat it was told about, once Read is off",
-      turns: [...times(11, apiTurn(fullAccess)), agentTurn(fullAccess)],
+      turns: [apiTurn(fullAccess, HALF), agentTurn(fullAccess)],
       access: schemaOnly,
     },
     {
       state: "a long chat it was told about, and later turns without Read",
       turns: [
-        ...times(11, apiTurn(schemaOnly)),
+        apiTurn(schemaOnly, HALF),
         agentTurn(fullAccess),
         apiTurn(fullAccess),
       ],
@@ -1260,7 +1207,7 @@ describe("leftOutNotice", () => {
     {
       state: "a long chat it was told about, after another model",
       turns: [
-        ...times(11, apiTurn(schemaOnly)),
+        apiTurn(schemaOnly, HALF),
         agentTurn(fullAccess),
         apiTurn(schemaOnly),
       ],
@@ -1278,13 +1225,13 @@ describe("leftOutNotice", () => {
     },
     {
       state: "a long chat, partly withheld",
-      turns: [apiTurn(fullAccess), ...times(11, apiTurn(schemaOnly))],
+      turns: [apiTurn(fullAccess), apiTurn(schemaOnly, HALF)],
       access: schemaOnly,
       says: { all: false, why: `${turnOn("Read")} ${TOO_LONG}` },
     },
     {
       state: "a long chat it was only told is withheld, once Read is on",
-      turns: [...times(11, apiTurn(fullAccess)), agentTurn(schemaOnly)],
+      turns: [apiTurn(fullAccess, HALF), agentTurn(schemaOnly)],
       says: { all: false, why: TOO_LONG },
     },
     {
@@ -1306,18 +1253,13 @@ describe("leftOutNotice", () => {
     },
     {
       state: "its own turns, restored in part",
-      turns: times(11, agentTurn(fullAccess)),
+      turns: [agentTurn(fullAccess, HALF)],
       sessionLost: true,
       says: { all: false, why: TOO_LONG },
     },
     {
       state: "a chat with its summary",
       turns: [...times(11, apiTurn(schemaOnly)), summarized(schemaOnly)],
-    },
-    {
-      state: "a chat with a summary that is cut",
-      turns: [apiTurn(schemaOnly), summarized(schemaOnly, "x".repeat(6_500))],
-      says: { all: false, why: TOO_LONG },
     },
     {
       state: "a chat with a summary that needs Read",

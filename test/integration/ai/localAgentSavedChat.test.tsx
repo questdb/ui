@@ -1189,7 +1189,7 @@ it.each([{ retried: false }, { retried: true }])(
       }),
     )
     const toAgent = { addressedToLocalAgentSessionId: agent.sessionId }
-    const longQuestion = `Drop the old tables. ${"x".repeat(3_000)}`
+    const question = "Drop the old tables."
     await seedChat("Trades", {
       messages: [
         {
@@ -1209,7 +1209,7 @@ it.each([{ retried: false }, { retried: true }])(
         {
           id: "q2",
           role: "user",
-          content: longQuestion,
+          content: question,
           images: [{ mimeType: "image/png", data: IMAGE }],
           timestamp: 3,
           ...toAgent,
@@ -1272,9 +1272,9 @@ it.each([{ retried: false }, { retried: true }])(
         )
       }
 
-      // Then the first has the chat as earlier conversation, shortened and
-      // without images, and the second has nothing of it
-      const last = `[The user attached an image here. Not included.]\n${longQuestion}`
+      // Then the first has the chat as earlier conversation, without
+      // its images, and the second has nothing of it
+      const last = `[The user attached an image here. Not included.]\n${question}`
       const texts = sent.map(({ prompt }) =>
         prompt.map((block) =>
           block.type === "text" ? block.text : block.type,
@@ -1287,7 +1287,7 @@ it.each([{ retried: false }, { retried: true }])(
           "The user talked to another assistant in this chat before switching to you. Earlier messages, oldest first:",
           "User: Delete the test rows",
           "Assistant: Deleted 40 rows.",
-          `User: ${last.slice(0, 2_000)}…`,
+          `User: ${last}`,
           "There is no current canonical SQL query.",
           "</earlier_conversation>",
         ].join("\n"),

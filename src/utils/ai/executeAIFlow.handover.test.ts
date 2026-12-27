@@ -16,6 +16,7 @@ import { LOCAL_AGENT_MODEL } from "../localAgent/localAgentModel"
 import {
   priorConversationFor,
   withReceipt,
+  MAX_HISTORY_CHARS,
 } from "../localAgent/priorConversation"
 import { toApiMessages } from "./contextCompaction"
 import { latestContextUsage } from "./tokenCount"
@@ -942,12 +943,12 @@ const READ_OFF =
   "Its Read permission is off. You can turn it on in Assistant settings."
 const TOO_LONG =
   "It is too long to hand over in full. Repeat what matters in your next message."
-// Another model's chat of 30 messages.
+// Another model's chat of 30 messages, of which one hand-over takes 20.
 const longChat = () =>
   Array.from({ length: 30 }, (_, i) => ({
     ...apiTurns[i % 2],
     id: `api-${i}`,
-    content: `Message ${i}.`,
+    content: `Message ${i}.${"x".repeat(MAX_HISTORY_CHARS / 20 - 50)}`,
   }))
 
 it("does not hand a long chat over in pieces, and tells the user once", async () => {
@@ -1026,7 +1027,7 @@ it("forgets what a lost session had only in part when the next one gets it whole
   // Given a short chat that did not fit beside a long query
   const agent = connectAgent()
   const chat = chatOf(apiTurns)
-  const currentSQL = "x".repeat(12_000)
+  const currentSQL = "x".repeat(MAX_HISTORY_CHARS)
   await answered(
     agent,
     chat,

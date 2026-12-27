@@ -30,12 +30,14 @@ export const canReplayCurrentSQL = (
   (access.canRead || sqlAccess?.readAccess === "restricted") &&
   (access.canAccessSchema || sqlAccess?.schemaAccess === "restricted")
 
-const MAX_MESSAGES = 20
-const MAX_MESSAGE_CHARS = 2_000
-const MAX_TOTAL_CHARS = 12_000
+// 25k to 35k tokens: about a quarter of the 128k window that small models have,
+// so that the agent's own instructions and the next turns fit too.
+export const MAX_HISTORY_CHARS = 100_000
 // The bridge refuses a prompt over either limit.
 export const MAX_PROMPT_IMAGES = 4
 const MAX_PROMPT_CHARS = 1_000_000
+// The headings and notes around the history in a prompt.
+const MAX_HEADING_CHARS = 10_000
 const SUMMARY_PREFIX = "## PREVIOUS CONVERSATION SUMMARY:\n\n"
 const SUMMARY_SUFFIX =
   "\n\n\n**Continue helping the user from where we left off.**"
@@ -82,22 +84,6 @@ export const attachedImagesNote = (
   return `[The user attached ${attached} here: image ${included.join(", ")} of this prompt.${left ? ` ${left} not included.` : ""}]`
 }
 
-const truncate = (text: string, limit: number): string =>
-  text.length > limit ? `${text.slice(0, limit)}…` : text
-
-const truncateWithin = (text: string, budget: number): string =>
-  text.length > budget ? truncate(text, budget - 1) : text
-
-const withAttachedSql = (text: string, sql: string): string => {
-  if (text.slice(0, MAX_MESSAGE_CHARS).includes(sql)) return text
-  const heading = `${text ? "\n" : ""}Attached SQL:\n`
-  const budget = MAX_MESSAGE_CHARS - heading.length
-  // Leave room for both the request and the SQL, even if either is long.
-  const requestBudget = Math.max(Math.floor(budget / 2), budget - sql.length)
-  const request = truncateWithin(text, requestBudget)
-  return `${request}${heading}${truncateWithin(sql, budget - request.length)}`
-}
-
 // What the chat shows of a request it renders from display data. The
 // request's content is the prompt its model read: DDL, tables() details,
 // trend samples and instructions the user never saw, which the agent's
@@ -127,11 +113,9 @@ const visibleText = (
 ): {
   text: string | null
   withheld: boolean
-  // The parts of the text that the chat shows, uncut.
-  shown: (string | null | undefined)[]
 } => {
   if (message.hideFromUI || message.isCompacted) {
-    return { text: null, withheld: false, shown: [] }
+    return { text: null, withheld: false }
   }
   if (message.role === "user") {
     const text = message.displayType
@@ -143,19 +127,18 @@ const visibleText = (
       return {
         text: `(sent the previous agent's command ${text})`,
         withheld: false,
-        shown: [text],
       }
     }
     const sql = message.sql?.trim()
     return {
       text: [
         attachedImagesNote(message),
-        sql ? withAttachedSql(text, sql) : text,
+        text,
+        sql && !text.includes(sql) && `Attached SQL:\n${sql}`,
       ]
         .filter(Boolean)
         .join("\n"),
       withheld: false,
-      shown: [text, sql],
     }
   }
   if (message.role === "assistant") {
@@ -182,16 +165,14 @@ const visibleText = (
           .filter(Boolean)
           .join("\n"),
         withheld: !previousSQLAllowed,
-        shown: [text, message.sql],
       }
     }
     return {
       text: [text, suggestion].filter(Boolean).join("\n"),
       withheld: false,
-      shown: [text, message.sql],
     }
   }
-  return { text: null, withheld: false, shown: [] }
+  return { text: null, withheld: false }
 }
 
 // What a prompt gave an agent session. After a session was lost, the prompt that
@@ -329,8 +310,8 @@ const handOverUndelivered = (
   // By message ID; null for a message that has to wait for a later prompt.
   const texts = new Map<string, string | null>()
   const images: AgentPromptImage[] = []
-  // Leaves room for the older history and the headings around it.
-  let room = MAX_PROMPT_CHARS - 2 * MAX_TOTAL_CHARS - promptChars
+  let room =
+    MAX_PROMPT_CHARS - MAX_HISTORY_CHARS - MAX_HEADING_CHARS - promptChars
   for (const message of [...undelivered].reverse()) {
     if (!canReplayMessage(message, access)) continue
     const first = images.length
@@ -420,12 +401,9 @@ export const priorConversationFor = (
         ).trim()
       : null
   const carriedSummary =
-    summaryText === null
-      ? null
-      : `Summary of older turns: ${truncate(summaryText, MAX_TOTAL_CHARS / 2)}`
+    summaryText === null ? null : `Summary of older turns: ${summaryText}`
   for (const older of summaries.slice(0, -1)) cover(older, false)
-  if (summary && summaryText !== null)
-    cover(summary, summaryText.length <= MAX_TOTAL_CHARS / 2)
+  if (summary && summaryText !== null) cover(summary, true)
   const rawSQL = typeof currentSQL === "string" ? currentSQL : currentSQL?.sql
   const canonical = rawSQL?.trim()
   const currentSQLAccess =
@@ -444,9 +422,9 @@ export const priorConversationFor = (
         ? "There is no current canonical SQL query."
         : null
   let total = (carriedSummary?.length ?? 0) + (current?.length ?? 0)
-  // The newest messages that fit; the older ones are only counted. The limits
-  // are for what an assistant already answered.
-  let answered = 0
+  // The newest messages that fit; the older ones are only counted. The limit
+  // is for what an assistant already answered.
+  let isNewest = true
   let omitted = 0
   let previousSQLWithheld = false
   for (let i = unseen.length - 1; i >= 0; i--) {
@@ -461,26 +439,20 @@ export const priorConversationFor = (
     if (visible.withheld) previousSQLWithheld = true
     const text = withoutInlineImages(visible.text ?? "").trim()
     if (!text) continue
-    // A long cut-off reply keeps its note when it is shortened.
     const note = isIncompleteReply(message) ? `\n${INCOMPLETE_REPLY_NOTE}` : ""
-    const line = `${message.role === "user" ? "User" : "Assistant"}: ${truncate(text, MAX_MESSAGE_CHARS - note.length)}${note}`
-    if (
-      omitted > 0 ||
-      answered === MAX_MESSAGES ||
-      total + line.length > MAX_TOTAL_CHARS
-    ) {
+    const speaker = message.role === "user" ? "User: " : "Assistant: "
+    const room = MAX_HISTORY_CHARS - total - speaker.length - note.length
+    const fits = text.length <= room
+    // The newest message is what the user goes on from: cut rather than missing.
+    if (omitted > 0 || (!fits && !(isNewest && room > 0))) {
       omitted++
       cover(message, false)
       continue
     }
+    const line = `${speaker}${fits ? text : `${text.slice(0, room)}…`}${note}`
     lines.unshift(line)
-    cover(
-      message,
-      visible.shown.every((part) =>
-        line.includes(withoutInlineImages(part ?? "").trim()),
-      ),
-    )
-    answered++
+    cover(message, fits)
+    isNewest = false
     total += line.length
   }
   const left =

@@ -36,6 +36,7 @@ import type {
 } from "../../../src/utils/localAgent/protocol"
 import { StoreKey } from "../../../src/utils/localStorage/types"
 import { LOCAL_AGENT_MODEL } from "../../../src/utils/localAgent/localAgentModel"
+import { MAX_HISTORY_CHARS } from "../../../src/utils/localAgent/priorConversation"
 import {
   readPermissions,
   writePermissions,
@@ -1438,7 +1439,11 @@ it("tells the user that an agent does not get all of a long chat, also after Ret
     messages: Array.from({ length: 22 }, (_, i) => ({
       id: `message-${i}`,
       role: i % 2 ? ("assistant" as const) : ("user" as const),
-      content: i % 2 ? `Answer ${i}.` : `Question ${i}?`,
+      content: i
+        ? i % 2
+          ? `Answer ${i}.`
+          : `Question ${i}?`
+        : `Why? ${"x".repeat(MAX_HISTORY_CHARS)}`,
       timestamp: i,
       ...(i % 2 && { model: "GPT 5" }),
     })),
@@ -1452,9 +1457,7 @@ it("tells the user that an agent does not get all of a long chat, also after Ret
   // When the user sends a message
   await sendMessage("Go on")
   const prompt = await completeAgentTurn("Stopping.", "cancelled")
-  expect(JSON.stringify(prompt)).toContain(
-    "2 earlier messages are not included.",
-  )
+  expect(JSON.stringify(prompt)).toContain("1 earlier message is not included.")
 
   // Then the agent's answer says what the prompt left out, also after Retry,
   // which does not hand the chat over again
