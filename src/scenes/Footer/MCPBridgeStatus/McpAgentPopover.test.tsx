@@ -71,21 +71,6 @@ afterEach(() => {
 })
 
 describe("the coding agent popover in MCP mode", () => {
-  it("shows the logo of the client that identified itself during pairing", () => {
-    // Given
-    connectedTo(mcpClientOf("antigravity-client"))
-
-    // When
-    renderPopover()
-
-    // Then
-    expect(
-      getHook("mcp-pair-popover").querySelector(
-        'img[src*="antigravity-color"]',
-      ),
-    ).toBeVisible()
-  })
-
   it("offers both ways to connect a coding agent, chat first, and keeps the address and key folded", async () => {
     // Given no agent connected
     bridge.status = "disconnected"
@@ -108,6 +93,8 @@ describe("the coding agent popover in MCP mode", () => {
     expect(chat).toHaveTextContent(
       `Use your agent herenpx @questdb/mcp-server-questdb@${EXPECTED_MCP_VERSION} connect http://localhost:3000`,
     )
+    // No agent is named, so connect asks which one to run
+    expect(chat).not.toHaveTextContent("--agent")
     expect(terminal).toHaveTextContent(
       `Use your agent in your terminalnpx @questdb/mcp-server-questdb@${EXPECTED_MCP_VERSION} setupThen ask your agent to connect to the QuestDB Web Console.`,
     )
@@ -123,18 +110,6 @@ describe("the coding agent popover in MCP mode", () => {
     expect(screen.getByLabelText("Address")).toBe(getHook("mcp-pair-url-input"))
     expect(screen.getByLabelText("Key")).toBe(getHook("mcp-pair-token-input"))
     expect(getHook("mcp-pair-submit")).toHaveTextContent("Connect")
-  })
-
-  it("leaves the agent out of the command, so connect asks which one to run", () => {
-    // Given no agent connected
-    bridge.status = "disconnected"
-    bridge.paired = false
-
-    // When
-    renderPopover()
-
-    // Then
-    expect(getHook("mcp-pair-chat-option")).not.toHaveTextContent("--agent")
   })
 
   it("names the connected agent, says where the user talks to it, and saves permission changes", () => {
@@ -170,19 +145,6 @@ describe("the coding agent popover in MCP mode", () => {
     expect(dialog).toHaveTextContent(
       `npx @questdb/mcp-server-questdb@${EXPECTED_MCP_VERSION} connect http://localhost:3000 --agent codex`,
     )
-  })
-
-  it("says Agent when it does not know the agent", () => {
-    // Given
-    connectedTo(null)
-
-    // When
-    renderPopover()
-
-    // Then
-    const popover = getHook("mcp-pair-popover")
-    expect(popover).toHaveTextContent("Agent connected")
-    expect(popover).toHaveTextContent("Your agent works from your terminal.")
   })
 
   it("does not invite while the agent is away", () => {

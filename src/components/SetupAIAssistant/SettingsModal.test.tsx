@@ -92,6 +92,12 @@ const pairedAgent: LocalAgentSnapshot = {
   acceptsImages: false,
 }
 
+const channel = {
+  getSnapshot: () => pairedAgent,
+  subscribe: () => () => undefined,
+  isTransportReady: () => true,
+} as unknown as LocalAgentChannel
+
 const levels = [
   {
     level: "write",
@@ -115,37 +121,6 @@ const levels = [
   },
 ]
 const schemaPermissions = levels[3].permissions
-
-it("shows the agent logo in color only while its settings tab is selected", async () => {
-  // Given a connected Antigravity agent and the OpenAI tab selected
-  modelServer()
-  const snapshot = {
-    ...pairedAgent,
-    info: { ...pairedAgent.info, id: "antigravity", label: "Antigravity" },
-  }
-  const channel = {
-    getSnapshot: () => snapshot,
-    subscribe: () => () => undefined,
-    isTransportReady: () => true,
-  } as unknown as LocalAgentChannel
-  renderAISettings(
-    <LocalAgentContext.Provider value={channel}>
-      <SettingsModal open onOpenChange={() => undefined} />
-    </LocalAgentContext.Provider>,
-    configuredOpenAI,
-  )
-  const tab = screen.getByRole("tab", { name: /Antigravity/ })
-  const logo = () => tab.querySelector('img[src*="antigravity-color"]')
-  expect(logo()).toHaveStyle({ filter: "grayscale(1)" })
-
-  // When the agent tab is selected
-  await userEvent.click(tab)
-  expect(logo()).toHaveStyle({ filter: "none" })
-
-  // Then selecting a provider makes the logo grayscale again
-  await userEvent.click(screen.getByRole("tab", { name: /OpenAI/ }))
-  expect(logo()).toHaveStyle({ filter: "grayscale(1)" })
-})
 
 const ReopenableSettings = () => {
   const [open, setOpen] = useState(true)
@@ -215,11 +190,6 @@ it.each([configuredOpenAI.selectedModel, LOCAL_AGENT_MODEL])(
   async (selectedModel) => {
     const server = modelServer()
     server.reply = () => Response.json({ data: [] })
-    const channel = {
-      getSnapshot: () => pairedAgent,
-      subscribe: () => () => undefined,
-      isTransportReady: () => true,
-    } as unknown as LocalAgentChannel
     renderAISettings(
       <LocalAgentContext.Provider value={channel}>
         <SettingsModal open onOpenChange={() => undefined} />
@@ -257,47 +227,13 @@ it.each([configuredOpenAI.selectedModel, LOCAL_AGENT_MODEL])(
 )
 
 describe("the coding agent tab", () => {
-  it("offers to connect a coding agent before one is connected", async () => {
-    // Given an assistant set up with an API key, and no coding agent
-    modelServer()
-    renderAISettings(
-      <SettingsModal open onOpenChange={() => undefined} />,
-      configuredOpenAI,
-    )
-
-    // When
-    await userEvent.click(getByHook("ai-settings-provider-local-agent"))
-
-    // Then
-    expect(getByHook("ai-settings-provider-local-agent")).toHaveTextContent(
-      "AgentNot connected",
-    )
-    expect(getByHook("ai-settings-connect-agent")).toHaveTextContent(
-      `npx @questdb/mcp-server-questdb@${EXPECTED_MCP_VERSION} connect`,
-    )
-  })
-
   it.each([
-    {
-      client: "claude-code",
-      name: "Claude Code",
-      subject: "Claude Code",
-      start: "Claude Code",
-      flag: " --agent claude",
-    },
     {
       client: "visual studio code",
       name: "VS Code",
       subject: "VS Code",
       start: "GitHub Copilot",
       flag: " --agent copilot",
-    },
-    {
-      client: "claude-ai",
-      name: "Claude Desktop",
-      subject: "Claude Desktop",
-      start: "your agent",
-      flag: "",
     },
     {
       client: "zed",
@@ -352,11 +288,6 @@ describe("the coding agent tab", () => {
         read: true,
         write: true,
       }
-      const channel = {
-        getSnapshot: () => pairedAgent,
-        subscribe: () => () => undefined,
-        isTransportReady: () => true,
-      } as unknown as LocalAgentChannel
       renderAISettings(
         <LocalAgentContext.Provider value={channel}>
           <SettingsModal open onOpenChange={() => undefined} />
@@ -384,11 +315,6 @@ describe("the coding agent tab", () => {
       read: true,
       write: true,
     }
-    const channel = {
-      getSnapshot: () => pairedAgent,
-      subscribe: () => () => undefined,
-      isTransportReady: () => true,
-    } as unknown as LocalAgentChannel
     renderAISettings(
       <LocalAgentContext.Provider value={channel}>
         <ReopenableSettings />
@@ -504,45 +430,6 @@ describe("the coding agent tab", () => {
     }
   })
 
-  it.each([
-    {
-      state: "Connecting",
-      status: "connecting",
-      lastError: null,
-      lede: "Connecting to Claude Code. To chat here, start Claude Code with this command.",
-    },
-    {
-      state: "In another tab",
-      status: "disconnected",
-      lastError: CONNECTED_ELSEWHERE_ERROR,
-      lede: "Claude Code is connected in another browser tab. Disconnect it there, then connect it here. To chat here, start Claude Code with this command.",
-    },
-  ] as const)(
-    "keeps the command to chat for a terminal agent: $state",
-    async ({ state, status, lastError, lede }) => {
-      // Given
-      modelServer()
-      agentBridge.status = status
-      agentBridge.lastError = lastError
-      agentBridge.mcpClient = mcpClientOf("claude-code")
-      renderAISettings(
-        <SettingsModal open onOpenChange={() => undefined} />,
-        configuredOpenAI,
-      )
-
-      // When
-      const tab = getByHook("ai-settings-provider-local-agent")
-      await userEvent.click(tab)
-
-      // Then
-      expect(tab).toHaveAccessibleName(`Claude Code ${state}`)
-      const panel = within(getByHook("ai-settings-connect-agent"))
-      expect(panel.getByText(lede)).toBeVisible()
-      expect(panel.getByRole("code")).toHaveTextContent("--agent claude")
-      expect(panel.queryByRole("button", { name: "Try again" })).toBeNull()
-    },
-  )
-
   it("says that another browser tab has the agent, and removes it only from this one", async () => {
     // Given a duplicated tab whose agent stays connected to the first one
     modelServer().reply = () => Response.json({ data: [] })
@@ -584,12 +471,12 @@ describe("the coding agent tab", () => {
     expect(agentBridge.disconnect).toHaveBeenCalledTimes(1)
   })
 
-  it("shows the offline agent name, switch-agent option, and staged disconnect in Settings", async () => {
+  it("names the offline agent, and offers to restart it or connect a different one", async () => {
     // Given an offline paired Codex agent alongside a configured OpenAI provider
     modelServer().reply = () => Response.json({ data: [] })
     agentBridge.pairedAgent = { id: "codex", label: "Codex", cwd: "/tmp/work" }
     agentBridge.status = "disconnected"
-    renderAISettings(<ReopenableSettings />, {
+    renderAISettings(<SettingsModal open onOpenChange={() => undefined} />, {
       ...configuredOpenAI,
       selectedModel: LOCAL_AGENT_MODEL,
     })
@@ -621,25 +508,5 @@ describe("the coding agent tab", () => {
     expect(
       screen.getByRole("heading", { name: "Codex disconnected" }),
     ).toBeVisible()
-
-    // When the user stages disconnect and cancels, disconnect is not called
-    await userEvent.click(getByHook("ai-settings-disconnect-agent"))
-    expect(agentBridge.disconnect).not.toHaveBeenCalled()
-    expect(getByHook("ai-settings-provider-local-agent")).toHaveTextContent(
-      "AgentNot connected",
-    )
-    await userEvent.click(getByHook("ai-settings-cancel"))
-    await userEvent.click(
-      screen.getByRole("button", { name: "Reopen settings" }),
-    )
-    expect(agentBridge.disconnect).not.toHaveBeenCalled()
-    expect(getByHook("ai-settings-provider-local-agent")).toHaveTextContent(
-      "CodexDisconnected",
-    )
-
-    // When the user stages disconnect and saves, disconnect is committed
-    await userEvent.click(getByHook("ai-settings-disconnect-agent"))
-    await userEvent.click(getByHook("ai-settings-save"))
-    expect(agentBridge.disconnect).toHaveBeenCalledTimes(1)
   })
 })

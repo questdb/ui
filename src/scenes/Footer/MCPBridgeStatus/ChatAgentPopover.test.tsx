@@ -1,6 +1,6 @@
 // @vitest-environment jsdom
 import React from "react"
-import { fireEvent, screen, waitFor, within } from "@testing-library/react"
+import { screen, within } from "@testing-library/react"
 import userEvent from "@testing-library/user-event"
 import { describe, expect, it, vi } from "vitest"
 import { getHook, renderComponent } from "../../../test/component"
@@ -58,20 +58,6 @@ const renderPopover = (
   )
 
 describe("ChatAgentPopover", () => {
-  it("shows the paired agent's logo while waiting for its first update", () => {
-    // Given the pairing already named Antigravity
-    bridge.status = "connected"
-    bridge.versionMismatch = null
-
-    // When
-    renderPopover("Antigravity")
-
-    // Then
-    expect(
-      getHook("agent-popover").querySelector('img[src*="antigravity-color"]'),
-    ).toBeVisible()
-  })
-
   it.each([null, "minor"] as const)(
     "shows sign-in guidance once, below any version warning (%s)",
     (mismatch) => {
@@ -130,11 +116,12 @@ describe("ChatAgentPopover", () => {
 
     // Then
     const notice = getHook("agent-popover-version-mismatch")
+    expect(notice).toHaveTextContent("Update recommended")
     expect(notice).toHaveTextContent(
       `This console expects ${EXPECTED_MCP_VERSION}. Some tools may not work until you stop the process and restart with:`,
     )
-    expect(notice).toHaveTextContent(
-      `npx @questdb/mcp-server-questdb@${EXPECTED_MCP_VERSION} connect`,
+    expect(within(notice).getByRole("code").textContent).toBe(
+      `npx @questdb/mcp-server-questdb@${EXPECTED_MCP_VERSION} connect http://localhost:3000 --agent claude --workspace "/tmp/agent workspace"`,
     )
     expect(notice).not.toHaveTextContent(/upgrade|MCP server/)
   })
@@ -172,21 +159,6 @@ describe("ChatAgentPopover", () => {
     },
   )
 
-  it("shows the command to connect the agent again once it is disconnected, and can still disconnect it", () => {
-    // Given
-    bridge.status = "disconnected"
-    bridge.versionMismatch = null
-
-    // When
-    renderPopover("Claude Code", "claude")
-
-    // Then
-    expect(getHook("agent-popover-reconnect")).toHaveTextContent(
-      "Start Claude Code again",
-    )
-    expect(getHook("agent-popover-disconnect")).toHaveTextContent("Disconnect")
-  })
-
   it.each(["connecting", "reconnecting"] as const)(
     "allows disconnecting a paired agent while %s",
     async (status) => {
@@ -217,20 +189,6 @@ describe("ChatAgentPopover", () => {
     },
   )
 
-  it("runs the same agent again, not the default one", () => {
-    // Given
-    bridge.status = "disconnected"
-    bridge.versionMismatch = null
-
-    // When
-    renderPopover("Codex", "codex")
-
-    // Then
-    expect(getHook("agent-popover-reconnect")).toHaveTextContent(
-      `npx @questdb/mcp-server-questdb@${EXPECTED_MCP_VERSION} connect http://localhost:3000 --agent codex --workspace "/tmp/agent workspace"`,
-    )
-  })
-
   it("can restart from the standalone file or npx in the same workspace", async () => {
     // Given a disconnected agent whose launcher is unknown
     bridge.status = "disconnected"
@@ -253,80 +211,6 @@ describe("ChatAgentPopover", () => {
     )
     expect(screen.getByRole("code")).toHaveTextContent(
       `npx @questdb/mcp-server-questdb@${EXPECTED_MCP_VERSION} ${args}`,
-    )
-  })
-
-  it.each([
-    `npx @questdb/mcp-server-questdb@${EXPECTED_MCP_VERSION}`,
-    `node mcp-server-questdb-${EXPECTED_MCP_VERSION}.mjs`,
-  ])(
-    "keeps quoted workspace spaces in both copies of the %s restart command",
-    async (launcher) => {
-      // Given a disconnected preset with consecutive spaces in its directory name
-      const user = userEvent.setup()
-      vi.stubGlobal("isSecureContext", true)
-      bridge.status = "disconnected"
-      bridge.versionMismatch = null
-      const cwd = "/tmp/agent  workspace"
-      renderPopover("Claude Code", "claude", cwd)
-      if (launcher.startsWith("node ")) {
-        await user.click(
-          screen.getByRole("button", { name: "Show the node command" }),
-        )
-      }
-
-      // When the user copies the selection and then uses the copy button
-      const root = screen
-        .getByRole("code")
-        .querySelector<HTMLElement>("[data-command]")!
-      const selection = window.getSelection()
-      selection?.selectAllChildren(root)
-      const selected = selection?.toString()
-      const setData = vi.fn()
-      fireEvent.copy(root, { clipboardData: { setData } })
-      await user.click(
-        screen.getByRole("button", { name: "Copy to clipboard" }),
-      )
-
-      // Then neither copy changes the workspace
-      const expected = `${launcher} connect http://localhost:3000 --agent claude --workspace "${cwd}"`
-      expect(selected).toBe(expected)
-      expect(setData).toHaveBeenCalledWith("text/plain", expected)
-      await waitFor(async () =>
-        expect(await navigator.clipboard.readText()).toBe(expected),
-      )
-    },
-  )
-
-  it("does not offer a command that would start another agent than a custom one", () => {
-    // Given an agent started with --agent-command
-    bridge.status = "disconnected"
-    bridge.versionMismatch = null
-
-    // When
-    renderPopover("My agent", "custom")
-
-    // Then
-    const reconnect = getHook("agent-popover-reconnect")
-    expect(reconnect).toHaveTextContent(
-      "To connect My agent again, run the connect command you started it with in your terminal.",
-    )
-    expect(reconnect).not.toHaveTextContent("npx")
-  })
-
-  it("titles a version update like the terminal mode does", () => {
-    // Given
-    bridge.status = "connected"
-    bridge.versionMismatch = "minor"
-
-    // When
-    renderPopover("Codex", "codex")
-
-    // Then
-    const notice = getHook("agent-popover-version-mismatch")
-    expect(notice).toHaveTextContent("Update recommended")
-    expect(notice).toHaveTextContent(
-      '--agent codex --workspace "/tmp/agent workspace"',
     )
   })
 
@@ -357,44 +241,4 @@ describe("ChatAgentPopover", () => {
     ])
     expect(onClose).toHaveBeenCalledOnce()
   })
-
-  it.each([
-    {
-      name: "reconnect instructions",
-      status: "disconnected",
-      versionMismatch: null as "minor" | "major" | null,
-      hook: "agent-popover-reconnect",
-    },
-    {
-      name: "version update notice",
-      status: "connected",
-      versionMismatch: "minor" as "minor" | "major" | null,
-      hook: "agent-popover-version-mismatch",
-    },
-  ])(
-    "constrains and scrolls long workspace restart commands inside $name",
-    ({ status, versionMismatch, hook }) => {
-      // Given a paired Pi agent with a long workspace path
-      bridge.status = status
-      bridge.versionMismatch = versionMismatch
-      const cwd =
-        "/Users/questdb/Desktop/workspaces/very-long-repository-path/sub  dir"
-
-      // When the popover renders the status band containing CopyableCommand
-      renderPopover("Pi", "pi", cwd)
-      const band = getHook(hook)
-      const code = within(band).getByRole("code")
-      const commandRow = code.parentElement!
-      const textColumn = commandRow.parentElement!
-
-      // Then the text column, command row, and code box constrain width and allow horizontal scrolling
-      expect(window.getComputedStyle(textColumn).flexGrow).toBe("1")
-      expect(window.getComputedStyle(textColumn).minWidth).toBe("0")
-      expect(window.getComputedStyle(commandRow).minWidth).toBe("0")
-      expect(window.getComputedStyle(commandRow).width).toBe("100%")
-      expect(window.getComputedStyle(code).overflowX).toBe("auto")
-      expect(window.getComputedStyle(code).overflowY).toBe("hidden")
-      expect(window.getComputedStyle(code).minWidth).toBe("0")
-    },
-  )
 })

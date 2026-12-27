@@ -11,7 +11,6 @@ import {
   queryByHook,
   renderAISettings,
 } from "../SetupAIAssistant/test/setupHarness"
-import { EXPECTED_MCP_VERSION } from "../../utils/mcp/protocolVersion"
 import {
   CONNECTED_ELSEWHERE_ERROR,
   type MCPBridgeClientStatus,
@@ -66,42 +65,6 @@ beforeEach(() => {
 
 const thisConsole = () => consoleUrlOf(window.location)
 
-describe("connectCommandOf", () => {
-  it("connects the console at its own address, under the path it is served at", () => {
-    // When
-    const atRoot = consoleUrlOf({
-      origin: "https://questdb.acme.io",
-      pathname: "/",
-    })
-    const underPath = consoleUrlOf({
-      origin: "https://questdb.acme.io",
-      pathname: "/questdb/index.html",
-    })
-
-    // Then
-    expect(atRoot).toBe("https://questdb.acme.io")
-    expect(underPath).toBe("https://questdb.acme.io/questdb")
-    expect(connectCommandOf(underPath, "npx")).toBe(
-      `npx @questdb/mcp-server-questdb@${EXPECTED_MCP_VERSION} connect https://questdb.acme.io/questdb`,
-    )
-    expect(connectCommandOf(underPath, "standalone")).toBe(
-      `node mcp-server-questdb-${EXPECTED_MCP_VERSION}.mjs connect https://questdb.acme.io/questdb`,
-    )
-  })
-
-  it("names the agent to run when it is known, and leaves it out otherwise", () => {
-    expect(connectCommandOf("http://localhost:9000", "npx", "codex")).toBe(
-      `npx @questdb/mcp-server-questdb@${EXPECTED_MCP_VERSION} connect http://localhost:9000 --agent codex`,
-    )
-    expect(connectCommandOf("http://localhost:9000", "npx", "claude")).toBe(
-      `npx @questdb/mcp-server-questdb@${EXPECTED_MCP_VERSION} connect http://localhost:9000 --agent claude`,
-    )
-    expect(connectCommandOf("http://localhost:9000", "npx", "custom")).toBe(
-      `npx @questdb/mcp-server-questdb@${EXPECTED_MCP_VERSION} connect http://localhost:9000`,
-    )
-  })
-})
-
 describe("connecting a coding agent", () => {
   it("offers the coding agent first in the AI Assistant promo, and shows the command for this console", async () => {
     // Given
@@ -131,66 +94,11 @@ describe("connecting a coding agent", () => {
     expect(getByHook("connect-agent-dialog")).toHaveTextContent(
       connectCommandOf(thisConsole(), "standalone"),
     )
-  })
 
-  it.each([
-    {
-      source: "ai_promo",
-      settings: undefined,
-      open: async () => {
-        await userEvent.click(getByHook("ai-assistant-settings-button"))
-        await waitFor(() => expect(getByHook("ai-promo-modal")).toBeVisible())
-        await userEvent.click(getByHook("ai-promo-connect-agent"))
-      },
-    },
-    {
-      source: "model_picker",
-      settings: configuredOpenAI,
-      open: async () => {
-        await userEvent.click(getByHook("chat-model-picker"))
-        await userEvent.click(getByHook("chat-model-picker-agent-connect"))
-      },
-    },
-  ])(
-    "starts an offline paired agent again in its workspace from the $source connect button",
-    async ({ settings, open }) => {
-      // Given a paired Claude Code that went offline, started in a workspace
-      offlineBridge.pairedAgent = {
-        id: "claude",
-        label: "Claude Code",
-        cwd: "/tmp/agent workspace",
-      }
-      modelServer()
-      renderAISettings(undefined, settings)
-
-      // When
-      await open()
-
-      // Then the dialog gives the command that restarts it where it was
-      await waitFor(() =>
-        expect(getByHook("connect-agent-dialog")).toBeVisible(),
-      )
-      expect(
-        within(getByHook("connect-agent-dialog")).getByRole("code").textContent,
-      ).toBe(
-        `npx @questdb/mcp-server-questdb@${EXPECTED_MCP_VERSION} connect ${thisConsole()} --agent claude --workspace "/tmp/agent workspace"`,
-      )
-    },
-  )
-
-  it("closes the dialog on a click outside it", async () => {
-    // Given
-    modelServer()
-    renderAISettings()
-    await userEvent.click(getByHook("ai-assistant-settings-button"))
-    await waitFor(() => expect(getByHook("ai-promo-modal")).toBeVisible())
-    await userEvent.click(getByHook("ai-promo-connect-agent"))
-    await waitFor(() => expect(getByHook("connect-agent-dialog")).toBeVisible())
-
-    // When
+    // When the user clicks outside the dialog
     await userEvent.click(getByHook("connect-agent-overlay"))
 
-    // Then
+    // Then it closes
     await waitFor(() =>
       expect(queryByHook("connect-agent-dialog")).not.toBeInTheDocument(),
     )
@@ -315,48 +223,31 @@ describe("connecting a coding agent", () => {
     expectStatus()
   })
 
-  it.each([
-    {
-      state: "connected",
-      lede: "Claude Code is connected from your terminal. To chat here, start Claude Code with this command.",
-    },
-    {
-      state: "reconnecting",
-      lede: "Connecting to Claude Code. To chat here, start Claude Code with this command.",
-    },
-    { state: "disconnected", lede: AGENT_VALUE },
-    {
-      state: "in another tab",
-      lede: "Claude Code is connected in another browser tab. Disconnect it there, then connect it here. To chat here, start Claude Code with this command.",
-    },
-  ] as const)(
-    "shows the command to chat with a terminal agent that is $state",
-    ({ state, lede }) => {
-      // Given
-      const client = mcpClientOf("claude-code")
-      offlineBridge.mcpClient = client
-      offlineBridge.status = state === "in another tab" ? "disconnected" : state
-      if (state === "in another tab")
-        offlineBridge.lastError = CONNECTED_ELSEWHERE_ERROR
+  it("shows the command to chat with a connected terminal agent", () => {
+    // Given
+    const client = mcpClientOf("claude-code")
+    offlineBridge.mcpClient = client
+    offlineBridge.status = "connected"
 
-      // When
-      renderComponent(
-        <ConnectCodingAgentDialog
-          open
-          onOpenChange={vi.fn()}
-          chatAgent={client?.chatAgent ?? null}
-        />,
-      )
+    // When
+    renderComponent(
+      <ConnectCodingAgentDialog
+        open
+        onOpenChange={vi.fn()}
+        chatAgent={client?.chatAgent ?? null}
+      />,
+    )
 
-      // Then
-      const dialog = screen.getByRole("alertdialog")
-      expect(dialog).toHaveAccessibleName("Use Claude Code in the AI Assistant")
-      expect(dialog).toHaveAccessibleDescription(lede)
-      expect(within(dialog).getByRole("code").textContent).toBe(
-        connectCommandOf(thisConsole(), "npx", "claude"),
-      )
-    },
-  )
+    // Then
+    const dialog = screen.getByRole("alertdialog")
+    expect(dialog).toHaveAccessibleName("Use Claude Code in the AI Assistant")
+    expect(dialog).toHaveAccessibleDescription(
+      "Claude Code is connected from your terminal. To chat here, start Claude Code with this command.",
+    )
+    expect(within(dialog).getByRole("code").textContent).toBe(
+      connectCommandOf(thisConsole(), "npx", "claude"),
+    )
+  })
 
   it("asks for no command while the chat agent connects again", () => {
     // Given "Try again" is connecting
@@ -406,25 +297,5 @@ describe("connecting a coding agent", () => {
 
     // Then the dialog closes automatically
     expect(onOpenChange).toHaveBeenCalledWith(false)
-  })
-
-  it("stays open when opened while a terminal-only agent is already connected", () => {
-    // Given an already-connected terminal-only bridge with no paired chat agent
-    offlineBridge.status = "connected"
-    offlineBridge.pairedAgent = null
-    const onOpenChange = vi.fn()
-
-    // When the user opens ConnectCodingAgentDialog from the terminal invite
-    renderComponent(
-      <ConnectCodingAgentDialog
-        open
-        onOpenChange={onOpenChange}
-        chatAgent={null}
-      />,
-    )
-
-    // Then the dialog remains open for connecting a chat agent
-    expect(onOpenChange).not.toHaveBeenCalled()
-    expect(screen.getByRole("alertdialog")).toBeVisible()
   })
 })

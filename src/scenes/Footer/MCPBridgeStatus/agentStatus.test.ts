@@ -7,12 +7,10 @@ import {
 } from "../../../utils/mcp/MCPBridgeClient"
 import type { PendingPairAgent } from "../../../utils/mcp/mcpBridgeStorage"
 import type { BridgeVersionMismatch } from "../../../utils/mcp/protocolVersion"
-import {
-  agentStatusOf,
-  chatAgentStatusOf,
-  mcpAgentStatusOf,
-} from "./agentStatus"
-import type { Tone } from "./tone"
+import { AGENT_VALUE } from "../../../components/ConnectCodingAgent/copy"
+import { NEVER_SAID } from "../../../test/wording"
+import { agentStatusOf } from "./agentStatus"
+import { pillSuffix } from "./tone"
 
 const agent = (
   state: LocalAgentSnapshot["state"],
@@ -25,157 +23,6 @@ const agent = (
   questions: [],
   commands: [],
   acceptsImages: false,
-})
-
-describe("chatAgentStatusOf", () => {
-  it("names the agent in every state, and never MCP", () => {
-    // When
-    const statuses = [
-      chatAgentStatusOf({
-        agentLabel: "Claude Code",
-        agent: null,
-        bridgeTone: "connecting",
-        versionMismatch: null,
-        lastError: null,
-      }),
-      chatAgentStatusOf({
-        agentLabel: "Claude Code",
-        agent: agent("ready"),
-        bridgeTone: "connected",
-        versionMismatch: null,
-        lastError: null,
-      }),
-      chatAgentStatusOf({
-        agentLabel: "Claude Code",
-        agent: agent("error", "Sign in to Claude Code."),
-        bridgeTone: "connected",
-        versionMismatch: null,
-        lastError: null,
-      }),
-      chatAgentStatusOf({
-        agentLabel: "Claude Code",
-        agent: null,
-        bridgeTone: "error",
-        versionMismatch: null,
-        lastError: null,
-      }),
-    ]
-
-    // Then
-    expect(statuses.map(({ tone, label }) => [tone, label])).toEqual([
-      ["connecting", "Claude Code connecting…"],
-      ["connected", "Claude Code connected"],
-      ["warning", "Claude Code unavailable"],
-      ["error", "Claude Code disconnected"],
-    ])
-    expect(statuses[2].description).toBe("Sign in to Claude Code.")
-    for (const status of statuses) {
-      expect(`${status.label} ${status.description}`).not.toMatch(/MCP/)
-    }
-  })
-
-  it("asks to update an agent whose version this console does not support", () => {
-    // When
-    const outdated = chatAgentStatusOf({
-      agentLabel: "Claude Code",
-      agent: agent("ready"),
-      bridgeTone: "warning",
-      versionMismatch: "minor",
-      lastError: null,
-    })
-    const unsupported = chatAgentStatusOf({
-      agentLabel: "Claude Code",
-      agent: null,
-      bridgeTone: "error",
-      versionMismatch: "major",
-      lastError: null,
-    })
-
-    // Then
-    expect(outdated).toMatchObject({
-      tone: "warning",
-      label: "Claude Code connected",
-    })
-    expect(unsupported).toMatchObject({
-      tone: "error",
-      label: "Claude Code needs an update",
-    })
-  })
-})
-
-describe("mcpAgentStatusOf", () => {
-  const TONES: Tone[] = ["idle", "connecting", "connected", "warning", "error"]
-
-  it("names a known agent in every state, says where the user talks to it, and never says MCP", () => {
-    // When
-    const statuses = TONES.map((tone) =>
-      mcpAgentStatusOf({
-        tone,
-        client: mcpClientOf("claude-code"),
-        versionMismatch: null,
-        lastError: null,
-      }),
-    )
-
-    // Then
-    expect(statuses.map(({ label }) => label)).toEqual([
-      "Connect agent",
-      "Claude Code connecting…",
-      "Claude Code connected",
-      "Claude Code connected",
-      "Claude Code disconnected",
-    ])
-    expect(statuses[2].description).toBe(
-      "Claude Code works from your terminal.",
-    )
-    expect(statuses[4].description).toBe("Claude Code is no longer connected.")
-    for (const status of statuses) {
-      expect(`${status.label} ${status.description}`).not.toMatch(
-        /MCP|WebSocket|bridge|pair/i,
-      )
-    }
-  })
-
-  it("says Agent in a label and your agent in a sentence when it does not know the agent", () => {
-    // When
-    const connected = mcpAgentStatusOf({
-      tone: "connected",
-      client: null,
-      versionMismatch: null,
-      lastError: null,
-    })
-    const connecting = mcpAgentStatusOf({
-      tone: "connecting",
-      client: null,
-      versionMismatch: null,
-      lastError: null,
-    })
-
-    // Then
-    expect(connected).toMatchObject({
-      tone: "connected",
-      label: "Agent connected",
-      description: "Your agent works from your terminal.",
-    })
-    expect(connecting.description).toBe("Connecting to your agent.")
-  })
-
-  it("asks to update an agent whose version this console does not support", () => {
-    // When
-    const unsupported = mcpAgentStatusOf({
-      tone: "error",
-      client: mcpClientOf("codex-mcp-client"),
-      versionMismatch: "major",
-      lastError: null,
-    })
-
-    // Then
-    expect(unsupported).toMatchObject({
-      tone: "error",
-      label: "Codex needs an update",
-      description: "Codex runs a version this console does not support.",
-    })
-  })
 })
 
 describe("agentStatusOf", () => {
@@ -275,12 +122,97 @@ describe("agentStatusOf", () => {
   ])(
     "says %j in the bottom bar and %j in the settings, and offers %j",
     (label, chatStatus, chatAction, bridge, snapshot) => {
-      expect(agentStatusOf({ ...paired, ...bridge }, snapshot)).toMatchObject({
+      const status = agentStatusOf({ ...paired, ...bridge }, snapshot)
+      expect(status).toMatchObject({
         label,
         chatStatus,
         chatAction,
         inAnotherTab: chatStatus === "In another tab",
       })
+      expect(
+        `${status.label} ${status.description} ${status.chatLede}`,
+      ).not.toMatch(NEVER_SAID)
     },
   )
+
+  const minor = { versionMismatch: "minor" as const }
+  it.each([
+    ["connecting", "Connecting to Claude Code on your computer.", chat, null],
+    [
+      "connected",
+      "Claude Code works in the AI Assistant.",
+      chat,
+      agent("ready"),
+    ],
+    [
+      "warning",
+      "Claude Code is connected, but runs a different version than this console expects.",
+      { ...chat, ...minor },
+      agent("ready"),
+    ],
+    [
+      "warning",
+      "Sign in to Claude Code.",
+      chat,
+      agent("error", "Sign in to Claude Code."),
+    ],
+    [
+      "error",
+      "Claude Code runs a version this console does not support.",
+      { ...chat, ...outdated },
+      null,
+    ],
+    ["connected", "Claude Code works from your terminal.", terminal, null],
+    ["connected", "Your agent works from your terminal.", {}, null],
+    [
+      "error",
+      "Claude Code is no longer connected.",
+      { ...terminal, ...offline },
+      null,
+    ],
+  ])("has the tone %s and says: %s", (tone, description, bridge, snapshot) => {
+    expect(agentStatusOf({ ...paired, ...bridge }, snapshot)).toMatchObject({
+      tone,
+      description,
+    })
+  })
+
+  const START = "To chat here, start Claude Code with this command."
+  it.each([
+    [
+      "connected",
+      terminal,
+      `Claude Code is connected from your terminal. ${START}`,
+    ],
+    [
+      "connected without a chat agent of its own",
+      { mcpClient: mcpClientOf("claude-ai") },
+      "Claude Desktop is connected from your terminal. To chat here, start your agent with this command.",
+    ],
+    [
+      "connecting",
+      { ...terminal, status: "connecting" as const },
+      `Connecting to Claude Code. ${START}`,
+    ],
+    [
+      "in another tab",
+      { ...terminal, ...elsewhere },
+      `Claude Code is connected in another browser tab. Disconnect it there, then connect it here. ${START}`,
+    ],
+    ["disconnected", { ...terminal, ...offline }, AGENT_VALUE],
+  ])(
+    "says how to chat with a terminal agent that is %s",
+    (_, bridge, chatLede) => {
+      expect(agentStatusOf({ ...paired, ...bridge }, null).chatLede).toBe(
+        chatLede,
+      )
+    },
+  )
+})
+
+it("calls only the bridge outdated, after unread agent changes", () => {
+  // An agent in error leaves the bridge connected
+  expect(pillSuffix(false, "connected")).toBeNull()
+  expect(pillSuffix(false, "warning")).toBe("outdated")
+  expect(pillSuffix(true, "warning")).toBe("new changes")
 })
