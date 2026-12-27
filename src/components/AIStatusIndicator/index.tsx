@@ -196,10 +196,13 @@ const WorkingText = styled.div`
   font-size: 1.6rem;
   color: ${color("contentPrimary")};
   text-transform: uppercase;
+  white-space: nowrap;
 `
 
 const ViewChatButton = styled(Button).attrs({ variant: "ghost" })`
-  gap: 1rem;
+  flex-shrink: 0;
+  padding: 0 0.6rem;
+  white-space: nowrap;
 `
 
 const ChevronButton = styled(Button).attrs({ variant: "ghost" })`

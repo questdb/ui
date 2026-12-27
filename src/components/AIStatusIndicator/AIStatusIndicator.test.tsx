@@ -152,6 +152,15 @@ it("marks invalid SQL as failed in both the floating summary and expanded activi
   expect(screen.getAllByRole("img", { name: "Failed" })).toHaveLength(2)
 })
 
+it("keeps the status and View chat of a pending question on one line each", () => {
+  turn.questions = [question]
+  mount(createStore(rootReducer))
+
+  expect(getHook("ai-status-text")).toHaveTextContent("Input requested")
+  expect(getHook("ai-status-text")).toHaveStyle({ whiteSpace: "nowrap" })
+  expect(getHook("ai-status-view-chat")).toHaveStyle({ whiteSpace: "nowrap" })
+})
+
 describe("the state of a plan and of the turn", () => {
   const plan = (...statuses: string[]) => ({
     type: AIOperationStatus.Planning,
