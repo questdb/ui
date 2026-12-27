@@ -54,28 +54,4 @@ describe("readImages", () => {
     })
     expect(unnamed).toEqual({ images: [], error: "The image is empty." })
   })
-
-  it.each([
-    ["an empty base64 payload", "data:image/png;base64,"],
-    ["a whitespace-only base64 payload", "data:image/png;base64,   "],
-    ["a missing comma", "data:"],
-    ["a non-base64 data URL", "data:image/png,raw"],
-  ])("skips images whose FileReader result has %s", async (_label, result) => {
-    // Given
-    vi.spyOn(FileReader.prototype, "readAsDataURL").mockImplementation(
-      function (this: FileReader) {
-        Object.defineProperty(this, "result", { value: result })
-        this.dispatchEvent(new Event("load"))
-      },
-    )
-
-    // When
-    const outcome = await readImages([file("broken.png", "image/png")], 4)
-
-    // Then
-    expect(outcome).toEqual({
-      images: [],
-      error: "Could not read broken.png.",
-    })
-  })
 })

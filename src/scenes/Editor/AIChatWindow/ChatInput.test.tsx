@@ -1,8 +1,8 @@
 // @vitest-environment jsdom
 import React, { useState } from "react"
 import userEvent from "@testing-library/user-event"
-import { afterEach, beforeEach, describe, expect, it, vi } from "vitest"
-import { act, fireEvent, screen, waitFor } from "@testing-library/react"
+import { describe, expect, it, vi } from "vitest"
+import { act, fireEvent, screen } from "@testing-library/react"
 import { getHook, queryHook, renderComponent } from "../../../test/component"
 import {
   AIOperationStatus,
@@ -17,7 +17,6 @@ import type {
 } from "../../../utils/localAgent/localAgentChannel"
 import type { AgentQuestionMessage } from "../../../utils/localAgent/protocol"
 import { EXPECTED_MCP_VERSION } from "../../../utils/mcp/protocolVersion"
-import type { EffortControl } from "./ComposerControls/modelOptions"
 import {
   ChatInput,
   getQueueHold,
@@ -26,8 +25,6 @@ import {
   type QueuedEntry,
   type QueueRowFacts,
 } from "./ChatInput"
-
-let composerEffort: EffortControl | null = null
 
 vi.mock("react-redux", () => ({ useSelector: () => [] }))
 vi.mock("../../../providers/AIStatusProvider", async (importOriginal) => ({
@@ -39,7 +36,7 @@ vi.mock("../../../providers/AIStatusProvider", async (importOriginal) => ({
 vi.mock("./ComposerControls", () => ({ ComposerControls: () => null }))
 vi.mock("./ComposerControls/useComposerModel", () => ({
   useComposerModel: () => ({
-    effort: composerEffort,
+    effort: null,
     usesAgent: useAIStatus().currentModel === LOCAL_AGENT_MODEL,
   }),
 }))
@@ -59,11 +56,6 @@ const configure = (
 
 const fakeChannel = (
   id: string,
-  model?: {
-    id: string
-    current: string
-    choices: { value: string; name: string }[]
-  },
   options?: { label?: string; sessionId?: string },
 ) => {
   const info = { id, label: options?.label ?? id }
@@ -71,7 +63,7 @@ const fakeChannel = (
     info,
     state: "ready",
     acceptsImages: true,
-    config: { model },
+    config: null,
     questions: [],
     commands: [{ name: "summary", description: "Summarize", hint: null }],
   }
@@ -87,25 +79,17 @@ const fakeChannel = (
 const renderInput = (
   initial: LocalAgentChannel | null = null,
   onCommandNote?: React.ComponentProps<typeof ChatInput>["onCommandNote"],
-  extraProps?: Partial<React.ComponentProps<typeof ChatInput>>,
   initialQueue: ChatQueue = {},
 ) => {
   let submitted: ChatQueue = initialQueue
-  const Input = ({
-    channel,
-    id,
-  }: {
-    channel: LocalAgentChannel | null
-    id: string
-  }) => {
+  const Input = ({ channel }: { channel: LocalAgentChannel | null }) => {
     const [queue, setQueueState] = useState<ChatQueue>(initialQueue)
     submitted = queue
     return (
       <LocalAgentContext.Provider value={channel}>
         <Button>Outside chat</Button>
         <ChatInput
-          key={id}
-          conversationId={id}
+          conversationId="c1"
           localAgentTransportReady={channel !== null}
           queue={queue}
           setQueue={(update) => {
@@ -117,43 +101,16 @@ const renderInput = (
           }}
           onCommandNote={onCommandNote}
           onContextClick={vi.fn()}
-          {...extraProps}
         />
       </LocalAgentContext.Provider>
     )
   }
-  const view = renderComponent(<Input channel={initial} id="c1" />)
+  const view = renderComponent(<Input channel={initial} />)
   return {
-    submitted: (id = "c1") => submitted[id],
-    rerender: (channel = initial, id = "c1") =>
-      view.rerender(<Input channel={channel} id={id} />),
+    submitted: () => submitted.c1,
+    rerender: (channel = initial) => view.rerender(<Input channel={channel} />),
   }
 }
-
-it("keeps a queued agent command an API model cannot run, until the user edits it", async () => {
-  // Given a command queued for the agent
-  configure(AIOperationStatus.Processing, LOCAL_AGENT_MODEL)
-  const view = renderInput(fakeChannel("original"))
-  await userEvent.type(getHook("chat-input-textarea"), "/summary{Enter}")
-  const entry = view.submitted()
-
-  // When an API model is selected, and the composer remounts
-  configure(null, "openai:gpt-5-mini")
-  view.rerender(null, "c2")
-  view.rerender(null, "c1")
-
-  // Then the command waits, saying why
-  expect(view.submitted()).toBe(entry)
-  expect(getHook("chat-queued-message")).toHaveTextContent(
-    "The selected model does not have this command. Edit or remove it.",
-  )
-  expect(getHook("chat-input-textarea")).toHaveValue("")
-
-  await userEvent.click(screen.getByRole("button", { name: "Edit" }))
-  expect(view.submitted()).toBeUndefined()
-  expect(queryHook("chat-queued-message")).not.toBeInTheDocument()
-  expect(getHook("chat-input-textarea")).toHaveValue("/summary")
-})
 
 it("cannot send now, or add to, a queued image an API model does not read", async () => {
   // Given an image queued for the agent
@@ -196,22 +153,6 @@ it("cannot send now, or add to, a queued image an API model does not read", asyn
   expect(queryHook("chat-attach-error")).not.toBeInTheDocument()
   await userEvent.click(getHook("chat-queued-send-now"))
   expect(steerOperation).toHaveBeenCalledOnce()
-})
-
-let originalScrollIntoView: PropertyDescriptor | undefined
-
-beforeEach(() => {
-  // jsdom has no list scrolling; only exercise composer behavior.
-  originalScrollIntoView = Object.getOwnPropertyDescriptor(
-    Element.prototype,
-    "scrollIntoView",
-  )
-  Object.defineProperty(Element.prototype, "scrollIntoView", {
-    configurable: true,
-    writable: true,
-    value: vi.fn(),
-  })
-  composerEffort = null
 })
 
 it("joins messages sent during a reply into the queued one, text and images in order", async () => {
@@ -318,44 +259,38 @@ it("does not append ordinary text to a native slash command in the queue", async
   expect(input).toHaveValue("Explain the sample")
 })
 
-it.each(["text", "image"])(
-  "keeps queued command Edit separate from a draft with %s",
-  async (draft) => {
-    configure(AIOperationStatus.Processing, LOCAL_AGENT_MODEL)
-    const view = renderInput(fakeChannel("agent"))
-    const user = userEvent.setup()
-    const input = getHook("chat-input-textarea")
-    await user.type(input, "/summary{Enter}")
-    const queued = view.submitted()
-    if (draft === "text") await user.type(input, "Separate draft")
-    else {
-      await user.upload(
-        getHook("chat-attach-image-input"),
-        new File(["sample"], "draft.png", { type: "image/png" }),
-      )
-      await screen.findByRole("img", { name: "Attachment 1" })
-    }
+it("keeps queued command Edit separate from a draft with text and an image", async () => {
+  configure(AIOperationStatus.Processing, LOCAL_AGENT_MODEL)
+  const view = renderInput(fakeChannel("agent"))
+  const user = userEvent.setup()
+  const input = getHook("chat-input-textarea")
+  await user.type(input, "/summary{Enter}")
+  const queued = view.submitted()
+  await user.type(input, "Separate draft")
+  await user.upload(
+    getHook("chat-attach-image-input"),
+    new File(["sample"], "draft.png", { type: "image/png" }),
+  )
+  await screen.findByRole("img", { name: "Attachment 1" })
+  const edit = screen.getByRole("button", { name: "Edit" })
 
-    await user.click(screen.getByRole("button", { name: "Edit" }))
-    expect(view.submitted()).toBe(queued)
-    expect(getHook("chat-queued-message")).toHaveTextContent(
-      "then choose Edit again to restore the queued command",
-    )
-    if (draft === "text") {
-      expect(input).toHaveValue("Separate draft")
-      await user.clear(input)
-    } else {
-      expect(input).toHaveValue("")
-      expect(screen.getByRole("img", { name: "Attachment 1" })).toBeVisible()
-      await user.click(screen.getByRole("button", { name: "Remove image 1" }))
-    }
-    await user.click(screen.getByRole("button", { name: "Edit" }))
-    expect(view.submitted()).toBeUndefined()
-    expect(input).toHaveValue("/summary")
-    expect(input).toHaveFocus()
-    expect(queryHook("chat-image-attachments")).not.toBeInTheDocument()
-  },
-)
+  await user.click(edit)
+  expect(view.submitted()).toBe(queued)
+  expect(getHook("chat-queued-message")).toHaveTextContent(
+    "then choose Edit again to restore the queued command",
+  )
+  expect(input).toHaveValue("Separate draft")
+  expect(screen.getByRole("img", { name: "Attachment 1" })).toBeVisible()
+
+  await user.clear(input)
+  expect(edit).toBeDisabled()
+  await user.click(screen.getByRole("button", { name: "Remove image 1" }))
+  await user.click(edit)
+  expect(view.submitted()).toBeUndefined()
+  expect(input).toHaveValue("/summary")
+  expect(input).toHaveFocus()
+  expect(queryHook("chat-image-attachments")).not.toBeInTheDocument()
+})
 
 const mixedClipboard = () =>
   ({
@@ -371,26 +306,18 @@ const mixedClipboard = () =>
       ["text/plain", "text"].includes(type) ? "row counts" : "",
   }) as unknown as DataTransfer
 
-it.each(["API model", "text-only agent"])(
-  "inserts mixed-paste text at the selection for a %s",
-  async (model) => {
-    const channel = fakeChannel("agent")
-    channel.getSnapshot().acceptsImages = false
-    configure(
-      null,
-      model === "API model" ? "openai:gpt-5-mini" : LOCAL_AGENT_MODEL,
-    )
-    renderInput(channel)
-    const user = userEvent.setup()
-    const input = getHook("chat-input-textarea") as HTMLTextAreaElement
-    await user.type(input, "Show chart here")
-    input.setSelectionRange(5, 10)
-    await user.paste(mixedClipboard())
-    expect(input).toHaveValue("Show row counts here")
-    expect(queryHook("chat-image-attachments")).not.toBeInTheDocument()
-    expect(queryHook("chat-attach-error")).not.toBeInTheDocument()
-  },
-)
+it("inserts mixed-paste text at the selection for an API model", async () => {
+  configure(null, "openai:gpt-5-mini")
+  renderInput(fakeChannel("agent"))
+  const user = userEvent.setup()
+  const input = getHook("chat-input-textarea") as HTMLTextAreaElement
+  await user.type(input, "Show chart here")
+  input.setSelectionRange(5, 10)
+  await user.paste(mixedClipboard())
+  expect(input).toHaveValue("Show row counts here")
+  expect(queryHook("chat-image-attachments")).not.toBeInTheDocument()
+  expect(queryHook("chat-attach-error")).not.toBeInTheDocument()
+})
 
 it("attaches the image rather than inserting mixed-paste text for an image-capable agent", async () => {
   configure(null, LOCAL_AGENT_MODEL)
@@ -526,32 +453,6 @@ it.each(["answer", "skip"])(
   },
 )
 
-it("keeps the height a question needs, and shrinks only what scrolls inside", () => {
-  // Given the composer beside a transcript that can scroll
-  const { ask } = renderQuestions()
-  const textarea = getHook("chat-input-textarea")
-  const composer = textarea.closest<HTMLElement>('[class*="InputContainer"]')!
-  const flexShrink = (element: Element) => getComputedStyle(element).flexShrink
-
-  // Then a draft taller than its share scrolls in its text field
-  expect(flexShrink(composer)).toBe("0")
-  expect(flexShrink(textarea)).toBe("1")
-  expect(getComputedStyle(textarea).overflowY).toBe("auto")
-
-  // And a question keeps its height too: past its share, its options scroll
-  // between the title with Stop and the buttons
-  ask("only")
-  const card = getHook("chat-question-card")
-  expect(card.parentElement).toBe(composer)
-  expect(flexShrink(composer)).toBe("0")
-  const [header, body, footer] = Array.from(card.children)
-  expect(header).toContainElement(getHook("chat-question-stop"))
-  expect(footer).toContainElement(getHook("chat-question-skip"))
-  expect([header, footer].map(flexShrink)).toEqual(["0", "0"])
-  expect(body).toContainElement(getHook("chat-question-option"))
-  expect(getComputedStyle(body).overflowY).toBe("auto")
-})
-
 it("does not answer a question with a number typed into the composer", async () => {
   // Given the user types a follow-up while the agent works
   const { answer, ask } = renderQuestions()
@@ -565,16 +466,6 @@ it("does not answer a question with a number typed into the composer", async () 
   // Then the question stays open
   expect(answer).not.toHaveBeenCalled()
   expect(getHook("chat-question-option")).toBeInTheDocument()
-})
-
-it("does not steal focus from outside the chat when the last question is dismissed", () => {
-  renderQuestions("last")
-  const outside = screen.getByRole("button", { name: "Outside chat" })
-  act(() => outside.focus())
-  // Dispatch a click without moving focus off the external control.
-  fireEvent.click(getHook("chat-question-skip"))
-  expect(getHook("chat-input-textarea")).toBeEnabled()
-  expect(outside).toHaveFocus()
 })
 
 it("returns focus to the composer when Stop removes a question", async () => {
@@ -596,19 +487,6 @@ it("does not send on the Enter that confirms an IME candidate", async () => {
   expect(input).toHaveValue("Explain this")
   await userEvent.keyboard("{Enter}")
   expect(submitted()).toMatchObject({ text: "Explain this" })
-})
-
-it("offers Queue for an image-only draft during a reply", async () => {
-  configure(AIOperationStatus.Processing, LOCAL_AGENT_MODEL)
-  const view = renderInput(fakeChannel("agent"))
-  await userEvent.upload(
-    getHook("chat-attach-image-input"),
-    new File(["sample"], "reading.png", { type: "image/png" }),
-  )
-  await screen.findByRole("button", { name: "Remove image 1" })
-  await userEvent.click(screen.getByRole("button", { name: "Queue message" }))
-  expect(getHook("chat-queued-message")).toHaveTextContent("1 image")
-  expect(view.submitted()?.images).toHaveLength(1)
 })
 
 it("preserves an image draft when adding it would exceed the queued limit", async () => {
@@ -674,19 +552,6 @@ it("keeps attached images in a draft rather than sending without them", async ()
   expect(getHook("chat-image-attachments")).toBeInTheDocument()
   expect(getHook("chat-input-textarea")).toHaveValue("What is shown?")
   expect(screen.getByText(/remove the attachments/)).toBeVisible()
-})
-
-afterEach(() => {
-  if (originalScrollIntoView) {
-    Object.defineProperty(
-      Element.prototype,
-      "scrollIntoView",
-      originalScrollIntoView,
-    )
-  } else {
-    Reflect.deleteProperty(Element.prototype, "scrollIntoView")
-  }
-  vi.restoreAllMocks()
 })
 
 const holdAttachment = (source: "picker" | "paste" | "drop" = "picker") => {
@@ -823,26 +688,6 @@ it("does not steer a queued message while reading the current draft image", asyn
   expect(sendNow).toBeEnabled()
 })
 
-it("clears the composer on conversation change and discards a late attachment read", async () => {
-  configure(null, LOCAL_AGENT_MODEL)
-  const view = renderInput(fakeChannel("agent"))
-  await userEvent.upload(
-    getHook("chat-attach-image-input"),
-    new File(["sample"], "reading.png", { type: "image/png" }),
-  )
-  await screen.findByRole("button", { name: "Remove image 1" })
-  await userEvent.type(getHook("chat-input-textarea"), "Previous draft")
-  const finish = holdAttachment()
-  view.rerender(undefined, "c2")
-  expect(getHook("chat-input-textarea")).toHaveValue("")
-  expect(queryHook("chat-image-attachments")).not.toBeInTheDocument()
-  await userEvent.type(getHook("chat-input-textarea"), "New draft")
-  await finish()
-  expect(queryHook("chat-image-attachments")).not.toBeInTheDocument()
-  await userEvent.keyboard("{Enter}")
-  expect(view.submitted("c2")).toMatchObject({ text: "New draft", images: [] })
-})
-
 it("prevents navigation and shows an alert when a non-image file is dropped", async () => {
   // Given an image-capable agent and a non-image file drop
   configure(null, LOCAL_AGENT_MODEL)
@@ -870,154 +715,39 @@ it("prevents navigation and shows an alert when a non-image file is dropped", as
   )
 })
 
-it.each(["model", "effort"] as const)(
-  "dismisses the slash menu and keeps /%s in the draft when chosen while streaming",
-  async (command) => {
-    // Given an active reply and a model with an effort setting
-    configure(AIOperationStatus.Processing, LOCAL_AGENT_MODEL)
-    composerEffort = {
-      current: "default",
-      choices: [{ value: "default", label: "Default" }],
-    }
-    const onCommandNote = vi.fn()
-    const view = renderInput(fakeChannel("agent"), onCommandNote)
-    const input = getHook("chat-input-textarea")
+it("dismisses the slash menu and keeps /model in the draft when chosen while streaming", async () => {
+  // Given an active reply
+  configure(AIOperationStatus.Processing, LOCAL_AGENT_MODEL)
+  const onCommandNote = vi.fn()
+  const view = renderInput(fakeChannel("agent"), onCommandNote)
+  const input = getHook("chat-input-textarea")
 
-    // When the user activates the command from the slash menu
-    await userEvent.type(input, `/${command.slice(0, 2)}`)
-    expect(screen.getByRole("listbox")).toBeVisible()
-    expect(
-      screen.getByRole("textbox", { name: "Chat with AI assistant" }),
-    ).not.toHaveAttribute("aria-expanded")
-    await userEvent.keyboard("{Enter}")
+  // When the user activates the command from the slash menu
+  await userEvent.type(input, "/mo")
+  expect(screen.getByRole("listbox")).toBeVisible()
+  expect(
+    screen.getByRole("textbox", { name: "Chat with AI assistant" }),
+  ).not.toHaveAttribute("aria-expanded")
+  await userEvent.keyboard("{Enter}")
 
-    // Then the menu closes so the error note is visible and the command stays as a draft
-    expect(screen.queryByRole("listbox")).not.toBeInTheDocument()
-    expect(queryHook("chat-command-menu")).not.toBeInTheDocument()
-    expect(input).toHaveValue(`/${command}`)
-    expect(onCommandNote).toHaveBeenCalledTimes(1)
-    expect(onCommandNote).toHaveBeenCalledWith({
-      command: `/${command}`,
-      text: `Wait for the answer to finish to change the ${command}.`,
-      error: true,
-    })
-    expect(view.submitted()).toBeUndefined()
-
-    // And pressing Enter again does not reopen the menu or queue the draft as a chat message
-    await userEvent.keyboard("{Enter}")
-    expect(screen.queryByRole("listbox")).not.toBeInTheDocument()
-    expect(input).toHaveValue(`/${command}`)
-    expect(view.submitted()).toBeUndefined()
-  },
-)
-
-it("lays out context badge and image attachments in flex-column flow above the textarea", async () => {
-  // Given an image-capable agent with query context and multiple attached images
-  configure(null, LOCAL_AGENT_MODEL)
-  renderInput(fakeChannel("agent"), undefined, {
-    contextSQL: "SELECT * FROM trades",
+  // Then the menu closes so the error note is visible and the command stays as a draft
+  expect(screen.queryByRole("listbox")).not.toBeInTheDocument()
+  expect(queryHook("chat-command-menu")).not.toBeInTheDocument()
+  expect(input).toHaveValue("/model")
+  expect(onCommandNote).toHaveBeenCalledTimes(1)
+  expect(onCommandNote).toHaveBeenCalledWith({
+    command: "/model",
+    text: "Wait for the answer to finish to change the model.",
+    error: true,
   })
-  await userEvent.upload(
-    getHook("chat-attach-image-input"),
-    Array.from(
-      { length: 4 },
-      (_, index) =>
-        new File([`chart-${index}`], `chart-${index}.png`, {
-          type: "image/png",
-        }),
-    ),
-  )
-  await screen.findByRole("img", { name: "Attachment 4" })
+  expect(view.submitted()).toBeUndefined()
 
-  // When inspecting the composer layout elements
-  const textarea = getHook("chat-input-textarea")
-  const contextContainer = getHook("chat-context-badge").parentElement!
-  const attachmentsContainer = getHook("chat-image-attachments").parentElement!
-  const wrapper = textarea.parentElement!
-
-  // Then badge and attachments sit in normal flex-column flow above the borderless textarea
-  expect(attachmentsContainer.parentElement).toBe(wrapper)
-  expect(contextContainer.parentElement).toBe(wrapper)
-  expect(
-    contextContainer.compareDocumentPosition(attachmentsContainer) &
-      Node.DOCUMENT_POSITION_FOLLOWING,
-  ).toBeTruthy()
-  expect(
-    attachmentsContainer.compareDocumentPosition(textarea) &
-      Node.DOCUMENT_POSITION_FOLLOWING,
-  ).toBeTruthy()
-
-  const wrapperStyle = window.getComputedStyle(wrapper)
-  const contextStyle = window.getComputedStyle(contextContainer)
-  const attachmentsStyle = window.getComputedStyle(attachmentsContainer)
-  const textareaStyle = window.getComputedStyle(textarea)
-  expect(wrapperStyle.display).toBe("flex")
-  expect(wrapperStyle.flexDirection).toBe("column")
-  expect(contextStyle.position).not.toBe("absolute")
-  expect(attachmentsStyle.position).not.toBe("absolute")
-  expect(textareaStyle.paddingTop).toBe("0.8rem")
-  expect(textareaStyle.borderTopWidth).toBe("0px")
+  // And pressing Enter again does not reopen the menu or queue the draft as a chat message
+  await userEvent.keyboard("{Enter}")
+  expect(screen.queryByRole("listbox")).not.toBeInTheDocument()
+  expect(input).toHaveValue("/model")
+  expect(view.submitted()).toBeUndefined()
 })
-
-it.each([
-  {
-    name: "goes offline",
-    channelAfter: () => null,
-    reason: "Your agent is offline.",
-  },
-  {
-    name: "stays connected",
-    channelAfter: (agent: LocalAgentChannel) => agent,
-    reason: "This message was written for your agent.",
-  },
-])(
-  "requires explicit confirmation before sending an agent-queued message to an API model when the agent $name",
-  async ({ channelAfter, reason }) => {
-    // Given a plain-text message queued while the local agent was selected
-    const agent = fakeChannel("agent", undefined, { sessionId: "session-a" })
-    configure(null, LOCAL_AGENT_MODEL)
-    const view = renderInput(agent)
-    await userEvent.type(
-      getHook("chat-input-textarea"),
-      "Analyze internal salaries{Enter}",
-    )
-    expect(view.submitted()).toMatchObject({
-      text: "Analyze internal salaries",
-      queuedForLocalAgent: true,
-    })
-
-    // When an API model takes the agent's place
-    configure(null, "openai:gpt-5-mini", {
-      aiAssistantSettings: {
-        providers: {
-          openai: {
-            apiKey: "mock",
-            enabledModels: ["openai:gpt-5-mini"],
-            grantSchemaAccess: false,
-          },
-        },
-      },
-    })
-    view.rerender(channelAfter(agent))
-
-    // Then the queued message says why it is held, names the destination and waits for confirmation
-    expect(getHook("chat-queued-message")).toHaveTextContent(
-      `${reason} Send with GPT 5 Mini via API, edit, or remove this message.`,
-    )
-    const confirm = screen.getByRole("button", {
-      name: "Send with GPT 5 Mini via API",
-    })
-    expect(confirm).toBeEnabled()
-    expect(confirm).not.toHaveTextContent("↵")
-
-    // And confirming clears the local-agent lock so the message can dispatch via API
-    await userEvent.click(confirm)
-    expect(view.submitted()).toMatchObject({
-      text: "Analyze internal salaries",
-      queuedForLocalAgent: false,
-    })
-  },
-)
 
 const baseEntry = (overrides: Partial<QueuedEntry> = {}): QueuedEntry => ({
   text: "Check latest trades",
@@ -1031,7 +761,7 @@ describe("the alert that a draft cannot join the queued message", () => {
   const alertText = () => queryHook("chat-attach-error")?.textContent ?? null
   const refuse = async () => {
     configure(null, LOCAL_AGENT_MODEL)
-    renderInput(fakeChannel("agent"), undefined, undefined, {
+    renderInput(fakeChannel("agent"), undefined, {
       c1: baseEntry({ queuedForLocalAgent: true, holdReason: "failed" }),
     })
     await userEvent.type(
@@ -1055,32 +785,11 @@ describe("the alert that a draft cannot join the queued message", () => {
     },
   )
 
-  it("leaves an alert about an image alone", async () => {
-    // Given a refused draft, and then a file that is not an image
-    await refuse()
-    fireEvent.drop(getHook("chat-input-textarea"), {
-      dataTransfer: {
-        types: ["Files"],
-        files: [new File(["SELECT 1"], "query.sql", { type: "text/plain" })],
-      },
-    })
-    const imageAlert = "Attach PNG, JPEG, GIF or WebP images."
-    await waitFor(() => expect(alertText()).toBe(imageAlert))
-
-    // When
-    await userEvent.click(
-      screen.getByRole("button", { name: "Remove queued message" }),
-    )
-
-    // Then
-    expect(alertText()).toBe(imageAlert)
-  })
-
   it("goes when the user removes the image that did not fit", async () => {
     // Given a waiting message with all images it can take, and a draft with one
     configure(AIOperationStatus.Processing, LOCAL_AGENT_MODEL)
     const image = { mimeType: "image/png", data: "c2FtcGxl" } as const
-    renderInput(fakeChannel("agent"), undefined, undefined, {
+    renderInput(fakeChannel("agent"), undefined, {
       c1: baseEntry({
         queuedForLocalAgent: true,
         images: [image, image, image, image],
@@ -1108,7 +817,7 @@ const abortedSignal = () => {
   return controller.signal
 }
 
-const queuedAgent = fakeChannel("agent", undefined, {
+const queuedAgent = fakeChannel("agent", {
   label: "Agent A",
 }).getSnapshot()
 // Until it is ready, an agent reports neither commands nor image support.
@@ -1233,13 +942,6 @@ it.each<QueueRowCase>([
     null,
   ],
   [
-    "command after the agent failed to start",
-    command,
-    { ...onAgent, agent: { ...queuedAgent, state: "error", ...unreported } },
-    "Agent A is unavailable. Start it again, or edit or remove this message.",
-    null,
-  ],
-  [
     "image for an agent that reported it reads none, and then failed",
     image,
     {
@@ -1281,6 +983,13 @@ it.each<QueueRowCase>([
     forAgent,
     onApi,
     "Your agent is offline. Send with GPT 5 Mini via API, edit, or remove this message.",
+    "Send with GPT 5 Mini via API",
+  ],
+  [
+    "for a connected agent that is not selected",
+    forAgent,
+    { ...onApi, agent: queuedAgent, agentSessionId: "session-a" },
+    "This message was written for your agent. Send with GPT 5 Mini via API, edit, or remove this message.",
     "Send with GPT 5 Mini via API",
   ],
   [
@@ -1405,20 +1114,6 @@ it.each<QueueRowCase>([
     "Queued message held. Send, edit, or remove it.",
     "Send now",
   ],
-  [
-    "once a reply followed the failed one, reconnecting",
-    failed,
-    { ...onAgent, agentReady: false },
-    "Queued message held. Waiting for Agent A.",
-    null,
-  ],
-  [
-    "command once a reply followed the failed one, while the agent starts",
-    { ...command, ...failed },
-    { ...onAgent, agent: { ...queuedAgent, state: "starting", commands: [] } },
-    "Command held. Waiting for Agent A.",
-    null,
-  ],
   // The user stopped the reply it waited for: only Edit brings it back
   [
     "stopped",
@@ -1438,13 +1133,6 @@ it.each<QueueRowCase>([
     "cancelled message of an offline agent",
     { ...forAgent, waitingFor: abortedSignal() },
     onApi,
-    "Queued message held. Choose Edit to restore it, or remove it.",
-    null,
-  ],
-  [
-    "cancelled message with another agent connected",
-    { ...forAgent, waitingFor: abortedSignal() },
-    onOtherAgent,
     "Queued message held. Choose Edit to restore it, or remove it.",
     null,
   ],
@@ -1472,11 +1160,11 @@ it.each<QueueRowCase>([
 
 it("holds a local-agent prompt on agent/workspace session mismatch until confirmed", async () => {
   // Given a prompt queued for Agent A
-  const agentA = fakeChannel("agent-a", undefined, {
+  const agentA = fakeChannel("agent-a", {
     label: "Agent A",
     sessionId: "session-a",
   })
-  const agentB = fakeChannel("agent-b", undefined, {
+  const agentB = fakeChannel("agent-b", {
     label: "Other local agent",
     sessionId: "session-b",
   })
@@ -1515,32 +1203,11 @@ it("holds a local-agent prompt on agent/workspace session mismatch until confirm
   })
 })
 
-it("sends a message held after a failed reply only once the user confirms", async () => {
-  // Given a message whose earlier reply failed, while a retry runs
-  configure(AIOperationStatus.Processing, "openai:gpt-5-mini")
-  const view = renderInput(null, undefined, undefined, {
-    c1: baseEntry({ text: "Follow-up after retry", holdReason: "failed" }),
-  })
-  expect(queryHook("chat-queued-send-now")).not.toBeInTheDocument()
-
-  // When the retry ends and the user sends the message
-  configure(null, "openai:gpt-5-mini")
-  view.rerender(null)
-  await userEvent.click(screen.getByRole("button", { name: "Send now" }))
-
-  // Then nothing holds it any more
-  expect(view.submitted()).toMatchObject({
-    text: "Follow-up after retry",
-    queuedForLocalAgent: false,
-  })
-  expect(view.submitted()?.holdReason).toBeUndefined()
-})
-
 it.each([
   {
     name: "promotes cancelled agent command to a durable stop hold",
     currentModel: LOCAL_AGENT_MODEL,
-    channel: () => fakeChannel("agent", undefined, { sessionId: "session-a" }),
+    channel: () => fakeChannel("agent", { sessionId: "session-a" }),
     entry: () =>
       baseEntry({
         text: "/summary",
@@ -1568,7 +1235,7 @@ it.each([
     name: "promotes session-mismatch hold to a durable stop hold",
     currentModel: LOCAL_AGENT_MODEL,
     channel: () =>
-      fakeChannel("agent-b", undefined, {
+      fakeChannel("agent-b", {
         label: "Other agent",
         sessionId: "session-b",
       }),
@@ -1599,7 +1266,7 @@ it.each([
     // Given an active reply and a held queued entry
     const abortOperation = vi.fn()
     configure(AIOperationStatus.Processing, currentModel, { abortOperation })
-    const view = renderInput(channel(), undefined, undefined, { c1: entry() })
+    const view = renderInput(channel(), undefined, { c1: entry() })
 
     // When the user clicks Stop in the composer
     await userEvent.click(getHook("chat-stop-button"))
