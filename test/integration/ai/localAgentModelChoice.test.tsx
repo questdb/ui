@@ -757,7 +757,7 @@ it("keeps the submitted agent model and effort through the first notebook save",
   expect(sentPreferences().at(-1)).toEqual({ model: "opus", effort: "low" })
 })
 
-it("shows each chat the model and effort of its own agent session", async () => {
+it("shows each chat the model, effort and context use of its own agent session", async () => {
   // Given an agent on Opus, whose session for the first chat is on Sonnet
   await openChatWithAgent(AGENT_CONFIG, {
     ...gpt5Selected(),
@@ -778,9 +778,30 @@ it("shows each chat the model and effort of its own agent session", async () => 
   await waitFor(() =>
     expect(win.__mcpFakeWS.framesOfType("agent_prompt")).toHaveLength(1),
   )
-  const [{ conversationId }] = win.__mcpFakeWS.framesOfType("agent_prompt")
+  const [{ conversationId, turnId }] =
+    win.__mcpFakeWS.framesOfType("agent_prompt")
   const first = String(conversationId)
   reportConfig(AGENT_CONFIG, [], { [first]: sonnet })
+
+  // And its context fills while it answers, with a warning from 80% on
+  const reportUsage = (used: number) =>
+    act(() =>
+      win.__mcpFakeWS.receive({
+        v,
+        conversationId,
+        turnId,
+        type: "agent_update",
+        update: { kind: "usage", used, size: 200_000 },
+      }),
+    )
+  const contextUse = () =>
+    queryByHook("chat-context-usage")?.getAttribute("aria-label")
+  const nearlyFull =
+    "Context: 160K of 200K tokens (80%). The agent will soon compact the conversation."
+  reportUsage(158_000)
+  expect(contextUse()).toBe("Context: 158K of 200K tokens (79%)")
+  reportUsage(160_000)
+  expect(contextUse()).toBe(nearlyFull)
   await completeAgentTurn("First answer.")
   expect(shown()).toEqual(onSonnet)
 
@@ -788,10 +809,12 @@ it("shows each chat the model and effort of its own agent session", async () => 
   await userEvent.click(getByHook("chat-window-new"))
   await waitFor(() => expect(getByHook("chat-blank-state")).toBeVisible())
   expect(shown()).toEqual(onOpus)
+  expect(contextUse()).toBeUndefined()
   await userEvent.click(getByHook("chat-window-history"))
   await userEvent.click(await screen.findByText("First question"))
   await screen.findByText("First answer.")
   expect(shown()).toEqual(onSonnet)
+  expect(contextUse()).toBe(nearlyFull)
 
   // Then once that session is closed, no other chat's model or effort shows
   reportConfig(AGENT_CONFIG)
