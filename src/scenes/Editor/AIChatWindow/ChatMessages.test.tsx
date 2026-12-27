@@ -602,6 +602,37 @@ it.each<[string, (transcript: HTMLElement) => void, number]>([
   },
 )
 
+it.each([
+  { when: "a line of a running answer", behind: 40, behavior: "smooth" },
+  { when: "a running answer it fell behind", behind: 300, behavior: "instant" },
+  {
+    when: "what the end of an answer adds",
+    behind: 300,
+    behavior: "smooth",
+    ends: true,
+  },
+])("follows $when with a $behavior scroll", async (step) => {
+  try {
+    // Given
+    const { transcript, scrollIntoView, stream, endAnswer } =
+      await renderTranscript(true)
+    layOut(transcript, { room: 600, content: 2000 + step.behind })
+    transcript.scrollTop = 1400
+    scrollIntoView.mockClear()
+
+    // When
+    if (step.ends) endAnswer()
+    else stream("An answer that grows")
+    await act(() => vi.advanceTimersByTimeAsync(1))
+
+    // Then
+    expect(scrollIntoView).toHaveBeenLastCalledWith({ behavior: step.behavior })
+  } finally {
+    Reflect.deleteProperty(Element.prototype, "scrollIntoView")
+    vi.useRealTimers()
+  }
+})
+
 it("waits while a finger rests on a running answer, and then goes on following it", async () => {
   try {
     const { follows } = await followRunningAnswer()

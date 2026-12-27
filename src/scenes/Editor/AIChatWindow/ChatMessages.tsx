@@ -706,6 +706,8 @@ export const ChatMessages: React.FC<ChatMessagesProps> = ({
   const followsEndRef = useRef(true)
   const [showScrollToEnd, setShowScrollToEnd] = useState(false)
   const inProgressRef = useRef(isOperationInProgress)
+  const isStreamingRef = useRef(isStreaming)
+  isStreamingRef.current = isStreaming
   // Set while the transcript scrolls to its end, so that the offer does not
   // show on the way there.
   const scrollingToEndRef = useRef(false)
@@ -787,13 +789,22 @@ export const ChatMessages: React.FC<ChatMessagesProps> = ({
   const handleScrollNeeded = useCallback(() => {
     if (scrolled && !followsEndRef.current) return
     if (scrollToMessageId) return
-    const behavior = scrolled ? "smooth" : "instant"
     scrollingToEndRef.current = true
     setTimeout(() => {
       if (scrolled && !followsEndRef.current) return
       const container = messagesContainerRef.current
       const end = messagesEndRef.current
-      if (container && end) scrollIntoViewWithin(end, container, { behavior })
+      if (container && end) {
+        const distanceToEnd =
+          container.scrollHeight - container.scrollTop - container.clientHeight
+        // Each piece of a fast answer starts the smooth scroll anew. Where
+        // that hardly gets on, like in Safari, jump to catch up.
+        const fellBehind =
+          isStreamingRef.current && distanceToEnd > SCROLL_TO_END_DISTANCE_PX
+        scrollIntoViewWithin(end, container, {
+          behavior: scrolled && !fellBehind ? "smooth" : "instant",
+        })
+      }
       setScrolled(true)
       updateScrollToEnd()
     })
