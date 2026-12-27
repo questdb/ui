@@ -66,7 +66,8 @@ const CaretGradient = (props: React.SVGProps<SVGSVGElement>) => {
 const Container = styled.div`
   ${floatingSurfaceStyles}
   position: absolute;
-  bottom: 2rem;
+  /* The message about an agent's changes shows below it. */
+  bottom: calc(2rem + var(--agent-changes-height, 0px));
   right: 2rem;
   width: 38.3rem;
   padding: 1.2rem;

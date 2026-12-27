@@ -86,6 +86,23 @@ export const AgentChangesPopper: React.FC<Props> = ({
   usePopperStyles(container, styles.popper, OVERLAY_Z_INDEX - 1)
   useTransition(container, open, transitionTimeoutId, forceUpdate)
 
+  // The status indicator sits in the same corner and moves up by this height.
+  useEffect(() => {
+    if (!open) return
+    const { style } = document.documentElement
+    const observer = new ResizeObserver(() =>
+      style.setProperty(
+        "--agent-changes-height",
+        `${container.offsetHeight}px`,
+      ),
+    )
+    observer.observe(container)
+    return () => {
+      observer.disconnect()
+      style.removeProperty("--agent-changes-height")
+    }
+  }, [open, container])
+
   // Hover and focus each pause auto-hide independently: a single shared flag let
   // a pointer-leave resume the timer while keyboard focus was still inside.
   useEffect(() => {
