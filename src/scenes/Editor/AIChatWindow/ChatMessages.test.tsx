@@ -549,7 +549,7 @@ it.each<[string, (transcript: HTMLElement) => void, number]>([
     (transcript) => fireEvent.wheel(transcript, { deltaY: -100 }),
     1300,
   ],
-  ["Page Up", () => fireEvent.keyDown(stepOf(), { key: "PageUp" }), 875],
+  ["Page Up", () => fireEvent.keyDown(stepOf(), { key: "PageUp" }), 840],
   ["Arrow Up", () => fireEvent.keyDown(stepOf(), { key: "ArrowUp" }), 1360],
   ["Home", () => fireEvent.keyDown(stepOf(), { key: "Home" }), 0],
   [

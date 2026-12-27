@@ -83,10 +83,10 @@ const FOLLOW_RESUME_DISTANCE_PX = 8
 // Wheel events closer together than this belong to one scroll, and the view
 // moves within this time after one.
 const SCROLL_GESTURE_GAP_MS = 150
-// How far the browser scrolls for an arrow key, and for a page, as a part of
-// the visible height.
+// How far browsers scroll for an arrow key and for a page.
 const ARROW_SCROLL_PX = 40
-const PAGE_SCROLL_PART = 0.875
+const pageScrollOf = (visibleHeight: number) =>
+  Math.max(visibleHeight * 0.875, visibleHeight - 40)
 // How far from the end the output must be to offer scrolling to it.
 const SCROLL_TO_END_DISTANCE_PX = 120
 // Farther than this, scrolling to the end jumps instead of animating.
@@ -127,7 +127,7 @@ const scrollOfKey = (
   { key, shiftKey, target }: KeyboardEvent,
   pageHeight: number,
 ): { direction: "up" | "down"; pixels: number } | null => {
-  const page = pageHeight * PAGE_SCROLL_PART
+  const page = pageScrollOf(pageHeight)
   if (key === " ") {
     const pressesControl =
       target instanceof Element && target.closest('button, [role="button"]')
