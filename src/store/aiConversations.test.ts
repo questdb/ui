@@ -14,7 +14,10 @@ import type {
   ConversationMessage,
 } from "../providers/AIConversationProvider/types"
 import { AIOperationStatus } from "../providers/AIStatusProvider"
-import { REJECTION_NOTE } from "../providers/AIConversationProvider/utils"
+import {
+  buildContinuationPrompt,
+  REJECTION_NOTE,
+} from "../providers/AIConversationProvider/utils"
 import { ConversationSession } from "../providers/AIConversationProvider/conversationSession"
 import { createQueryKey } from "../scenes/Editor/Monaco/utils"
 import { toast } from "../components/Toast"
@@ -410,8 +413,16 @@ describe("aiConversationStore", () => {
     },
   )
 
-  it("merges Retry after another tab accepts a suggestion, with the failed turn's image", async () => {
-    // Given a failed turn still open in its original tab
+  it("merges Retry after another tab accepts a suggestion, with the failed turn's image and the messages a summary stood for", async () => {
+    // Given a failed turn still open in its original tab, in a chat whose
+    // start is summarized
+    const start = userMessage("start")
+    const summary = {
+      ...userMessage("summary"),
+      content: buildContinuationPrompt("The start."),
+      hideFromUI: true,
+    }
+    const summarized = [{ ...start, isCompacted: true }, summary]
     const pending = suggestion("suggestion", "SELECT 1")
     const question = userMessage("question", [image("a")])
     const failed = {
@@ -419,26 +430,29 @@ describe("aiConversationStore", () => {
       error: "Stopped",
       reasoning: undefined,
     }
-    const base = [pending, question, failed]
+    const base = [...summarized, pending, question, failed]
     await aiConversationStore.saveConversation(conversation("chat", []))
     await aiConversationStore.saveMessages("chat", base)
     const other = await aiConversationStore.openMessages("chat")
-    const accepted = { ...other[0], isAccepted: true }
+    const accepted = { ...pending, isAccepted: true }
     await aiConversationStore.saveMessages(
       "chat",
-      [accepted, other[1], other[2]],
+      other.map((m) => (m.id === pending.id ? accepted : m)),
       { basedOn: other },
     )
 
     // When Retry replaces both the question and its failed answer
     const retry = { ...question, id: "retry" }
     const answer = assistantMessage("recovered")
-    await aiConversationStore.saveMessages("chat", [pending, retry, answer], {
-      basedOn: base,
-    })
+    await aiConversationStore.saveMessages(
+      "chat",
+      [...summarized, pending, retry, answer],
+      { basedOn: base },
+    )
 
-    // Then
+    // Then the start is back in place of its summary, which is outdated
     expect(await aiConversationStore.getMessages("chat")).toEqual([
+      start,
       accepted,
       retry,
       answer,

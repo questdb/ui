@@ -38,10 +38,15 @@ const connectAgent = (canRead = false) => {
     onNotebookRead,
   })
   registerLocalAgentChannel(channel)
-  const answer = async () => {
+  const answer = async (modelName?: string) => {
     await vi.waitFor(() => expect(bridge.prompts()).toHaveLength(1))
     bridge.update({ kind: "dispatched" })
-    bridge.endTurn()
+    bridge.endTurn({
+      outcome: "completed",
+      stopReason: "end_turn",
+      usage: null,
+      modelName,
+    })
   }
   return { ...bridge, onNotebookRead, answer }
 }
@@ -169,7 +174,7 @@ it("adds and sends nothing when a notebook chat's first message cannot be saved,
   expect(finishDigest.mock.calls).toEqual([[false]])
 })
 
-it("stores the elapsed turn time on the anchor before persisting the reply", async () => {
+it("stores the model that answered and the elapsed turn time on the anchor before persisting the reply", async () => {
   // Given
   const agent = connectAgent()
   const now = vi.spyOn(performance, "now").mockReturnValue(1_000)
@@ -179,10 +184,15 @@ it("stores the elapsed turn time on the anchor before persisting the reply", asy
 
   // When the agent answers 20 seconds later
   now.mockReturnValue(21_000)
-  await agent.answer()
+  await agent.answer("Opus")
   await flow
 
   // Then
+  expect(updateMessage).toHaveBeenCalledWith(
+    "notebook-chat",
+    added("assistant")?.id,
+    { model: "Opus · Claude Code" },
+  )
   expect(updateMessage).toHaveBeenLastCalledWith(
     "notebook-chat",
     added("assistant")?.id,
