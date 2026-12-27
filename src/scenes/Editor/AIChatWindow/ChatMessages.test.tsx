@@ -1,7 +1,7 @@
 // @vitest-environment jsdom
 import React from "react"
 import { act, fireEvent, waitFor, within } from "@testing-library/react"
-import { expect, it, vi } from "vitest"
+import { beforeEach, expect, it, vi } from "vitest"
 import { getHook, queryHook, renderComponent } from "../../../test/component"
 import type { ConversationMessage } from "../../../providers/AIConversationProvider/types"
 import {
@@ -15,6 +15,38 @@ vi.mock("../../../providers/AIStatusProvider", async (load) => ({
   ...(await load<typeof import("../../../providers/AIStatusProvider")>()),
   useAIStatus: () => ({ status: AIOperationStatus.UsingAgentTools }),
 }))
+
+type Observed = { notify: ResizeObserverCallback; targets: Element[] }
+const observed: Observed[] = []
+
+beforeEach(() => {
+  observed.length = 0
+  vi.stubGlobal(
+    "ResizeObserver",
+    class {
+      targets: Element[] = []
+      constructor(notify: ResizeObserverCallback) {
+        observed.push({ notify, targets: this.targets })
+      }
+      observe(target: Element) {
+        this.targets.push(target)
+      }
+      disconnect() {
+        this.targets.length = 0
+      }
+    },
+  )
+})
+
+const resized = (target: Element) =>
+  act(() => {
+    for (const { notify, targets } of observed)
+      if (targets.includes(target))
+        notify(
+          [{ target } as unknown as ResizeObserverEntry],
+          {} as ResizeObserver,
+        )
+  })
 
 it("does not resume transcript follow when wheel input scrolls expanded tool output", async () => {
   vi.useFakeTimers()
@@ -357,6 +389,128 @@ it("shows scroll-to-bottom after scrolling up without a wheel event once resume 
     vi.useRealTimers()
   }
 })
+
+// The transcript's room and content as the browser lays them out.
+const layOut = (
+  transcript: HTMLElement,
+  { room, content }: { room: number; content: number },
+) => {
+  Object.defineProperties(transcript, {
+    clientHeight: { value: room, configurable: true },
+    scrollHeight: { value: content, configurable: true },
+  })
+}
+
+const renderTranscript = async (inProgress: boolean) => {
+  vi.useFakeTimers()
+  Object.defineProperty(Element.prototype, "scrollIntoView", {
+    configurable: true,
+    value: vi.fn(),
+  })
+  const element = (isRunning: boolean, answer: string) => (
+    <ChatMessages
+      messages={[
+        { id: "user", role: "user", timestamp: 0, content: "Explain trades" },
+        { id: "a", role: "assistant", timestamp: 1, content: answer },
+      ]}
+      onOpenInEditor={vi.fn()}
+      onScrollToMessageComplete={vi.fn()}
+      isOperationInProgress={isRunning}
+      isStreaming={isRunning}
+    />
+  )
+  const view = renderComponent(element(inProgress, "An answer"))
+  await act(() => vi.advanceTimersByTimeAsync(1))
+  const transcript = getHook("chat-messages-container")
+  return {
+    transcript,
+    content: transcript.firstElementChild!,
+    stream: (answer: string) => view.rerender(element(true, answer)),
+    endAnswer: () => view.rerender(element(false, "An answer")),
+  }
+}
+
+it("drops scroll-to-bottom once the finished answer fits, without a scroll event", async () => {
+  try {
+    // Given an answer that ends taller than the window for a moment
+    const { transcript, content, endAnswer } = await renderTranscript(true)
+    layOut(transcript, { room: 600, content: 740 })
+    endAnswer()
+
+    // When its content settles at a size that fits
+    layOut(transcript, { room: 600, content: 600 })
+    resized(content)
+    await act(() => vi.advanceTimersByTimeAsync(1000))
+
+    // Then there is nothing to scroll to
+    expect(queryHook("chat-scroll-to-end")).not.toBeInTheDocument()
+
+    // And content that grows out of view, like an opened step, offers it
+    layOut(transcript, { room: 600, content: 900 })
+    resized(content)
+    expect(getHook("chat-scroll-to-end")).toBeVisible()
+    expect(transcript.scrollTop).toBe(0)
+  } finally {
+    Reflect.deleteProperty(Element.prototype, "scrollIntoView")
+    vi.useRealTimers()
+  }
+})
+
+it.each([
+  { where: "at the end of a finished answer", inProgress: false, from: 1400 },
+  {
+    where: "on its way to the end of a running answer",
+    inProgress: true,
+    from: 1400,
+    grows: true,
+  },
+  {
+    where: "reading further up in a finished answer",
+    inProgress: false,
+    from: 500,
+    stays: true,
+  },
+  {
+    where: "reading further up in a running answer",
+    inProgress: true,
+    from: 500,
+    stays: true,
+  },
+])(
+  "keeps a transcript $where in place when a card takes room",
+  async ({ inProgress, from, grows = false, stays = false }) => {
+    try {
+      // Given
+      const { transcript, stream } = await renderTranscript(inProgress)
+      layOut(transcript, { room: 600, content: 2000 })
+      resized(transcript)
+      transcript.scrollTop = 1400
+      fireEvent.scroll(transcript, { bubbles: false })
+      // The scrollbar and keys send no wheel event
+      transcript.scrollTop = from
+      fireEvent.scroll(transcript, { bubbles: false })
+
+      const content = grows ? 2700 : 2000
+      layOut(transcript, { room: 600, content })
+      if (grows) stream("An answer that grew by many lines")
+
+      // When a question's card or a longer draft leaves it less room
+      layOut(transcript, { room: 340, content })
+      // The browser can move the view first, as when a draft is measured
+      transcript.scrollTop -= 20
+      fireEvent.scroll(transcript, { bubbles: false })
+      resized(transcript)
+
+      // Then what the card is about stays in view, unless the user left it
+      expect(transcript.scrollTop).toBe(stays ? from - 20 : content)
+      if (stays) expect(getHook("chat-scroll-to-end")).toBeVisible()
+      else expect(queryHook("chat-scroll-to-end")).not.toBeInTheDocument()
+    } finally {
+      Reflect.deleteProperty(Element.prototype, "scrollIntoView")
+      vi.useRealTimers()
+    }
+  },
+)
 
 it("renders CopyableCommand only for structured errorCommand, never from untrusted error text", async () => {
   Object.defineProperty(Element.prototype, "scrollIntoView", {

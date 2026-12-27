@@ -115,11 +115,7 @@ const wheelStaysInside = (event: WheelEvent, container: HTMLElement) => {
   return false
 }
 
-const MessagesContainer = styled(Box)<{ $scrolled: boolean }>`
-  display: flex;
-  flex-direction: column;
-  gap: 1.5rem;
-  padding: 2rem 1rem;
+const MessagesContainer = styled.div<{ $scrolled: boolean }>`
   overflow-y: auto;
   flex: 1 1 auto;
   min-height: 0;
@@ -129,6 +125,14 @@ const MessagesContainer = styled(Box)<{ $scrolled: boolean }>`
     css`
       opacity: 0;
     `}
+`
+
+const MessagesContent = styled.div`
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 1.5rem;
+  padding: 2rem 1rem;
 `
 
 const MessageBubble = styled(Box).attrs({ align: "flex-start" })`
@@ -629,15 +633,19 @@ export const ChatMessages: React.FC<ChatMessagesProps> = ({
   const tables = useSelector(selectors.query.getTables)
   const messagesEndRef = useRef<HTMLDivElement>(null)
   const messagesContainerRef = useRef<HTMLDivElement>(null)
+  const messagesContentRef = useRef<HTMLDivElement>(null)
   const messageRefs = useRef<Map<string, HTMLDivElement>>(new Map())
   const { status } = useAIStatus()
   const [scrolled, setScrolled] = useState(false)
   const userScrolledRef = useRef(false)
   const [showScrollToEnd, setShowScrollToEnd] = useState(false)
   const inProgressRef = useRef(isOperationInProgress)
-  // Set while scrolling to the end on request, so the offer does not
-  // reappear on the way there.
+  // Set while the transcript scrolls to its end, so that the offer does not
+  // show on the way there.
   const scrollingToEndRef = useRef(false)
+  // As of the last scroll or change of size.
+  const distanceToEndRef = useRef(Infinity)
+  const observedHeightRef = useRef<number | null>(null)
 
   // Offers to scroll to the end when the output is out of view: while an
   // answer runs, only once the user stopped following it.
@@ -646,7 +654,8 @@ export const ChatMessages: React.FC<ChatMessagesProps> = ({
     if (!container) return
     const distanceToEnd =
       container.scrollHeight - container.scrollTop - container.clientHeight
-    if (distanceToEnd <= FOLLOW_RESUME_DISTANCE_PX) {
+    distanceToEndRef.current = distanceToEnd
+    if (distanceToEnd <= SCROLL_TO_END_DISTANCE_PX) {
       scrollingToEndRef.current = false
     }
     setShowScrollToEnd(
@@ -702,13 +711,15 @@ export const ChatMessages: React.FC<ChatMessagesProps> = ({
     if (scrolled && userScrolledRef.current) return
     if (scrollToMessageId) return
     const behavior = scrolled ? "smooth" : "instant"
+    scrollingToEndRef.current = true
     setTimeout(() => {
       const container = messagesContainerRef.current
       const end = messagesEndRef.current
       if (container && end) scrollIntoViewWithin(end, container, { behavior })
       setScrolled(true)
+      updateScrollToEnd()
     })
-  }, [scrolled, scrollToMessageId])
+  }, [scrolled, scrollToMessageId, updateScrollToEnd])
 
   const handleSchemaNameDisplayClick = useCallback(
     (schemaData: SchemaDisplayData) => {
@@ -732,7 +743,7 @@ export const ChatMessages: React.FC<ChatMessagesProps> = ({
     [tables],
   )
 
-  // Scrolling with the wheel stops following the output. Coming back to the
+  // Scrolling up, or with the wheel, stops following the output. Coming back to the
   // end and staying there for a moment follows it again; only moving away
   // from it cancels that wait.
   //
@@ -751,6 +762,7 @@ export const ChatMessages: React.FC<ChatMessagesProps> = ({
     // and once a scroll has settled.
     let wheelTarget: number | null = null
     let lastScrollTop = container.scrollTop
+    let lastScrollHeight = container.scrollHeight
 
     const distanceToEnd = () =>
       container.scrollHeight - container.scrollTop - container.clientHeight
@@ -818,12 +830,24 @@ export const ChatMessages: React.FC<ChatMessagesProps> = ({
     }
 
     const handleScroll = () => {
-      const movedUp = container.scrollTop < lastScrollTop - 1
+      // A change of the room moves the view too, and its scroll event comes
+      // before the ResizeObserver below, which needs the distance from before.
+      const roomChanged =
+        observedHeightRef.current !== null &&
+        observedHeightRef.current !== container.clientHeight
+      const movedUp = !roomChanged && container.scrollTop < lastScrollTop - 1
+      const resized = container.scrollHeight !== lastScrollHeight
       lastScrollTop = container.scrollTop
+      lastScrollHeight = container.scrollHeight
       if (movedUp) {
         scrollingToEndRef.current = false
+        // The scrollbar, keys and touch send no wheel event. Output that
+        // shrinks moves the view up too.
+        if (!resized && distanceToEnd() > FOLLOW_RESUME_DISTANCE_PX) {
+          userScrolledRef.current = true
+        }
       }
-      updateScrollToEnd()
+      if (!roomChanged) updateScrollToEnd()
       if (!userScrolledRef.current) return
       // Output that shrinks above moves the view up too, but keeps it at the
       // end: that is no reason to cancel.
@@ -849,6 +873,30 @@ export const ChatMessages: React.FC<ChatMessagesProps> = ({
       container.removeEventListener("scroll", handleScroll)
     }
   }, [updateScrollToEnd, scrollToEnd])
+
+  // No scroll event tells that a question's card, a longer draft or the window
+  // left the transcript less room, or that its content changed its size. A
+  // transcript at its end stays there when its room changes. New content alone
+  // does not move it here: the user can have opened a step to read it.
+  useEffect(() => {
+    const container = messagesContainerRef.current
+    const content = messagesContentRef.current
+    if (!scrolled || !container || !content) return
+    const observer = new ResizeObserver((entries) => {
+      observedHeightRef.current = container.clientHeight
+      const atEnd =
+        !userScrolledRef.current &&
+        (scrollingToEndRef.current ||
+          distanceToEndRef.current <= SCROLL_TO_END_DISTANCE_PX)
+      if (atEnd && entries.some(({ target }) => target === container)) {
+        container.scrollTop = container.scrollHeight
+      }
+      updateScrollToEnd()
+    })
+    observer.observe(container)
+    observer.observe(content)
+    return () => observer.disconnect()
+  }, [scrolled, updateScrollToEnd])
 
   // What the user adds, a new question or a command's note, follows the end
   // again. Messages the answer adds itself, like tool results and follow-ups,
@@ -898,10 +946,10 @@ export const ChatMessages: React.FC<ChatMessagesProps> = ({
     [isStreaming, messages],
   )
 
+  // The end of an answer can add an error, a suggestion or its duration.
   useEffect(() => {
     handleScrollNeeded()
-    updateScrollToEnd()
-  }, [scrollLength, handleScrollNeeded, updateScrollToEnd])
+  }, [scrollLength, isOperationInProgress, handleScrollNeeded])
 
   // A command's note comes into view like a message does.
   useEffect(() => {
@@ -1463,19 +1511,21 @@ export const ChatMessages: React.FC<ChatMessagesProps> = ({
         role="log"
         data-hook="chat-messages-container"
       >
-        {notesAfter(null)}
-        {visibleEntries.map((entry) => {
-          const id =
-            entry.type === "user" ? entry.message.id : entry.anchorMessage.id
-          return (
-            <React.Fragment key={`entry-${id}`}>
-              {renderEntry(entry)}
-              {id === lostAnswerTo && <InterruptedRow />}
-              {notesAfter(id)}
-            </React.Fragment>
-          )
-        })}
-        <MessagesEnd ref={messagesEndRef} data-hook="messages-end" />
+        <MessagesContent ref={messagesContentRef}>
+          {notesAfter(null)}
+          {visibleEntries.map((entry) => {
+            const id =
+              entry.type === "user" ? entry.message.id : entry.anchorMessage.id
+            return (
+              <React.Fragment key={`entry-${id}`}>
+                {renderEntry(entry)}
+                {id === lostAnswerTo && <InterruptedRow />}
+                {notesAfter(id)}
+              </React.Fragment>
+            )
+          })}
+          <MessagesEnd ref={messagesEndRef} data-hook="messages-end" />
+        </MessagesContent>
       </MessagesContainer>
       {showScrollToEnd && (
         <ScrollToEndButton
