@@ -177,6 +177,8 @@ type Props = {
   } | null
   isConnecting: boolean
   reconnecting?: boolean
+  // The approved agent stopped, as the update notice asks.
+  stoppedForUpdate?: boolean
   succeeded: boolean
   agentStarting?: boolean
   agentWarning?: string | null
@@ -198,6 +200,7 @@ type View = Pick<
   | "pending"
   | "isConnecting"
   | "reconnecting"
+  | "stoppedForUpdate"
   | "succeeded"
   | "agentStarting"
   | "agentWarning"
@@ -220,6 +223,7 @@ export const PairingConsentModal: React.FC<Props> = ({
     pending,
     isConnecting,
     reconnecting,
+    stoppedForUpdate,
     succeeded,
     retryAttempt,
     agentWarning,
@@ -244,7 +248,8 @@ export const PairingConsentModal: React.FC<Props> = ({
   const client = agent ? null : mcpClientOf(pending?.mcpClient)
   const logoAgent = chatAgentOf(agent ?? client)
   const names = mcpAgentNames(client)
-  const showConsent = !succeeded && !reconnecting
+  const showConsent = !succeeded && !reconnecting && !stoppedForUpdate
+  const agentLabel = agent?.label ?? names.label
   const connectionFields = (
     <Fields>
       <dt>Address:</dt>
@@ -316,34 +321,38 @@ export const PairingConsentModal: React.FC<Props> = ({
             <Title>
               {reconnecting
                 ? `Reconnecting to ${agent?.label ?? names.inline}…`
-                : agent
-                  ? succeeded
-                    ? agentWarning
-                      ? `${agent.label} unavailable`
-                      : agentStarting
-                        ? `${agent.label} starting…`
-                        : `${agent.label} connected`
-                    : `Connect ${agent.label}?`
-                  : succeeded
-                    ? `${names.label} connected`
-                    : client
-                      ? `Connect ${client.label}?`
-                      : "Connect your agent?"}
+                : stoppedForUpdate
+                  ? `${agentLabel} disconnected`
+                  : agent
+                    ? succeeded
+                      ? agentWarning
+                        ? `${agent.label} unavailable`
+                        : agentStarting
+                          ? `${agent.label} starting…`
+                          : `${agent.label} connected`
+                      : `Connect ${agent.label}?`
+                    : succeeded
+                      ? `${names.label} connected`
+                      : client
+                        ? `Connect ${client.label}?`
+                        : "Connect your agent?"}
             </Title>
             {!(succeeded && agentWarning) && (
               <Description asChild>
                 <Lede>
                   {reconnecting
                     ? "The console is retrying the connection automatically."
-                    : succeeded && agentStarting
-                      ? "Waiting for the agent to start on your computer."
-                      : succeeded
-                        ? agent
-                          ? `${chatAgentNames(agent.label).subject} works in the AI Assistant. Its status is at the bottom of the screen.`
-                          : `${names.subject} works from your terminal. Its status is at the bottom of the screen.`
-                        : agent
-                          ? "It works in the AI Assistant: analyze your data, monitor your instance and build dashboards."
-                          : "It works from your terminal and can read and edit notebooks, run SQL and inspect schemas."}
+                    : stoppedForUpdate
+                      ? (error ?? `${agentLabel} is no longer connected.`)
+                      : succeeded && agentStarting
+                        ? "Waiting for the agent to start on your computer."
+                        : succeeded
+                          ? agent
+                            ? `${chatAgentNames(agent.label).subject} works in the AI Assistant. Its status is at the bottom of the screen.`
+                            : `${names.subject} works from your terminal. Its status is at the bottom of the screen.`
+                          : agent
+                            ? "It works in the AI Assistant: analyze your data, monitor your instance and build dashboards."
+                            : "It works from your terminal and can read and edit notebooks, run SQL and inspect schemas."}
                 </Lede>
               </Description>
             )}
@@ -446,6 +455,7 @@ export const PairingConsentModal: React.FC<Props> = ({
 
           {!isConnecting &&
             !reconnecting &&
+            !stoppedForUpdate &&
             versionMismatch !== "major" &&
             (error || (!succeeded && retryAttempt > 0)) && (
               <StatusRow
@@ -497,7 +507,7 @@ export const PairingConsentModal: React.FC<Props> = ({
                 onClick={onCancel}
                 data-hook="mcp-pair-consent-cancel"
               >
-                {succeeded || reconnecting ? "Dismiss" : "Cancel"}
+                {showConsent ? "Cancel" : "Dismiss"}
               </Button>
             </AlertDialog.Cancel>
             {showConsent && (

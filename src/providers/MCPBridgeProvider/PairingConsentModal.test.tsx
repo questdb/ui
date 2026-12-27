@@ -330,6 +330,70 @@ describe("PairingConsentModal", () => {
   })
 })
 
+it("keeps showing how to update an outdated agent after the user stopped it", async () => {
+  // Given a connected agent whose dialog asks to stop it and start it again
+  const original = window.WebSocket
+  installFakeWebSocket(window)
+  const transport = window.WebSocket
+  window.WebSocket = original
+  vi.stubGlobal("WebSocket", transport)
+  const [major, minor, patch] = EXPECTED_MCP_VERSION.split(".").map(Number)
+  const agent = { id: "claude", label: "Claude Code", cwd: "/tmp/work" }
+  history.replaceState(
+    null,
+    "",
+    `/?mcp-pair=1&mcp-ws=${encodeURIComponent(TEST_BRIDGE_URL)}&mcp-token=${TEST_BRIDGE_TOKEN}&mcp-agent=${encodeURIComponent(agent.label)}&mcp-agent-cwd=${encodeURIComponent(agent.cwd)}`,
+  )
+  renderComponent(
+    <Provider store={createStore(rootReducer)}>
+      <LocalStorageProvider>
+        <AIConversationProvider>
+          <MCPBridgeProvider>{null}</MCPBridgeProvider>
+        </AIConversationProvider>
+      </LocalStorageProvider>
+    </Provider>,
+  )
+  await userEvent.click(await findHook("mcp-pair-consent-connect"))
+  await waitFor(() =>
+    expect(win.__mcpFakeWS.framesOfType("hello")).toHaveLength(1),
+  )
+  act(() =>
+    win.__mcpFakeWS.helloAck({ v: `${major}.${minor}.${patch + 1}`, agent }),
+  )
+  await findHook("mcp-pair-consent-version-mismatch")
+
+  // When the user stops it, and the console gives up reaching it
+  vi.useFakeTimers()
+  vi.stubGlobal(
+    "WebSocket",
+    class {
+      constructor() {
+        throw new Error("The connection was refused.")
+      }
+    },
+  )
+  act(() => win.__mcpFakeWS.close())
+  await act(() => vi.advanceTimersByTimeAsync(120_000))
+  vi.useRealTimers()
+
+  // Then the dialog says so with the command, and does not ask to connect
+  expect(
+    screen.getByRole("heading", { name: "Claude Code disconnected" }),
+  ).toBeVisible()
+  expect(
+    within(getHook("mcp-pair-consent-version-mismatch")).getByRole("code"),
+  ).toHaveTextContent("connect")
+  expect(queryHook("mcp-pair-consent-error")).not.toBeInTheDocument()
+  expect(queryHook("mcp-pair-consent-connect")).not.toBeInTheDocument()
+
+  // And closing it keeps the agent the user approved
+  await userEvent.click(screen.getByRole("button", { name: "Dismiss" }))
+  await waitFor(() =>
+    expect(screen.queryByRole("alertdialog")).not.toBeInTheDocument(),
+  )
+  expect(readPendingPair()).toMatchObject({ consented: true, agent })
+})
+
 describe("evaluateHelloAck consent contract", () => {
   const claude = { id: "claude", label: "Claude Code", cwd: "/tmp/work" }
 

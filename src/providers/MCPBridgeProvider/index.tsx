@@ -316,6 +316,13 @@ export const MCPBridgeProvider: React.FC<{ children: React.ReactNode }> = ({
   const effectiveVersionMismatch: BridgeVersionMismatch | null =
     pendingReconsent ? null : versionMismatch
 
+  // The dialog asks to stop an outdated agent and start it again. Its approval
+  // stands, so the dialog goes on showing the command.
+  const stoppedForUpdate =
+    consentSucceeded &&
+    effectiveStatus === "disconnected" &&
+    effectiveVersionMismatch === "minor"
+
   // User actions reach an agent in MCP mode with its tool results (see
   // deferUntilSent). A chat's agent hears only of its chat's actions.
   const digestRef = useRef(createUserActionDigestState())
@@ -935,7 +942,7 @@ export const MCPBridgeProvider: React.FC<{ children: React.ReactNode }> = ({
       confirmedAgent: confirmedConsent?.agent,
       hasLocalAgentChannel: localAgentChannel !== null,
     })
-    if (isConfirmedActive) {
+    if (isConfirmedActive || stoppedForUpdate) {
       setPendingConsent(null)
       return
     }
@@ -966,6 +973,7 @@ export const MCPBridgeProvider: React.FC<{ children: React.ReactNode }> = ({
     effectiveStatus,
     confirmedConsent,
     localAgentChannel,
+    stoppedForUpdate,
   ])
 
   const mcpClient = useMemo(() => mcpClientOf(mcpClientName), [mcpClientName])
@@ -1021,6 +1029,7 @@ export const MCPBridgeProvider: React.FC<{ children: React.ReactNode }> = ({
         isConnecting={consentInFlight}
         succeeded={consentSucceeded && effectiveStatus === "connected"}
         reconnecting={consentSucceeded && effectiveStatus === "reconnecting"}
+        stoppedForUpdate={stoppedForUpdate}
         agentWarning={agentWarning}
         agentStarting={waitingForAgent && !agentWarning}
         onRestartAgent={() => localAgentChannel?.restart()}
