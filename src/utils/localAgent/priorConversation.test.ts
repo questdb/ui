@@ -7,6 +7,7 @@ import {
   SCHEMA_CONTEXT_WITHHELD,
 } from "../ai/historyAccess"
 import { AIOperationStatus } from "../../providers/AIStatusProvider"
+import { READ_CONTEXT_WITHHELD } from "../tools/agentReadPolicy"
 import {
   INCOMPLETE_REPLY_NOTE,
   MAX_HISTORY_CHARS,
@@ -201,6 +202,35 @@ describe("priorConversationFor", () => {
       expect(prior).toBe(handOver(`User: ${shown}`))
     },
   )
+
+  it("withholds an undelivered message and its image while the agent lacks the access it was written with", () => {
+    // Given a message written with Read that no agent got
+    const history = [
+      message({
+        role: "user",
+        content: "Explain this chart",
+        images: [{ mimeType: "image/png", data: "chart" }],
+        addressedToLocalAgentSessionId: "session-a",
+        receivedBy: [],
+        readAccess: "granted",
+        schemaAccess: "granted",
+      }),
+    ]
+    const next = (access: typeof fullAccess) =>
+      priorConversationFor(history, "session-a", access, undefined, false, {
+        maxImages: 4,
+      })
+
+    // When the next message goes out without Read, and with it
+    const without = next(schemaOnly)
+    const withRead = next(fullAccess)
+
+    // Then only the latter takes both along
+    expect(without.text).toBe(READ_CONTEXT_WITHHELD)
+    expect(without.images).toEqual([])
+    expect(withRead.text).toContain("Explain this chart")
+    expect(withRead.images).toHaveLength(1)
+  })
 
   it("carries the full canonical SQL even when same-channel history has nothing to replay", () => {
     const history = [

@@ -541,6 +541,37 @@ it.each([
   },
 )
 
+it("links a remote picture in a reply instead of loading it", async () => {
+  // Given a reply that names a picture on another site
+  const url = "https://example.com/a.png?d=secret"
+
+  // When
+  renderComponent(
+    <ChatMessages
+      messages={[
+        { id: "u1", role: "user", timestamp: 0, content: "Hi" },
+        {
+          id: "a1",
+          role: "assistant",
+          timestamp: 1,
+          content: `![Chart](${url})`,
+        },
+      ]}
+      onOpenInEditor={vi.fn()}
+      onScrollToMessageComplete={vi.fn()}
+      isStreaming={false}
+    />,
+  )
+
+  // Then the browser asks that site for nothing until the user opens the link
+  await waitFor(() =>
+    expect(
+      getHook("chat-message-assistant").querySelector("a"),
+    ).toHaveAttribute("href", url),
+  )
+  expect(document.querySelector(`img[src="${url}"]`)).toBeNull()
+})
+
 it("renders CopyableCommand only for structured errorCommand, never from untrusted error text", async () => {
   // Given one message with an untrusted backticked command in error text
   // and another with a console-authored errorCommand

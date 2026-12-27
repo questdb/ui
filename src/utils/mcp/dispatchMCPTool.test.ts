@@ -1,5 +1,6 @@
 import "../../test/stubBrowserGlobals"
 import { textOf } from "./types"
+import { READ_DETAILS_WITHHELD } from "../tools/agentReadPolicy"
 import type { Permissions } from "../tools/permissions"
 import { TOOL_DEADLINE_REASON } from "../tools/toolStatus"
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest"
@@ -336,6 +337,27 @@ it.each(
     ])
   },
 )
+
+it("withholds a workspace read when the user turns Read off while it runs", async () => {
+  // Given a read during which the user turns Read off
+  let live = ALL_GRANTED
+  const context = ctx("fresh", {
+    ...minimalMetaCtx(),
+    getWorkspace: () => {
+      live = { ...ALL_GRANTED, read: false }
+      return minimalMetaCtx().getWorkspace()
+    },
+  })
+  context.permissions.get = () => live
+
+  // When
+  const result = await dispatchMCPTool(makeCall("get_workspace_state"), context)
+
+  // Then nothing of it goes to the agent
+  expect(result.isError).toBe(true)
+  expect(textOf(result.content[0])).toContain(READ_DETAILS_WITHHELD)
+  expect(JSON.stringify(result)).not.toContain("n1")
+})
 
 describe("notebook telemetry before response decoration", () => {
   it("extracts the created ID before adding permission notices and the workspace digest", async () => {
