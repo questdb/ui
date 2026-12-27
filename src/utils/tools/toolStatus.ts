@@ -82,6 +82,17 @@ export const cutOffOutcome = (reason: unknown): StatusArgs => {
 
 const ERROR_DETAIL_LIMIT = 300
 
+// A refusal tells the agent what to do next. The user needs only the reason.
+const REFUSALS_FOR_USER: [code: string, text: string][] = [
+  ["STATE_STALE:", "Not done: the notebook changed in the meantime."],
+  ["STATE_NOT_FETCHED:", "Not done: the notebook had not been read first."],
+]
+const RE_SYNC_INSTRUCTION = /\s*Call get_\w+ (?:to|first) [\s\S]*$/
+
+const forUser = (detail: string): string =>
+  REFUSALS_FOR_USER.find(([code]) => detail.startsWith(code))?.[1] ??
+  detail.replace(RE_SYNC_INSTRUCTION, "")
+
 // The short reason a failed tool result gives, for the user. Tools return
 // either plain text or JSON with a message.
 export const toolErrorDetail = (content: string): string => {
@@ -98,6 +109,7 @@ export const toolErrorDetail = (content: string): string => {
   } catch {
     // Plain text
   }
+  detail = forUser(detail)
   return detail.length > ERROR_DETAIL_LIMIT
     ? `${detail.slice(0, ERROR_DETAIL_LIMIT - 1)}…`
     : detail

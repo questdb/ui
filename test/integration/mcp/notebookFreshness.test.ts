@@ -23,10 +23,7 @@ import {
   bridgeTools,
   requiresFreshNotebookRead,
 } from "../../../src/utils/tools/tools"
-import {
-  toolErrorDetail,
-  toolStatusOf,
-} from "../../../src/utils/tools/toolStatus"
+import { toolStatusOf } from "../../../src/utils/tools/toolStatus"
 import type { MetaToolContext } from "../../../src/utils/mcp/metaResolvers"
 import type { UserActionDigest } from "../../../src/providers/AIConversationProvider/types"
 import {
@@ -250,7 +247,10 @@ describe("dispatchMCPTool — state-freshness gate", () => {
     const status = toolStatusOf(name)
     expect(setStatus.mock.calls).toEqual([
       [status, { callId }],
-      [status, { callId, failed: toolErrorDetail(STATE_STALE_MESSAGE) }],
+      [
+        status,
+        { callId, failed: "Not done: the notebook changed in the meantime." },
+      ],
     ])
   })
 

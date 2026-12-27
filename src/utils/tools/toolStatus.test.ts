@@ -1,6 +1,15 @@
 import { describe, expect, it } from "vitest"
 import { AIOperationStatus } from "../../providers/AIStatusProvider"
-import { toolStatusOf } from "./toolStatus"
+import {
+  STATE_NOT_FETCHED_MESSAGE,
+  STATE_STALE_MESSAGE,
+  applyStaleNotebookResult,
+  notFetchedNotebookResult,
+  notebookToolErrorResult,
+  staleNotebookResult,
+} from "../notebooks/notebookToolMessages"
+import { NotebookToolError } from "../notebooks/notebookToolError"
+import { toolErrorDetail, toolStatusOf } from "./toolStatus"
 import { bridgeTools } from "./tools"
 
 // A suggestion is part of the answer, and the bridge shows the step of the
@@ -38,6 +47,43 @@ describe("toolStatusOf", () => {
 
       // Then
       expect(status).toBeNull()
+    },
+  )
+})
+
+describe("toolErrorDetail", () => {
+  const changed = "Not done: the notebook changed in the meantime."
+  const unread = "Not done: the notebook had not been read first."
+
+  it.each([
+    ["an edit after the user's", staleNotebookResult().content, changed],
+    ["the same, over the bridge", STATE_STALE_MESSAGE, changed],
+    [
+      "a rebuild after the user's",
+      applyStaleNotebookResult(7).content,
+      changed,
+    ],
+    ["an edit without a read", notFetchedNotebookResult().content, unread],
+    ["the same, over the bridge", STATE_NOT_FETCHED_MESSAGE, unread],
+    [
+      "an edit of a closed notebook",
+      notebookToolErrorResult(
+        new NotebookToolError(
+          "archived",
+          "Notebook 7 was archived while this edit was in flight; nothing was changed. Call get_notebook_state to re-sync, then retry.",
+        ),
+      ).content,
+      "Notebook 7 was archived while this edit was in flight; nothing was changed.",
+    ],
+    [
+      "a query's error",
+      "Invalid column: call get_x",
+      "Invalid column: call get_x",
+    ],
+  ])(
+    "gives the user the reason for refusing %s, without what the agent has to do",
+    (_, content, reason) => {
+      expect(toolErrorDetail(content)).toBe(reason)
     },
   )
 })
