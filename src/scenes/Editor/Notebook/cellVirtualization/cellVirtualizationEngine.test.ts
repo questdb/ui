@@ -12,6 +12,8 @@ vi.mock("../notebookScheduling", () => ({
 
 const FRAME_MS = 16
 const DWELL_MS = 100
+// Without requestIdleCallback, idle work runs after this long.
+const IDLE_MS = 200
 
 const sqlCell = (id: string): NotebookCell => ({
   id,
@@ -429,7 +431,7 @@ describe("CellVirtualizationEngine data callbacks", () => {
     expect(dataNeeded).toEqual(["c1"])
   })
 
-  it("reports data releasable when an unpinned cell leaves the retain band", async () => {
+  it("reports data releasable only once a cell that left the bands shows no content", async () => {
     // Given a fully mounted cell
     engine.sync([sqlCell("c1")])
     engine.reportRetainBand("c1", true)
@@ -440,7 +442,15 @@ describe("CellVirtualizationEngine data callbacks", () => {
     engine.reportMountBand("c1", false, 3000)
     engine.reportRetainBand("c1", false)
 
-    // Then its data is reported releasable
+    // Then its data stays while its content is still mounted
+    expect(engine.getContentMode("c1")).toBe("full")
+    expect(engine.canReleaseData("c1")).toBe(false)
+    expect(dataReleasable).toEqual([])
+
+    // And is reported releasable once the content is dropped
+    await vi.advanceTimersByTimeAsync(IDLE_MS)
+    expect(engine.getContentMode("c1")).toBe("placeholder")
+    expect(engine.canReleaseData("c1")).toBe(true)
     expect(dataReleasable).toEqual(["c1"])
   })
 
@@ -475,15 +485,16 @@ describe("CellVirtualizationEngine data callbacks", () => {
     expect(dataReleasable).toEqual([])
   })
 
-  it("reports data releasable when the last pin is removed outside the bands", () => {
+  it("reports data releasable when the last pin is removed outside the bands", async () => {
     // Given a focused cell outside both bands
     engine.sync([sqlCell("c1")])
     engine.setFocusedCell("c1")
     engine.reportRetainBand("c1", false)
     expect(dataReleasable).toEqual([])
 
-    // When focus moves away
+    // When focus moves away and the content is dropped
     engine.setFocusedCell(null)
+    await vi.advanceTimersByTimeAsync(IDLE_MS)
 
     // Then its data becomes releasable
     expect(dataReleasable).toEqual(["c1"])
