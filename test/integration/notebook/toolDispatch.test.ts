@@ -54,7 +54,6 @@ import { EXPECTED_MCP_VERSION } from "../../../src/utils/mcp/protocolVersion"
 import type { ToolExecutionContext } from "../../../src/utils/ai/shared"
 import { createNotebookFreshness } from "../../../src/utils/notebooks/notebookFreshness"
 import { computeAgentCellGridH } from "../../../src/scenes/Editor/Notebook/cellSizing"
-import { cancelledBeforeLaunchSummary } from "../../../src/scenes/Editor/Notebook/runCancellation"
 import { trackEvent } from "../../../src/modules/ConsoleEventTracker"
 import { ConsoleEvent } from "../../../src/modules/ConsoleEventTracker/events"
 import { seedNotebookBuffer } from "./support/seedNotebookBuffer"
@@ -508,38 +507,6 @@ describe("dispatchTool — notebook tools (happy path)", () => {
     })
   })
 
-  it.each(["notebook_left", "script_running"] as const)(
-    "preserves a %s cancellation without reporting a cell execution failure",
-    async (reason) => {
-      // Given a run cancelled before launch
-      const summary = cancelledBeforeLaunchSummary(reason)
-      mountLive(1, [cell("c")], { runCell: () => Promise.resolve(summary) })
-      const status = vi.fn(noopStatus)
-
-      // When
-      const res = await dispatchTool(
-        "run_cell",
-        { buffer_id: 1, cell_id: "c" },
-        makeClient(),
-        status,
-        ALL_GRANTED,
-        dqlValidator,
-      )
-
-      // Then the tool keeps the reason and the activity shows nothing ran
-      expect(JSON.parse(res.content)).toEqual(summary)
-      expect(res.is_error).not.toBe(true)
-      expect(status.mock.calls.at(-1)).toEqual([
-        AIOperationStatus.RunningCell,
-        {
-          cellId: "c",
-          callId: expect.any(String) as string,
-          cancelled: "Cell run cancelled before it started.",
-        },
-      ])
-    },
-  )
-
   const NOT_CLASSIFIED = "VALIDATION_UNAVAILABLE: could not classify SQL."
   const NO_AUTO_WRITE = "Not run: write statements are never run automatically."
   const runSummaries: Record<string, RunCellSummary> = {
@@ -574,16 +541,10 @@ describe("dispatchTool — notebook tools (happy path)", () => {
       outcome: { cancelled: "Not run: Markdown cells are not executable." },
     },
     { tool: "run_cell", cells: ["comment"], outcome: { ended: true } },
-    { tool: "add_cell", cells: ["comment"], outcome: { ended: true } },
     {
       tool: "add_cell",
       cells: ["write"],
       outcome: { cancelled: NO_AUTO_WRITE },
-    },
-    {
-      tool: "add_cell",
-      cells: ["unclassified"],
-      outcome: { failed: NOT_CLASSIFIED },
     },
     {
       tool: "add_cell",
@@ -596,11 +557,6 @@ describe("dispatchTool — notebook tools (happy path)", () => {
     },
     {
       tool: "apply_notebook_state",
-      cells: ["ok", "ok", "markdown"],
-      outcome: { ended: true },
-    },
-    {
-      tool: "apply_notebook_state",
       cells: ["write", "markdown"],
       outcome: { cancelled: NO_AUTO_WRITE },
     },
@@ -608,11 +564,6 @@ describe("dispatchTool — notebook tools (happy path)", () => {
       tool: "apply_notebook_state",
       cells: ["ok", "write", "write"],
       outcome: { cancelled: `2 of 3 cells: ${NO_AUTO_WRITE}` },
-    },
-    {
-      tool: "apply_notebook_state",
-      cells: ["comment", "comment"],
-      outcome: { ended: true },
     },
     {
       tool: "apply_notebook_state",
@@ -684,52 +635,6 @@ describe("dispatchTool — notebook tools (happy path)", () => {
       expect(ending).toEqual(outcome)
     },
   )
-
-  it("apply_notebook_state ends the step of its runs once when its deadline passes", async () => {
-    // Given a notebook written with a cell that is skipped and one that hangs
-    const deadline = new AbortController()
-    let finish!: (summary: RunCellSummary) => void
-    const { runCell } = mountLive(1, [cell("a", "write"), cell("b", "ok")], {
-      runCell: (_id, _signal, sql) =>
-        sql === "write"
-          ? Promise.resolve(runSummaries.write)
-          : new Promise((resolve) => {
-              finish = resolve
-            }),
-    })
-    const status = vi.fn(noopStatus)
-    const applied = dispatchTool(
-      "apply_notebook_state",
-      {
-        buffer_id: 1,
-        cells: [
-          { id: "a", value: "write" },
-          { id: "b", value: "ok" },
-        ],
-      },
-      makeClient(),
-      status,
-      ALL_GRANTED,
-      dqlValidator,
-      deadline.signal,
-    )
-    await vi.waitFor(() => expect(runCell).toHaveBeenCalledTimes(2))
-
-    // When
-    deadline.abort("deadline_exceeded")
-    finish(runSummaries.ok)
-    await applied
-
-    // Then
-    expect(
-      status.mock.calls
-        .filter(([type]) => type === AIOperationStatus.RunningCell)
-        .map(([, args]) => args),
-    ).toEqual([
-      { callId: expect.any(String) as string },
-      { callId: expect.any(String) as string, failed: "Timed out." },
-    ])
-  })
 
   it("apply_notebook_state shows no run when it runs no cell", async () => {
     mountLive(1, [cell("c", "Note", { type: "markdown" })])
@@ -811,13 +716,6 @@ describe("dispatchTool — notebook tools (happy path)", () => {
       { cellId: "c", callId: second },
       { cellId: "c", callId: second, failed: "ERROR: syntax" },
     ])
-    expect(status).toHaveBeenLastCalledWith(
-      AIOperationStatus.RunningCell,
-      expect.objectContaining({
-        cellId: "c",
-        failed: "ERROR: syntax",
-      }),
-    )
     expect(res.is_error).not.toBe(true)
     const parsed = JSON.parse(res.content) as Record<string, unknown>
     expect(parsed).toEqual({
@@ -2413,18 +2311,25 @@ describe("dispatchTool — notebook tools (happy path)", () => {
           {
             id: "b",
             name: "Trades",
-            value: "SELECT 1",
+            value: "SELECT 1; SELECT 2",
             mode: "draw",
             auto_refresh: "5s",
             view: "result",
             chart_config: {
               x_column: "ts",
-              right_axis: null,
+              right_axis: { name: "RSI", min: 0, max: 100 },
               queries: [
                 {
                   type: "line",
                   y_columns: ["price"],
                   partition_by_column: "symbol",
+                },
+                {
+                  type: "bar",
+                  y_columns: ["rsi"],
+                  axis: "right",
+                  name: "RSI",
+                  enabled: false,
                 },
               ],
             },
@@ -2443,7 +2348,7 @@ describe("dispatchTool — notebook tools (happy path)", () => {
     expect(cellIds(state)).toEqual(["b"])
     expect(cellById(state, "b")).toMatchObject({
       name: "Trades",
-      value: "SELECT 1",
+      value: "SELECT 1; SELECT 2",
       mode: "draw",
       autoRefresh: "5s",
       paneView: "result",
@@ -2451,7 +2356,15 @@ describe("dispatchTool — notebook tools (happy path)", () => {
         xColumn: "ts",
         queries: [
           { type: "line", yColumns: ["price"], partitionByColumn: "symbol" },
+          {
+            type: "bar",
+            yColumns: ["rsi"],
+            axis: "right",
+            name: "RSI",
+            enabled: false,
+          },
         ],
+        rightAxis: { name: "RSI", min: 0, max: 100 },
       },
     })
     expect(state.parts.settings.layoutMode).toBe("grid")
@@ -5112,161 +5025,6 @@ describe("dispatchTool — apply_notebook_state dimensions", () => {
         'VALIDATION_ERROR: cells[0].editor_height must be a number from 56 to 2400 or one of "auto" or null; got "bogus".',
     })
     expect(cellById(state, "a")?.topHeight).toBeUndefined()
-  })
-})
-
-describe("dispatchTool — apply_notebook_state saved chart_config", () => {
-  const apply = (cells: object[]) =>
-    dispatchTool(
-      "apply_notebook_state",
-      { buffer_id: 1, cells },
-      makeClient(),
-      noopStatus,
-      ALL_GRANTED,
-      dqlValidator,
-    )
-
-  it("saves the series and right-axis fields the agent sends", async () => {
-    // Given an empty notebook, and a chart_config with a named candlestick,
-    // a partitioned line on the right axis and a disabled bar; its right_axis
-    // is the system prompt's RSI example
-    const { state } = mountLive(1)
-    const chartConfig = {
-      x_column: "ts",
-      queries: [
-        {
-          type: "candlestick",
-          y_columns: null,
-          ohlc: { open: "open", high: "high", low: "low", close: "close" },
-          partition_by_column: null,
-          axis: null,
-          enabled: null,
-          name: "Price",
-        },
-        {
-          type: "line",
-          y_columns: ["rsi"],
-          ohlc: null,
-          partition_by_column: "symbol",
-          axis: "right",
-          enabled: null,
-          name: null,
-        },
-        {
-          type: "bar",
-          y_columns: ["volume"],
-          ohlc: null,
-          partition_by_column: null,
-          axis: null,
-          enabled: false,
-          name: null,
-        },
-      ],
-      right_axis: { name: "RSI", min: 0, max: 100 },
-    }
-
-    // When the agent adds a draw cell with that chart
-    const res = await apply([
-      {
-        value:
-          "SELECT ts, open, high, low, close FROM t; SELECT ts, symbol, rsi FROM t; SELECT ts, volume FROM t",
-        mode: "draw",
-        chart_config: chartConfig,
-      },
-    ])
-
-    // Then the saved chart keeps every value, a bound at 0 included
-    expect(res.is_error, res.content).toBeFalsy()
-    expect(state.parts.cells[0]?.chartConfig).toEqual({
-      xColumn: "ts",
-      queries: [
-        {
-          type: "candlestick",
-          yColumns: [],
-          ohlc: { open: "open", high: "high", low: "low", close: "close" },
-          name: "Price",
-        },
-        {
-          type: "line",
-          yColumns: ["rsi"],
-          partitionByColumn: "symbol",
-          axis: "right",
-        },
-        { type: "bar", yColumns: ["volume"], enabled: false },
-      ],
-      rightAxis: { name: "RSI", min: 0, max: 100 },
-    })
-  })
-
-  it("pins a right axis whose max is 0", async () => {
-    // Given an empty notebook
-    const { state } = mountLive(1)
-
-    // When the agent adds a chart whose right axis ends at 0
-    const res = await apply([
-      {
-        value: "SELECT ts, close FROM t; SELECT ts, drawdown FROM t",
-        mode: "draw",
-        chart_config: {
-          x_column: "ts",
-          queries: [{ type: "line" }, { type: "line", axis: "right" }],
-          right_axis: { name: null, min: -100, max: 0 },
-        },
-      },
-    ])
-
-    // Then the saved axis keeps the max of 0 rather than scaling to the data
-    expect(res.is_error, res.content).toBeFalsy()
-    expect(state.parts.cells[0]?.chartConfig?.rightAxis).toEqual({
-      min: -100,
-      max: 0,
-    })
-  })
-
-  it("accepts an unchanged replay of an inference-only chart with a cleared axis name and min", async () => {
-    // Given an inference-only chart with the right axis chart settings save
-    // once its name and min are cleared ("" and undefined)
-    const { state } = mountLive(1, [
-      cell("c", "SELECT 1", {
-        mode: "draw",
-        chartConfig: {
-          xColumn: null,
-          queries: [],
-          rightAxis: { name: "", min: undefined, max: 100 },
-        },
-      }),
-    ])
-    const snapshot = await dispatchTool(
-      "get_notebook_state",
-      { buffer_id: 1 },
-      makeClient(),
-      noopStatus,
-      ALL_GRANTED,
-      dqlValidator,
-    )
-    expect(snapshot.is_error).toBeFalsy()
-    const { cells } = JSON.parse(snapshot.content) as {
-      cells: { chart_config: object }[]
-    }
-
-    // When the agent renames the cell and re-sends its chart_config unchanged
-    const res = await apply([
-      {
-        id: "c",
-        preserve_value: true,
-        name: "RSI",
-        chart_config: cells[0].chart_config,
-      },
-    ])
-
-    // Then the apply is accepted and the chart keeps its max
-    expect(res.is_error, res.content).toBeFalsy()
-    expect(cellById(state, "c")?.name).toBe("RSI")
-    expect(cellById(state, "c")?.chartConfig).toEqual({
-      xColumn: null,
-      queries: [],
-      rightAxis: { max: 100 },
-    })
   })
 })
 

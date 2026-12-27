@@ -55,12 +55,7 @@ import {
   consoleRunVerdict,
   type ConsoleRunVerdict,
 } from "../../../src/utils/notebooks/runConsoleCells"
-import { dispatchTool } from "../../../src/utils/tools/dispatch"
-import { AIOperationStatus } from "../../../src/providers/AIStatusProvider"
-import type {
-  ModelToolsClient,
-  StatusCallback,
-} from "../../../src/utils/ai/aiAssistant"
+import { cellRunOutcome } from "../../../src/utils/tools/toolStatus"
 
 const unrequested: CellResultStatusReader = () => "unrequested"
 
@@ -574,7 +569,7 @@ describe("createNotebookController — live runCell supersession", () => {
     reason: Partial<RunCellSummary>
     verdict: ConsoleRunVerdict
     executionOutcome?: NotebookExecutionOutcome
-    // How the agent's activity ends the run step of a run with a reason.
+    // How the agent's activity ends the run step of a run that did not fail.
     interrupted?: string
   }> = [
     {
@@ -594,6 +589,7 @@ describe("createNotebookController — live runCell supersession", () => {
       reason: { skipped: "AUTO_RUN_SKIPPED" },
       verdict: "notRun",
       executionOutcome: "skipped",
+      interrupted: "Not run: write statements are never run automatically.",
     },
     {
       ending: "the user stops it before its SQL is sent",
@@ -723,7 +719,7 @@ describe("createNotebookController — live runCell supersession", () => {
 
   it.each(LIVE_ENDINGS)(
     "names why a run was not recorded when $ending",
-    async ({ outcome, sql, reason, verdict }) => {
+    async ({ outcome, sql, reason, verdict, interrupted }) => {
       // Given the open notebook's runner ending the run this way
       const snapshot = () => [cellWith(dmlResult(1))]
       const controller = createNotebookController(1, {
@@ -734,7 +730,7 @@ describe("createNotebookController — live runCell supersession", () => {
       const summary = await controller.runCell(cellId, undefined, sql)
 
       // Then the summary carries exactly that reason, and the console's
-      // verdict follows from it
+      // verdict and the agent's run step follow from it
       const reasons = Object.fromEntries(
         REASON_FIELDS.flatMap((field) =>
           summary[field] === undefined ? [] : [[field, summary[field]]],
@@ -742,6 +738,10 @@ describe("createNotebookController — live runCell supersession", () => {
       )
       expect(reasons).toEqual(reason)
       expect(consoleRunVerdict({ cellId, summary })).toBe(verdict)
+      const step = cellRunOutcome(summary, true)
+      expect(step && "cancelled" in step ? step.cancelled : undefined).toBe(
+        interrupted,
+      )
     },
   )
 
@@ -770,50 +770,6 @@ describe("createNotebookController — live runCell supersession", () => {
       // outcome
       expect(mcp.executionOutcome).toBe(executionOutcome)
       expect(notebookRunOutcome(outcome)).toBe(executionOutcome)
-    },
-  )
-
-  it.each(
-    LIVE_ENDINGS.filter(
-      ({ reason }) =>
-        reason.cancelled !== undefined || reason.interruption !== undefined,
-    ),
-  )(
-    "ends the agent's run step as interrupted, not failed, when $ending",
-    async ({ outcome, sql, interrupted }) => {
-      // Given the summary the open notebook's runner gives for a run ended
-      // this way
-      const snapshot = () => [cellWith(dmlResult(1))]
-      const summary = await createNotebookController(1, {
-        current: liveActions(snapshot, () => Promise.resolve(outcome)),
-      }).runCell(cellId, undefined, sql)
-      registerController(
-        makeController(1, {
-          readView: () => Promise.resolve({ cells: snapshot() }),
-          runCell: () => Promise.resolve(summary),
-        }),
-      )
-      const status = vi.fn<Parameters<StatusCallback>, void>()
-
-      // When the agent's run_cell reports it
-      await dispatchTool(
-        "run_cell",
-        { buffer_id: 1, cell_id: cellId },
-        {} as ModelToolsClient,
-        status,
-        { grantSchemaAccess: true, read: true, write: true },
-        () => Promise.resolve({ query: "", columns: [], timestamp: 0 }),
-      )
-
-      // Then the step names why the run was not recorded
-      expect(status.mock.calls.at(-1)).toEqual([
-        AIOperationStatus.RunningCell,
-        {
-          cellId,
-          callId: expect.any(String) as string,
-          cancelled: interrupted,
-        },
-      ])
     },
   )
 })
