@@ -250,6 +250,7 @@ export const AssistantMessageContent = memo<AssistantMessageContentProps>(
               turnFailed={turnFailed}
               onScrollNeeded={onScrollNeeded}
               collapsed={hasContent || !!anchorMessage.error}
+              isWholeAnswer={!hasContent}
               endTimestamp={endTimestamp}
             />
           </OperationHistoryContainer>

@@ -715,6 +715,8 @@ type AssistantModesCompactProps = {
   turnFailed?: boolean
   onScrollNeeded?: () => void
   collapsed?: boolean
+  // The answer has no text beside its steps.
+  isWholeAnswer?: boolean
   endTimestamp?: number
 }
 
@@ -726,6 +728,7 @@ export const AssistantModesCompact: React.FC<AssistantModesCompactProps> = ({
   turnFailed = false,
   onScrollNeeded,
   collapsed = false,
+  isWholeAnswer = false,
   endTimestamp,
 }) => {
   // Only what the user opened (true) or closed (false).
@@ -938,6 +941,8 @@ export const AssistantModesCompact: React.FC<AssistantModesCompactProps> = ({
             )
           ? "unfinished"
           : "completed"
+    const withDuration = (outcome: string, preposition: string) =>
+      durationText ? `${outcome} ${preposition} ${durationText}` : outcome
     return (
       <Container ref={containerRef} data-hook="assistant-modes-container">
         <ModeHeader $expanded={collapsedProcessingExpanded} $abort={false}>
@@ -960,9 +965,9 @@ export const AssistantModesCompact: React.FC<AssistantModesCompactProps> = ({
             <ModeTitle $isActive={summaryState === "active"}>
               {summaryState === "active"
                 ? "Working"
-                : durationText
-                  ? `Worked for ${durationText}`
-                  : "Worked"}
+                : summaryState === "failed" && isWholeAnswer
+                  ? withDuration("Failed", "after")
+                  : withDuration("Worked", "for")}
             </ModeTitle>
             <ModeChevron $expanded={collapsedProcessingExpanded}>
               <ChevronRight size={14} />

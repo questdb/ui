@@ -575,7 +575,7 @@ describe("AssistantModesCompact", () => {
       turn: "failed",
       state: "open",
       icon: "Not finished",
-      header: { state: "failed", title: "Worked for 20ms" },
+      header: { state: "failed", title: "Failed after 20ms" },
     },
     {
       label: "failed when the turn fails in a thought",
@@ -584,6 +584,15 @@ describe("AssistantModesCompact", () => {
       step: "thinking",
       state: "failed",
       icon: "Failed",
+    },
+    {
+      label: "failed when the turn fails before its first step ended",
+      history: [{ type: AIOperationStatus.Processing, timestamp: 10 }],
+      turn: "failed",
+      step: "processing-request",
+      state: "failed",
+      icon: "Failed",
+      header: { state: "failed", title: "Failed" },
     },
     {
       label: "completed when the turn completes in a thought",
