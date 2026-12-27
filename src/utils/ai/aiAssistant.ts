@@ -39,6 +39,7 @@ import {
   type WorkspaceTabActions,
 } from "../notebooks/notebookAIBridge"
 import { NotebookToolError } from "../notebooks/notebookToolError"
+import { setAgentEditAuthor } from "../notebooks/agentActivity"
 
 export type ActiveProviderSettings = {
   model: string
@@ -523,6 +524,7 @@ export const continueConversation = async ({
   }
   const aborter = new AbortController()
   const abortSignal = aborter.signal
+  setAgentEditAuthor(abortSignal, "the AI Assistant")
   const abortFromCaller = () => aborter.abort(callerSignal?.reason)
   if (callerSignal?.aborted) abortFromCaller()
   callerSignal?.addEventListener("abort", abortFromCaller, { once: true })

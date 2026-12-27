@@ -26,6 +26,7 @@ import {
   useEditor,
   type EditorContext,
 } from "../../../src/providers/EditorProvider"
+import { MCPBridgeStatus } from "../../../src/scenes/Footer/MCPBridgeStatus"
 import { NotebookWorkspaceBridge } from "../../../src/scenes/Editor/Notebook/NotebookWorkspaceBridge"
 
 let editor: EditorContext | undefined
@@ -453,4 +454,44 @@ describe("the AI chat's <workspace> after the agent renames the tab on screen", 
       )
     },
   )
+})
+
+it("announces a notebook that an API model made as the AI Assistant's, without offering an agent", async () => {
+  // Given an API model that creates a notebook, and no agent
+  await db.buffers.clear()
+  if (!(await bufferStore.getActiveId())) {
+    await db.editor_settings.add({ key: "activeBufferId", value: 0 })
+  }
+  await bufferStore.setActiveId(
+    await db.buffers.add(makeBuffer({ label: "SQL", value: "", position: 0 })),
+  )
+  chatServer("openai", [
+    fixtures.createToolCallResponse("openai", "create_notebook", {
+      label: "Trades",
+    }),
+    fixtures.createFinalResponse("openai", "Created it."),
+  ])
+  renderChat(
+    "openai",
+    <>
+      <NotebookWorkspaceBridge />
+      <MCPBridgeStatus />
+    </>,
+    undefined,
+    { withEditor: true },
+  )
+  await screen.findByRole("button", { name: "Open AI Assistant" })
+  await openChat()
+  expect(getByHook("mcp-status-pill")).toHaveTextContent("Connect agent")
+
+  // When
+  await sendMessage("Create a notebook")
+
+  // Then
+  await waitFor(() =>
+    expect(getByHook("agent-changes-popper")).toHaveTextContent(
+      "New changes from the AI Assistant in Trades",
+    ),
+  )
+  expect(getByHook("mcp-status-pill")).toHaveTextContent(/^New changes$/)
 })

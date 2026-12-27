@@ -202,7 +202,10 @@ export const MCPBridgeStatus: React.FC = () => {
   }, [agentChanges])
 
   const suffix = pillSuffix(agentChanges.unread, bridgeTone)
-  if (suffix) label = `${label} (${suffix})`
+  // Without an agent, the AI Assistant made the changes: an offer to connect
+  // one says nothing about them.
+  if (agentChanges.unread && tone === "idle") label = "New changes"
+  else if (suffix) label = `${label} (${suffix})`
   const changeMessage = `${agentChanges.messagePrefix} ${agentChanges.label}`
   if (agentChanges.unread) title = `${title} ${changeMessage}.`
 
