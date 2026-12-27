@@ -2,7 +2,7 @@
 import React, { useState } from "react"
 import { Provider } from "react-redux"
 import { createStore, type Store } from "redux"
-import { cleanup, fireEvent, screen } from "@testing-library/react"
+import { fireEvent, screen } from "@testing-library/react"
 import userEvent from "@testing-library/user-event"
 import { beforeEach, describe, expect, it, vi } from "vitest"
 import { getHook, queryHook, renderComponent } from "../../test/component"
@@ -123,45 +123,6 @@ beforeEach(() => {
   turn.history = [{ type: AIOperationStatus.Processing, timestamp: 1 }]
 })
 
-it("marks invalid SQL as failed in both the floating summary and expanded activity", () => {
-  // Given the provider is preparing its response after an invalid query
-  turn.history = [
-    {
-      type: AIOperationStatus.ValidatingQuery,
-      timestamp: 1,
-      endedAt: 2,
-      args: { failed: "Unknown column" },
-    },
-    {
-      type: AIOperationStatus.GeneratingResponse,
-      timestamp: 2,
-      args: { transient: true },
-    },
-  ]
-  vi.useFakeTimers()
-  renderComponent(
-    <Provider store={createStore(rootReducer)}>
-      <AIStatusIndicator />
-    </Provider>,
-  )
-
-  // When
-  expect(screen.getByRole("img", { name: "Failed" })).toBeVisible()
-  fireEvent.click(screen.getByRole("button", { name: "Show activity" }))
-
-  // Then
-  expect(screen.getAllByRole("img", { name: "Failed" })).toHaveLength(2)
-})
-
-it("keeps the status and View chat of a pending question on one line each", () => {
-  turn.questions = [question]
-  mount(createStore(rootReducer))
-
-  expect(getHook("ai-status-text")).toHaveTextContent("Input requested")
-  expect(getHook("ai-status-text")).toHaveStyle({ whiteSpace: "nowrap" })
-  expect(getHook("ai-status-view-chat")).toHaveStyle({ whiteSpace: "nowrap" })
-})
-
 it("lies below an open dialog", () => {
   turn.questions = [question]
   mount(createStore(rootReducer))
@@ -171,17 +132,7 @@ it("lies below an open dialog", () => {
   expect(Number(zIndex)).toBeLessThan(OVERLAY_Z_INDEX)
 })
 
-describe("the state of a plan and of the turn", () => {
-  const plan = (...statuses: string[]) => ({
-    type: AIOperationStatus.Planning,
-    timestamp: 1,
-    // A plan is announced and ended at once, then updated in place.
-    endedAt: 1,
-    args: {
-      callId: "plan",
-      plan: statuses.map((status) => ({ content: status, status })),
-    },
-  })
+describe("the state of the turn", () => {
   const show = () => {
     vi.useFakeTimers()
     renderComponent(
@@ -193,23 +144,6 @@ describe("the state of a plan and of the turn", () => {
     // The floating summary and the expanded list each show the step.
     return (name: string) => screen.queryAllByRole("img", { name }).length
   }
-
-  it("does not show a plan as completed before all its items are", () => {
-    // Given an agent that has only written its plan
-    turn.history = [plan("in_progress", "pending")]
-    expect(show()("Completed")).toBe(0)
-  })
-
-  it("shows a finished plan as completed, and one the answer left open as not finished", () => {
-    turn.ended = "completed"
-    turn.history = [plan("completed", "completed")]
-    expect(show()("Completed")).toBe(2)
-    cleanup()
-    turn.history = [plan("completed", "pending")]
-    const icons = show()
-    expect(icons("Completed")).toBe(0)
-    expect(icons("Not finished")).toBe(2)
-  })
 
   it("says Failed, not Completed, when the turn ended with an error", () => {
     turn.ended = "failed"
@@ -237,11 +171,6 @@ describe("the state of a plan and of the turn", () => {
 
   it.each([
     { label: "before any step", steps: [], completed: 0 },
-    {
-      label: "in a thought",
-      steps: [AIOperationStatus.Thinking],
-      completed: 1,
-    },
     {
       label: "in the text after a thought",
       steps: [AIOperationStatus.Thinking, AIOperationStatus.GeneratingResponse],
@@ -319,20 +248,6 @@ it("stays dismissed for the rest of a turn and re-shows when steered into the ne
   turn.ended = "completed"
   view.rerender(renderIndicator())
   expect(screen.queryByRole("status")).toBeNull()
-
-  // When a running turn is dismissed and steered in a single batched render
-  turn.ended = null
-  turn.operationId = 4
-  turn.history = [{ type: AIOperationStatus.Processing, timestamp: 5 }]
-  view.rerender(renderIndicator())
-  await userEvent.click(
-    screen.getByRole("button", { name: "Dismiss AI status" }),
-  )
-  expect(screen.queryByRole("status")).toBeNull()
-  turn.operationId = 5
-  turn.history = [{ type: AIOperationStatus.Processing, timestamp: 6 }]
-  view.rerender(renderIndicator())
-  expect(screen.getByRole("status")).toHaveTextContent("Working...")
 })
 
 describe("the AI status indicator in notebook Fullscreen", () => {

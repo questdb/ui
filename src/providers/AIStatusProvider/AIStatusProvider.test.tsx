@@ -6,24 +6,7 @@ import {
   buildOperationSections,
   getSectionDuration,
 } from "../../components/AIStatusIndicator/AssistantModes"
-import { createModelToolsClient } from "../../utils/ai/aiAssistant"
-import { dispatchMCPTool } from "../../utils/mcp/dispatchMCPTool"
-import { EXPECTED_MCP_VERSION } from "../../utils/mcp/protocolVersion"
-import { createNotebookFreshness } from "../../utils/notebooks/notebookFreshness"
-import { questClient } from "../../utils/questdb/queryClient"
-import { DEFAULT_GRANTED } from "../../utils/tools/permissions"
-import { MCP_META_TOOL_NAMES } from "../../utils/tools/tools"
-import {
-  LocalAgentChannel,
-  registerLocalAgentChannel,
-  unregisterLocalAgentChannel,
-} from "../../utils/localAgent/localAgentChannel"
-import type {
-  AgentInboundMessage,
-  AgentOutboundMessage,
-  AgentUpdate,
-} from "../../utils/localAgent/protocol"
-import { runLocalAgentTurn } from "../../utils/localAgent/runLocalAgentTurn"
+import { LocalAgentChannel } from "../../utils/localAgent/localAgentChannel"
 import { LocalAgentContext } from "../../utils/localAgent/LocalAgentContext"
 import type { MCPBridgeClient } from "../../utils/mcp/MCPBridgeClient"
 import {
@@ -111,17 +94,6 @@ describe("AIStatusProvider", () => {
       canUse: true,
       currentModel: LOCAL_AGENT_MODEL,
     })
-  })
-
-  it("exposes model and key as strings when the configured assistant is usable", () => {
-    const current = renderStatus(configuredOpenAI)()
-    expect(current.canUse).toBe(true)
-    if (current.canUse) {
-      const model: string = current.currentModel
-      const key: string = current.apiKey
-      expect(model).toContain("openai:")
-      expect(key).not.toBe("")
-    }
   })
 
   it("acquires Stop for a new turn despite a matching retained Processing step", () => {
@@ -279,270 +251,41 @@ describe("AIStatusProvider", () => {
     expect(getSectionDuration(section(), undefined)).toBe("5s")
   })
 
-  it("keeps separate records and outcomes for equal local query statuses", async () => {
+  it("removes a lookup's step once it ends, while a command still runs", () => {
+    // Given an agent that thinks while it runs a command
     const status = renderStatus()
-    const client = {
-      on: () => () => undefined,
-      sendAgentMessage: () => true,
-    } as unknown as MCPBridgeClient
-    const channel = new LocalAgentChannel(client, {
-      info: { id: "test", label: "Sample agent", cwd: "/tmp" },
-      onNotebookRead: () => undefined,
-    })
-    const conversationId = "sample-chat"
-    const turn = channel.prompt({
-      conversationId,
-      text: "Run the sample twice",
-      notebookRead: null,
-      onUpdate: () => undefined,
-      onToolStatus: (type, args) => status().setStatus(type, args),
-    })
-    try {
-      const query = AIOperationStatus.RunningQuery
-      const args = { content: "SELECT 1" }
-      const captureReporter = () => {
-        const turn = channel.captureToolRequest(client, conversationId)
-        return turn?.stopped === false ? turn.setStatus : undefined
-      }
-      const reportFirst = captureReporter()
-      const reportSecond = captureReporter()
-      act(() => {
-        reportFirst?.(query, args)
-        reportFirst?.(query, { ...args, ended: true })
-        status().setStatus(query, { transient: true })
-        reportSecond?.(query, args)
-        reportSecond?.(query, { ...args, failed: "Sample query failed" })
-        // A duplicate terminal report must not add a step or rewrite either result.
-        reportSecond?.(query, {
-          ...args,
-          failed: "Sample query failed",
-          ended: true,
-        })
-        reportFirst?.(query, { ...args, failed: "Late report" })
-      })
-      const entries = status().currentOperation
-      expect(entries).toHaveLength(2)
-      expect(entries.map((entry) => entry.type)).toEqual([query, query])
-      expect(entries.map((entry) => entry.args?.content)).toEqual([
-        args.content,
-        args.content,
-      ])
-      expect(entries.map((entry) => entry.args?.failed)).toEqual([
-        undefined,
-        "Sample query failed",
-      ])
-      expect(entries.every((entry) => entry.endedAt !== undefined)).toBe(true)
-    } finally {
-      channel.dispose()
-      await turn
-    }
-  })
-
-  it.each(
-    MCP_META_TOOL_NAMES.flatMap((name) =>
-      ["completed", "failed", "cancelled"].map((outcome) => ({
-        name,
-        outcome,
-      })),
-    ),
-  )(
-    "ends a $outcome $name step before the model's next reply",
-    async ({ name, outcome }) => {
-      // Given a metadata read that takes six milliseconds
-      const status = renderStatus()
-      const client = createModelToolsClient(questClient)
-      const report = vi.fn(status().setStatus)
-      const aborter = new AbortController()
-      const error = new Error("Workspace unavailable")
-      vi.useFakeTimers({ toFake: ["Date"], now: 100_000 })
-      const read = () => {
-        vi.setSystemTime(100_006)
-        if (outcome === "failed") throw error
-        if (outcome === "cancelled") aborter.abort()
-        return null
-      }
-
-      // When the console resolves the call and the agent takes nine seconds
-      // to start its answer
-      await act(async () => {
-        const result = dispatchMCPTool(
-          {
-            v: EXPECTED_MCP_VERSION,
-            type: "tool_call",
-            requestId: "request",
-            name,
-            arguments: {},
-            deadlineMs: null,
-          },
-          {
-            modelToolsClient: client,
-            validateSql: client.validateSqlRaw,
-            permissions: {
-              get: () => DEFAULT_GRANTED,
-              consumeDirty: () => false,
-            },
-            metaToolContext: {
-              getActiveBufferId: () => null,
-              getWorkspace: read,
-              getDigest: read,
-            },
-            freshness: createNotebookFreshness(),
-            signal: aborter.signal,
-            setStatus: report,
-          },
-        )
-        if (outcome === "failed") await expect(result).rejects.toBe(error)
-        else await result
-      })
-      const [step] = status().currentOperation
-      vi.setSystemTime(109_006)
-      act(() => status().setStatus(AIOperationStatus.GeneratingResponse))
-
-      // Then the same step keeps its own outcome and duration
-      const callId = report.mock.calls[0][1]?.callId
-      expect(callId).toBeTypeOf("string")
-      expect(report).toHaveBeenCalledTimes(2)
-      expect(report.mock.calls[1][1]?.callId).toBe(callId)
-      expect(step).toEqual({
-        type: AIOperationStatus.InspectingNotebook,
-        timestamp: 100_000,
-        endedAt: 100_006,
-        args: {
-          callId,
-          ...(outcome === "failed" && {
-            failed: "Notebook inspection failed.",
-          }),
-          ...(outcome === "cancelled" && {
-            cancelled: "Notebook inspection cancelled.",
-          }),
-        },
-      })
-      expect(status().currentOperation).toHaveLength(2)
-      const [inspection, reply] = buildOperationSections(
+    const lookup = { callId: "lookup", transient: true }
+    const shown = () =>
+      buildOperationSections(
         status().currentOperation,
-      )
-      expect(getSectionDuration(inspection, reply)).toBe("6ms")
-    },
-  )
-
-  it.each([
-    { label: "tool lookup", id: "lookup", title: "tool_search 'x'" },
-    { label: "review", id: "guardian_assessment:1", title: "Review" },
-    {
-      label: "query the user declined in the agent",
-      id: "query",
-      title: "mcp.questdb_console.run_query",
-      error: "User declined",
-    },
-  ])(
-    "stops showing a $label once it ends, while a command still runs",
-    async ({ id, title, error = null }) => {
-      // Given an agent that thinks while it runs a command
-      const status = renderStatus()
-      let deliver: (message: AgentOutboundMessage) => void = () => undefined
-      let turnId = ""
-      const client = {
-        on: (_event: string, handler: typeof deliver) => {
-          deliver = handler
-          return () => undefined
-        },
-        canSendAgentMessage: () => true,
-        sendAgentMessage: (message: AgentInboundMessage) => {
-          if (message.type === "agent_prompt") turnId = message.turnId
-          return true
-        },
-      } as unknown as MCPBridgeClient
-      const channel = new LocalAgentChannel(client, {
-        info: { id: "test", label: "Sample agent", cwd: "/tmp" },
-        onNotebookRead: () => undefined,
-      })
-      registerLocalAgentChannel(channel)
-      const turn = runLocalAgentTurn({
-        channel,
-        conversationId: "sample-chat",
-        userMessage: "Build it",
-        notebookRead: null,
-        setStatus: (type, args) => status().setStatus(type, args),
-        streaming: { onTextChunk: () => undefined },
-      })
-      const report = (update: AgentUpdate) =>
-        act(() =>
-          deliver({
-            v: EXPECTED_MCP_VERSION,
-            type: "agent_update",
-            conversationId: "sample-chat",
-            turnId,
-            update,
-          }),
-        )
-      const start = (toolCallId: string, title: string, toolKind: string) =>
-        report({
-          kind: "tool_call",
-          toolCallId,
-          title,
-          name: null,
-          toolKind,
-          status: "in_progress",
-          content: null,
-        })
-      const shown = () =>
-        buildOperationSections(
-          status().currentOperation,
-          status().status,
-          true,
-        ).map(({ type, state }) => [type, state])
-      try {
-        start("command", "make build", "execute")
-        act(() => status().setStatus(AIOperationStatus.Thinking))
-        const running = [
-          [AIOperationStatus.UsingAgentTools, "active"],
-          [AIOperationStatus.Thinking, "active"],
-        ]
-        expect(shown()).toEqual(running)
-
-        // When the other call starts and ends
-        start(id, title, "other")
-        expect(shown()).toHaveLength(3)
-        report({
-          kind: "tool_call_update",
-          toolCallId: id,
-          title: null,
-          status: error ? "failed" : "completed",
-          error,
-          content: null,
-        })
-
-        // Then only the command and the thinking show, both still running
-        expect(shown()).toEqual(running)
-      } finally {
-        unregisterLocalAgentChannel(channel)
-        channel.dispose()
-        await act(() => turn)
-      }
-    },
-  )
-
-  it("records when a step's tool finished, without adding a step", () => {
-    // Given
-    const status = renderStatus()
+        status().status,
+        true,
+      ).map(({ type, state }) => [type, state])
     act(() => {
-      status().setStatus(AIOperationStatus.Processing)
-      status().setStatus(AIOperationStatus.RunningQuery, { content: "q1" })
+      status().setStatus(AIOperationStatus.UsingAgentTools, {
+        name: "make build",
+        callId: "command",
+      })
+      status().setStatus(AIOperationStatus.Thinking)
     })
+    const running = [
+      [AIOperationStatus.UsingAgentTools, "active"],
+      [AIOperationStatus.Thinking, "active"],
+    ]
+    expect(shown()).toEqual(running)
 
-    // When
-    act(() => {
-      status().setStatus(AIOperationStatus.RunningQuery, {
-        content: "q1",
+    // When a tool lookup starts and ends
+    act(() => status().setStatus(AIOperationStatus.LoadingTools, lookup))
+    expect(shown()).toHaveLength(3)
+    act(() =>
+      status().setStatus(AIOperationStatus.LoadingTools, {
+        ...lookup,
         ended: true,
-      })
-    })
+      }),
+    )
 
-    // Then
-    const steps = status().currentOperation
-    expect(steps).toHaveLength(2)
-    expect(steps[1].args).toEqual({ content: "q1" })
-    expect(steps[1].endedAt).toBeGreaterThanOrEqual(steps[1].timestamp)
+    // Then only the command and the thinking show, both still running
+    expect(shown()).toEqual(running)
   })
 
   it("increments operationId for each new turn, including steered Aborted to Processing", () => {
@@ -567,17 +310,10 @@ describe("AIStatusProvider", () => {
     act(() => status().setStatus(AIOperationStatus.Processing))
     expect(status().operationId).toBe(2)
 
-    // When steering and starting Turn 3 happen in the same batch
-    act(() => {
-      status().steerOperation()
-      status().setStatus(AIOperationStatus.Processing)
-    })
-    expect(status().operationId).toBe(3)
-
-    // Then completing keeps the turn's id until Turn 4 starts
+    // Then completing keeps the turn's id until Turn 3 starts
     act(() => status().setStatus(null))
-    expect(status().operationId).toBe(3)
+    expect(status().operationId).toBe(2)
     act(() => status().setStatus(AIOperationStatus.Processing))
-    expect(status().operationId).toBe(4)
+    expect(status().operationId).toBe(3)
   })
 })

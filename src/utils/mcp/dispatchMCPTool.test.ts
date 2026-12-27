@@ -284,6 +284,59 @@ it.each(["get_workspace_state", "get_recent_user_actions"])(
   },
 )
 
+it.each(
+  ["get_workspace_state", "get_recent_user_actions"].flatMap((name) => [
+    { name, ending: "completes", outcome: { ended: true } },
+    {
+      name,
+      ending: "fails",
+      outcome: { failed: "Notebook inspection failed." },
+    },
+    {
+      name,
+      ending: "is cancelled",
+      outcome: { cancelled: "Notebook inspection cancelled." },
+    },
+  ]),
+)(
+  "ends the step of $name with its outcome when it $ending",
+  async ({ name, ending, outcome }) => {
+    // Given a read that ends this way
+    const aborter = new AbortController()
+    const setStatus = vi.fn<
+      Parameters<NonNullable<DispatchContext["setStatus"]>>,
+      void
+    >()
+    const error = new Error("Workspace unavailable")
+    const read = () => {
+      if (ending === "fails") throw error
+      if (ending === "is cancelled") aborter.abort()
+      return null
+    }
+
+    // When
+    const result = dispatchMCPTool(makeCall(name), {
+      ...ctx("fresh", {
+        getActiveBufferId: () => null,
+        getWorkspace: read,
+        getDigest: read,
+      }),
+      signal: aborter.signal,
+      setStatus,
+    })
+    if (ending === "fails") await expect(result).rejects.toBe(error)
+    else await result
+
+    // Then the step that started is the one that ends
+    const callId = setStatus.mock.calls[0][1]?.callId
+    expect(callId).toBeTypeOf("string")
+    expect(setStatus.mock.calls).toEqual([
+      [AIOperationStatus.InspectingNotebook, { callId }],
+      [AIOperationStatus.InspectingNotebook, { callId, ...outcome }],
+    ])
+  },
+)
+
 describe("notebook telemetry before response decoration", () => {
   it("extracts the created ID before adding permission notices and the workspace digest", async () => {
     vi.mocked(mockedDispatchTool).mockResolvedValueOnce({

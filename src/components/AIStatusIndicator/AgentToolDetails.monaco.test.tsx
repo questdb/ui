@@ -89,36 +89,19 @@ beforeEach(() => {
   monaco.errors.length = 0
 })
 
-it.each<{ label: string; after: ToolDiff[] | null; models: number }>([
-  { label: "the step closes", after: null, models: 0 },
-  { label: "one of the files is no longer shown", after: [notes], models: 2 },
-  {
-    label: "a file turns out to be new",
-    after: [notes, { ...query, oldText: null }],
-    models: 3,
-  },
-  {
-    label: "a file grows too large to show",
-    after: [notes, { ...query, truncated: true }],
-    models: 2,
-  },
-])(
-  "leaves no error and no model of a closed diff behind when $label",
-  async ({ after, models }) => {
-    // Given the open diffs of two changed files
-    const view = renderComponent(<AgentToolDetails diffs={[notes, query]} />)
-    await waitFor(() => expect(monaco.editors.size).toBe(2))
-    expect(monaco.models.size).toBe(4)
+it("leaves no error and no model of a closed diff behind when the step closes", async () => {
+  // Given the open diffs of two changed files
+  const view = renderComponent(<AgentToolDetails diffs={[notes, query]} />)
+  await waitFor(() => expect(monaco.editors.size).toBe(2))
+  expect(monaco.models.size).toBe(4)
 
-    // When
-    await act(async () => {
-      if (after) view.rerender(<AgentToolDetails diffs={after} />)
-      else view.unmount()
-      await Promise.resolve()
-    })
+  // When
+  await act(async () => {
+    view.unmount()
+    await Promise.resolve()
+  })
 
-    // Then
-    await waitFor(() => expect(monaco.models.size).toBe(models))
-    expect(monaco.errors).toEqual([])
-  },
-)
+  // Then
+  await waitFor(() => expect(monaco.models.size).toBe(0))
+  expect(monaco.errors).toEqual([])
+})

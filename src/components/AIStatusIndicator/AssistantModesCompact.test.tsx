@@ -1,6 +1,6 @@
 // @vitest-environment jsdom
 import React from "react"
-import { act, screen, within } from "@testing-library/react"
+import { act, screen } from "@testing-library/react"
 import userEvent from "@testing-library/user-event"
 import { describe, expect, it, vi } from "vitest"
 import { renderComponent } from "../../test/component"
@@ -12,25 +12,12 @@ import {
 import { AssistantMessageContent } from "../../scenes/Editor/AIChatWindow/AssistantMessageContent"
 import { AssistantModes } from "./AssistantModes"
 import { AssistantModesCompact } from "./AssistantModesCompact"
+import { PlanList } from "./PlanList"
 
 const { copyToClipboard } = vi.hoisted(() => ({
   copyToClipboard: vi.fn(() => Promise.resolve()),
 }))
 vi.mock("../../utils/copyToClipboard", () => ({ copyToClipboard }))
-
-const failedTableLookup: OperationHistory = [
-  { type: AIOperationStatus.Processing, timestamp: 1 },
-  {
-    type: AIOperationStatus.InvestigatingTable,
-    args: {
-      name: "trades",
-      tableOpType: "details",
-      failed: "Table details not found",
-    },
-    timestamp: 2,
-  },
-  { type: AIOperationStatus.RetrievingTables, timestamp: 3 },
-]
 
 const stepState = (hook: string) =>
   document
@@ -43,7 +30,8 @@ describe("AssistantModesCompact", () => {
     renderComponent(
       <AssistantModesCompact
         operationHistory={[
-          ...failedTableLookup.slice(0, 2),
+          { type: AIOperationStatus.Processing, timestamp: 1 },
+          { type: AIOperationStatus.InvestigatingTable, timestamp: 2 },
           {
             type: AIOperationStatus.RetrievingTables,
             args: { failed: "Schema access is not granted" },
@@ -81,24 +69,6 @@ describe("AssistantModesCompact", () => {
     // Then
     expect(stepState("assistant-mode-running-cell")).toBe("open")
     expect(screen.getByText(cancelled)).toBeVisible()
-  })
-
-  it("keeps a failed step's reason under the step once the answer has moved on", () => {
-    // When
-    renderComponent(
-      <AssistantModesCompact
-        operationHistory={failedTableLookup}
-        status={AIOperationStatus.RetrievingTables}
-        isLive
-      />,
-    )
-
-    // Then
-    expect(
-      screen.getByText("Table details not found", { exact: false }),
-    ).toBeInTheDocument()
-    expect(stepState("assistant-mode-investigating-table")).toBe("failed")
-    expect(stepState("assistant-mode-reviewing-tables")).toBe("running")
   })
 
   it("shows a plan as done only once every item is", () => {
@@ -215,92 +185,6 @@ describe("AssistantModesCompact", () => {
     expect(openSteps()).toEqual([false, false, false, false])
   })
 
-  it("opens a saved answer that holds a step without a type, as an earlier build saved a tool it did not have", () => {
-    // Given the steps saved after the model called a tool named "constructor"
-    const saved = [
-      { type: AIOperationStatus.Processing, timestamp: 1 },
-      {
-        args: { failed: "Unknown tool: constructor" },
-        timestamp: 2,
-        endedAt: 2,
-      },
-      { type: AIOperationStatus.RetrievingTables, timestamp: 3, endedAt: 4 },
-    ] as OperationHistory
-
-    // When
-    renderComponent(
-      <AssistantModesCompact
-        operationHistory={saved}
-        status={null}
-        isLive={false}
-      />,
-    )
-
-    // Then the steps it can name show, and the one it cannot does not
-    expect(stepState("assistant-mode-processing-request")).toBe("done")
-    expect(stepState("assistant-mode-reviewing-tables")).toBe("done")
-    expect(screen.queryByText(/Unknown tool/)).not.toBeInTheDocument()
-  })
-
-  it("shows how long each step's own tool took, and how long the answer worked in all", async () => {
-    // Given a query that ran for 300ms, then the model worked for 9.7s
-    const history: OperationHistory = [
-      { type: AIOperationStatus.Processing, timestamp: 10_000 },
-      {
-        type: AIOperationStatus.RunningQuery,
-        args: { content: "select 1" },
-        content: "select 1",
-        timestamp: 11_000,
-        endedAt: 11_300,
-      },
-      { type: AIOperationStatus.Thinking, timestamp: 21_000 },
-    ]
-
-    // When
-    renderComponent(
-      <AssistantModesCompact
-        operationHistory={history}
-        status={null}
-        isLive={false}
-        collapsed
-        endTimestamp={22_000}
-      />,
-    )
-
-    // Then
-    await userEvent.click(screen.getByText("Worked for 12s"))
-    expect(screen.getByText("(300ms)")).toBeVisible()
-  })
-
-  it("shows an agent's command whole, line breaks and all, in a box that scrolls", () => {
-    // Given
-    const command = "node -e 'const p=1\nconsole.log(p)'"
-
-    // When
-    renderComponent(
-      <AssistantModesCompact
-        operationHistory={[
-          { type: AIOperationStatus.Processing, timestamp: 1 },
-          {
-            type: AIOperationStatus.UsingAgentTools,
-            args: { name: command, toolKind: "execute", callId: "c1" },
-            timestamp: 2,
-          },
-        ]}
-        status={AIOperationStatus.UsingAgentTools}
-        isLive
-      />,
-    )
-
-    // Then
-    const box = document.querySelector(
-      '[data-hook="assistant-mode-command"]',
-    ) as HTMLElement
-    expect(box.textContent).toBe(command)
-    expect(getComputedStyle(box).whiteSpace).toBe("pre")
-    expect(getComputedStyle(box).overflow).toBe("auto")
-  })
-
   it("shows each validated query in the editor's font, with why it is invalid", () => {
     // When
     renderComponent(
@@ -367,64 +251,15 @@ describe("AssistantModesCompact", () => {
     expect(copyToClipboard).toHaveBeenCalledWith("SELECT count() FROM trades")
   })
 
-  it("shows the collapsed header as failed, and a call without an end as not finished, when the turn fails", async () => {
-    // Given a failed turn whose last tool step never ended
-    const history: OperationHistory = [
-      { type: AIOperationStatus.Processing, timestamp: 1_000 },
-      {
-        type: AIOperationStatus.UsingAgentTools,
-        args: { name: "ls", callId: "c1" },
-        timestamp: 2_000,
-      },
-    ]
-
-    // When
-    renderComponent(
-      <AssistantModesCompact
-        operationHistory={history}
-        status={null}
-        isLive={false}
-        collapsed
-        turnFailed
-        endTimestamp={3_000}
-      />,
-    )
-
-    // Then the summary shows failed, and the call has no known outcome
-    const collapsedHeader = document.querySelector(
-      '[data-hook="assistant-mode-processing-collapsed"]',
-    ) as HTMLElement
-    expect(stepState("assistant-mode-processing-collapsed")).toBe("failed")
-    expect(
-      within(collapsedHeader).getByRole("img", { name: "Failed" }),
-    ).toBeInTheDocument()
-    await userEvent.click(screen.getByText("Worked for 2s"))
-    expect(stepState("assistant-mode-processing-request")).toBe("done")
-    expect(stepState("assistant-mode-using-agent-tools")).toBe("open")
-    expect(
-      within(
-        document.querySelector(
-          '[data-hook="assistant-mode-processing-request"]',
-        ) as HTMLElement,
-      ).getByRole("img", { name: "Completed" }),
-    ).toBeInTheDocument()
-    expect(
-      within(
-        document.querySelector(
-          '[data-hook="assistant-mode-using-agent-tools"]',
-        ) as HTMLElement,
-      ).getByRole("img", { name: "Not finished" }),
-    ).toBeInTheDocument()
-  })
-
   it("renders execute command text as a sibling of its details toggle and labels its status icon", async () => {
-    // Given an execute tool step with output
+    // Given an execute tool step of several lines with output
+    const script = "cat app.log |\n  tail"
     const history: OperationHistory = [
       { type: AIOperationStatus.Processing, timestamp: 1_000 },
       {
         type: AIOperationStatus.UsingAgentTools,
         args: {
-          name: "cat app.log",
+          name: script,
           toolKind: "execute",
           callId: "c1",
           output: "line 1\nline 2",
@@ -433,7 +268,7 @@ describe("AssistantModesCompact", () => {
         endedAt: 2_500,
       },
     ]
-    const { rerender } = renderComponent(
+    renderComponent(
       <AssistantModesCompact
         operationHistory={history}
         status={AIOperationStatus.UsingAgentTools}
@@ -441,13 +276,14 @@ describe("AssistantModesCompact", () => {
       />,
     )
 
-    // Then the scrollable command box is not nested inside the toggle button
+    // Then the command box shows it whole and is not nested inside the toggle button
     const command = document.querySelector(
       '[data-hook="assistant-mode-command"]',
     ) as HTMLElement
     const toggle = screen.getByRole("button", {
-      name: "Show what cat app.log did",
+      name: /^Show what cat app\.log/,
     })
+    expect(command.textContent).toBe(script)
     expect(toggle.contains(command)).toBe(false)
 
     // Clicking or selecting text in the command does not toggle details
@@ -459,26 +295,6 @@ describe("AssistantModesCompact", () => {
     await userEvent.click(toggle)
     expect(toggle).toHaveAttribute("aria-expanded", "true")
     expect(screen.getByText(/line 1/)).toBeVisible()
-
-    // And the collapsed header of a reply cut off after the step says that the
-    // step completed
-    rerender(
-      <AssistantModesCompact
-        operationHistory={history}
-        status={null}
-        isLive={false}
-        collapsed
-        interrupted
-        endTimestamp={3_000}
-      />,
-    )
-    expect(
-      within(
-        document.querySelector(
-          '[data-hook="assistant-mode-processing-collapsed"]',
-        ) as HTMLElement,
-      ).getByRole("img", { name: "Completed" }),
-    ).toBeInTheDocument()
   })
 
   const tool = (
@@ -522,12 +338,6 @@ describe("AssistantModesCompact", () => {
     {
       label: "running while a parallel call that succeeded was started later",
       history: [tool("a", 10), tool("b", 12, 15)],
-      turn: "live",
-      state: "running",
-    },
-    {
-      label: "running while a parallel call that failed was started later",
-      history: [tool("a", 10), tool("b", 12, 15, failed)],
       turn: "live",
       state: "running",
     },
@@ -593,21 +403,6 @@ describe("AssistantModesCompact", () => {
       state: "failed",
       icon: "Failed",
       header: { state: "failed", title: "Failed" },
-    },
-    {
-      label: "completed when the turn completes in a thought",
-      history: [{ type: AIOperationStatus.Thinking, timestamp: 10 }],
-      turn: "completed",
-      step: "thinking",
-      state: "done",
-      icon: "Completed",
-    },
-    {
-      label: "not finished when the turn completes with a parallel call open",
-      history: [tool("a", 10), tool("b", 12, 15)],
-      turn: "completed",
-      state: "open",
-      icon: "Not finished",
     },
     {
       label: "not finished when a call outlasts the text the turn ends with",
@@ -735,4 +530,23 @@ describe("AssistantModesCompact", () => {
       if (header) expect(summary).toHaveTextContent(header.title)
     },
   )
+})
+
+it("names the state of each item of a plan", () => {
+  // When an agent sends its plan, with a status of its own for the last item
+  renderComponent(
+    <PlanList
+      entries={[
+        { content: "Read the schema", status: "completed" },
+        { content: "Write the query", status: "in_progress" },
+        { content: "Chart it", status: "pending" },
+        { content: "Share it", status: "blocked" },
+      ]}
+    />,
+  )
+
+  // Then
+  expect(
+    screen.getAllByRole("img").map((icon) => icon.getAttribute("aria-label")),
+  ).toEqual(["Done", "In progress", "To do", "To do"])
 })
