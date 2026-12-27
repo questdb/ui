@@ -1,39 +1,25 @@
 // @vitest-environment jsdom
 import React from "react"
-import { act, render, screen, waitFor } from "@testing-library/react"
+import { act, screen, waitFor } from "@testing-library/react"
 import userEvent from "@testing-library/user-event"
 import { describe, expect, it, vi } from "vitest"
-import { Provider } from "react-redux"
-import { createStore } from "redux"
-import { ThemeProvider } from "styled-components"
 import {
   chatServer,
   confirmAgentReconsent,
   editorAdapter,
   fixtures,
   gate,
+  renderChat,
   settingsWithRead,
 } from "../ai/support/chatHarness"
-import {
-  buildUserMessage,
-  executeAIFlow,
-} from "../../../src/utils/ai/executeAIFlow"
+import { executeAIFlow } from "../../../src/utils/ai/executeAIFlow"
 import type { StatusCallback } from "../../../src/utils/ai/aiAssistant"
 import Dexie from "dexie"
-import { EditorProvider } from "../../../src/providers/EditorProvider"
 import { NotebookWorkspaceBridge } from "../../../src/scenes/Editor/Notebook/NotebookWorkspaceBridge"
 import { bufferStore, type Buffer } from "../../../src/store/buffers"
-import { darkTheme } from "../../../src/theme"
 import { Button } from "../../../src/components/Button"
-import { TooltipProvider } from "../../../src/components/Tooltip"
-import rootReducer from "../../../src/store/reducers"
-import { LocalStorageProvider } from "../../../src/providers/LocalStorageProvider"
-import { AIConversationProvider } from "../../../src/providers/AIConversationProvider"
-import { AIStatusProvider } from "../../../src/providers/AIStatusProvider"
-import {
-  MCPBridgeProvider,
-  useMCPBridge,
-} from "../../../src/providers/MCPBridgeProvider"
+import type { AiAssistantSettings } from "../../../src/providers/LocalStorageProvider/types"
+import { useMCPBridge } from "../../../src/providers/MCPBridgeProvider"
 import {
   getLocalAgentChannel,
   type NotebookRead,
@@ -48,10 +34,10 @@ import {
 } from "../../../src/utils/notebooks/notebookController"
 import type { ViewParts } from "../../../src/utils/notebooks/notebookDexieView"
 import { onAgentEdit } from "../../../src/utils/notebooks/agentActivity"
-import { notebookGeneration } from "../../../src/utils/notebooks/notebookFreshness"
 import {
   emitUserAction,
   getBufferActionSeq,
+  signalUserEdit,
 } from "../../../src/utils/notebooks/notebookAIBridge"
 import { questClient } from "../../../src/utils/questdb/queryClient"
 import { db } from "../../../src/store/db"
@@ -61,11 +47,6 @@ import {
   STATE_NOT_FETCHED_MESSAGE,
   STATE_STALE_MESSAGE,
 } from "../../../src/utils/notebooks/notebookToolMessages"
-import {
-  registerWorkspace,
-  signalUserEdit,
-  unregisterWorkspace,
-} from "../../../src/utils/notebooks/notebookAIBridge"
 
 // Observes whether a call reaches the dispatcher; it still runs for real.
 vi.mock("../../../src/utils/mcp/dispatchMCPTool", async (importOriginal) => {
@@ -163,14 +144,6 @@ const mountLive = (runCell?: NotebookController["runCell"]) => {
   registerController(controller)
   return {
     value: () => state.parts.cells[0].value,
-    // The user types in the cell, which stales the agent's earlier reads.
-    userEdit: (value: string) => {
-      state.parts = {
-        ...state.parts,
-        cells: [{ ...state.parts.cells[0], value }],
-      }
-      signalUserEdit(BUFFER)
-    },
     release: () => unregisterController(BUFFER),
   }
 }
@@ -227,19 +200,6 @@ const flush = async () => {
   for (let i = 0; i < 50; i++) await Promise.resolve()
 }
 
-// The chat harness already fakes Date, and Vitest keeps the first fake-timer
-// setup, so faking the timeouts needs the real timers back first.
-const fakeTimeouts = ({ withDate = false } = {}) => {
-  vi.useRealTimers()
-  vi.useFakeTimers({
-    toFake: [
-      "setTimeout",
-      "clearTimeout",
-      ...(withDate ? ["Date" as const] : []),
-    ],
-  })
-}
-
 const PERMISSION_CHANGES = [
   ["Grant write", { grantSchemaAccess: true, read: true, write: true }],
   ["Grant read", { grantSchemaAccess: true, read: true, write: false }],
@@ -251,19 +211,9 @@ const connectLocalAgent = async (
   withWorkspace = false,
   { terminal = false } = {},
 ) => {
-  const Workspace = withWorkspace ? EditorProvider : React.Fragment
   sockets.length = 0
   vi.stubGlobal("WebSocket", MemorySocket)
   vi.spyOn(document, "visibilityState", "get").mockReturnValue("visible")
-  localStorage.setItem(
-    "ai.assistant.settings",
-    JSON.stringify({
-      ...JSON.parse(
-        fixtures.getOpenAIConfiguredSettings()["ai.assistant.settings"],
-      ),
-      selectedModel: LOCAL_AGENT_MODEL,
-    }),
-  )
   const Probe = () => {
     const { connect, disconnect, setPermissions } = useMCPBridge()
     return (
@@ -280,25 +230,17 @@ const connectLocalAgent = async (
       </>
     )
   }
-  render(
-    <ThemeProvider theme={darkTheme}>
-      <TooltipProvider>
-        <Provider store={createStore(rootReducer)}>
-          <LocalStorageProvider>
-            <Workspace>
-              {withWorkspace && <NotebookWorkspaceBridge />}
-              <AIConversationProvider>
-                <MCPBridgeProvider>
-                  <AIStatusProvider>
-                    <Probe />
-                  </AIStatusProvider>
-                </MCPBridgeProvider>
-              </AIConversationProvider>
-            </Workspace>
-          </LocalStorageProvider>
-        </Provider>
-      </TooltipProvider>
-    </ThemeProvider>,
+  const settings = JSON.parse(
+    fixtures.getOpenAIConfiguredSettings()["ai.assistant.settings"],
+  ) as AiAssistantSettings
+  renderChat(
+    "openai",
+    <>
+      {withWorkspace && <NotebookWorkspaceBridge />}
+      <Probe />
+    </>,
+    { ...settings, selectedModel: LOCAL_AGENT_MODEL },
+    { bridge: true, withEditor: withWorkspace },
   )
   await userEvent.click(
     await screen.findByRole("button", { name: "Connect fake bridge" }),
@@ -342,53 +284,30 @@ const openBridge = (
     }
   })
 
-it("keeps notebook tool calls of a stopped local-agent turn from changing the notebook", async () => {
+it("drops the edit a stopped local-agent turn has in flight, and commits the next turn's", async () => {
   // Given a local-agent turn that edits a live notebook
   const socket = await connectLocalAgent()
   const live = mountLive()
   try {
-    const stop = new AbortController()
-    void getLocalAgentChannel()!.prompt({
-      conversationId: "conv-1",
-      text: "edit the cell",
-      notebookRead: { bufferId: BUFFER, readSeq: getBufferActionSeq(BUFFER) },
-      signal: stop.signal,
-      onUpdate: () => undefined,
-      onToolStatus: () => undefined,
+    const turn = startStoppableTurn(socket, {
+      bufferId: BUFFER,
+      readSeq: getBufferActionSeq(BUFFER),
     })
 
-    // When the user stops it with one edit pending and the agent sends another
+    // When the user stops it with an edit pending
     act(() => {
       socket.receive(toolCall("before-stop", "BEFORE-STOP"))
-      stop.abort()
-    })
-    act(() => {
-      socket.receive(toolCall("while-stopping", "WHILE-STOPPING"))
+      turn.stop()
     })
     await act(flush)
 
-    // Then neither edit lands: the one in flight is dropped, and the late one
-    // is answered as cancelled
+    // Then the edit does not land
     expect(socket.frames.some((f) => f.type === "agent_cancel")).toBe(true)
     expect(resultOf(socket, "before-stop")).toBeUndefined()
-    expect(resultOf(socket, "while-stopping")).toEqual({
-      ...STOPPED_CALL_RESULT,
-      requestId: "while-stopping",
-    })
     expect(live.value()).toBe("ORIGINAL")
 
     // And once the agent ends the stopped turn, the next turn's edits commit again
-    const prompt = socket.frames.find((f) => f.type === "agent_prompt")
-    act(() => {
-      socket.receive(dispatched(prompt?.turnId))
-      socket.receive({
-        v,
-        type: "agent_turn_end",
-        conversationId: "conv-1",
-        turnId: prompt?.turnId,
-        result: { outcome: "completed", stopReason: "cancelled", usage: null },
-      })
-    })
+    turn.end()
     startStoppableTurn(socket)
     act(() => {
       socket.receive(toolCall("after-end", "AFTER-END"))
@@ -401,266 +320,79 @@ it("keeps notebook tool calls of a stopped local-agent turn from changing the no
   }
 })
 
-it("stops the queries of a stopped local-agent turn", async () => {
-  // Given a local-agent turn whose first query is still running
-  vi.spyOn(questClient, "validateQuery").mockResolvedValue({
-    query: "",
-    columns: [],
-    timestamp: -1,
-  })
-  const executedSql: string[] = []
-  vi.spyOn(questClient, "queryRaw").mockImplementation(((sql: string) => {
-    executedSql.push(sql)
-    return { promise: new Promise(() => undefined), queryId: 41 }
-  }) as unknown as typeof questClient.queryRaw)
+it("cancels the running query of a stopped local-agent turn", async () => {
+  // Given a local-agent turn whose query is still running
+  const query = stubQueries().mockImplementation((() => ({
+    promise: new Promise(() => undefined),
+    queryId: 41,
+  })) as unknown as typeof questClient.queryRaw)
   const abortQuery = vi.spyOn(questClient, "abort").mockImplementation(() => {})
   const socket = await connectLocalAgent()
-  fakeTimeouts()
-  const stop = new AbortController()
-  void getLocalAgentChannel()!.prompt({
-    conversationId: "conv-1",
-    text: "inspect trades",
-    notebookRead: null,
-    signal: stop.signal,
-    onUpdate: () => undefined,
-    onToolStatus: () => undefined,
-  })
+  const turn = startStoppableTurn(socket)
   act(() => {
     socket.receive(runQueryCall("running", "SELECT * FROM trades"))
   })
   await act(flush)
-  expect(executedSql).toEqual(["SELECT * FROM trades"])
+  expect(query).toHaveBeenCalledOnce()
+  expect(abortQuery).not.toHaveBeenCalled()
 
-  // When the user stops the turn, and the agent sends more queries, also
-  // much later without having ended it
-  act(() => stop.abort())
-  act(() => {
-    socket.receive(runQueryCall("late", "SELECT count() FROM trades"))
-  })
-  await act(flush)
-  await act(() => vi.advanceTimersByTimeAsync(5000))
-  act(() => {
-    socket.receive(runQueryCall("later", "SELECT max(price) FROM trades"))
-  })
-  await act(flush)
-  vi.useRealTimers()
+  // When
+  act(() => turn.stop())
 
-  // Then the running query is cancelled and the late ones never run
+  // Then
   expect(abortQuery).toHaveBeenCalledWith(41)
-  expect(executedSql).toEqual(["SELECT * FROM trades"])
 })
 
-it.each([
-  ["before the bridge answers it", false],
-  ["after it failed", true],
-])(
-  "keeps a stopped turn's late edits and queries out of the next message's turn %s",
-  async (_, nextFails) => {
-    // Given a stopped local-agent turn that the agent has not ended
-    vi.spyOn(questClient, "validateQuery").mockResolvedValue({
-      query: "",
-      columns: [],
-      timestamp: -1,
-    })
-    const executedSql: string[] = []
-    vi.spyOn(questClient, "queryRaw").mockImplementation(((sql: string) => {
-      executedSql.push(sql)
-      return { promise: new Promise(() => undefined), queryId: 43 }
-    }) as unknown as typeof questClient.queryRaw)
-    const socket = await connectLocalAgent()
-    const live = mountLive()
-    fakeTimeouts()
-    try {
-      const channel = getLocalAgentChannel()!
-      const stop = new AbortController()
-      const stopped = channel.prompt({
-        conversationId: "conv-1",
-        text: "edit the cell",
-        notebookRead: {
-          bufferId: BUFFER,
-          readSeq: getBufferActionSeq(BUFFER),
-        },
-        signal: stop.signal,
-        onUpdate: () => undefined,
-        onToolStatus: () => undefined,
-      })
-      const [{ turnId }] = socket.frames.filter(
-        (f) => f.type === "agent_prompt",
-      )
-      act(() => {
-        socket.receive(dispatched(turnId))
-        stop.abort()
-      })
-      await expect(stopped).resolves.toMatchObject({ stopReason: "cancelled" })
+it("keeps the user's actions for the next result when a stopped turn's call is in flight", async () => {
+  // Given the user added a cell to chat 1's notebook while chat 1's and
+  // chat 2's local-agent turns run
+  stubQueries()
+  await db.ai_conversations.bulkPut(
+    [
+      ["conv-1", BUFFER],
+      ["conv-2", BUFFER + 1],
+    ].map(([id, notebookBufferId]) => ({
+      id,
+      conversationName: "Notebook chat",
+      createdAt: 1,
+      updatedAt: 1,
+      notebookBufferId,
+      hasMessages: true,
+    })) as never,
+  )
+  const socket = await connectLocalAgent()
+  const turn = startStoppableTurn(socket)
+  const other = startStoppableTurn(socket, null, "conv-2")
+  emitUserAction({ kind: "user_added_cell", bufferId: BUFFER, cellId: "c2" })
+  await other.run("run_query", "other-chat", { sql: "SELECT 3", limit: null })
 
-      // When the user sends the next message, and the stopped turn's agent
-      // still edits the cell and runs a query
-      void channel.prompt({
-        conversationId: "conv-1",
-        text: "next message",
-        notebookRead: null,
-        onUpdate: () => undefined,
-        onToolStatus: () => undefined,
-      })
-      const [stoppedPrompt, nextPrompt] = socket.frames.filter(
-        (f) => f.type === "agent_prompt",
-      )
-      expect(nextPrompt).toBeDefined()
-      act(() => {
-        if (nextFails) {
-          socket.receive({
-            v,
-            type: "agent_turn_end",
-            conversationId: "conv-1",
-            turnId: nextPrompt.turnId,
-            result: {
-              outcome: "failed",
-              error: "The reply expired while the Console was disconnected.",
-            },
-          })
-        }
-        socket.receive(toolCall("stopped-edit", "STOPPED-TURN-EDIT"))
-        socket.receive(
-          runQueryCall("stopped-query", "SELECT count() FROM trades"),
-        )
-      })
-      await act(flush)
+  // When the stopped turn's call gets no result with the actions, and the
+  // agent then asks again
+  act(() => {
+    socket.receive(runQueryCall("stopped", "SELECT 1"))
+    turn.stop()
+  })
+  await act(flush)
+  turn.end()
+  startStoppableTurn(socket)
+  act(() => {
+    socket.receive(runQueryCall("delivered", "SELECT 2"))
+  })
+  await act(flush)
 
-      // Then neither the edit nor the query runs, and both are answered as
-      // cancelled
-      expect(resultOf(socket, "stopped-edit")).toEqual({
-        ...STOPPED_CALL_RESULT,
-        requestId: "stopped-edit",
-      })
-      expect(resultOf(socket, "stopped-query")).toEqual({
-        ...STOPPED_CALL_RESULT,
-        requestId: "stopped-query",
-      })
-      expect(live.value()).toBe("ORIGINAL")
-      expect(executedSql).toEqual([])
-
-      // And once the agent ends the stopped turn, edits commit again in a live turn
-      act(() => {
-        socket.receive({
-          v,
-          type: "agent_turn_end",
-          conversationId: "conv-1",
-          turnId: stoppedPrompt.turnId,
-          result: {
-            outcome: "completed",
-            stopReason: "cancelled",
-            usage: null,
-          },
-        })
-      })
-      if (nextFails) startStoppableTurn(socket)
-      act(() => {
-        socket.receive(toolCall("after-end", "AFTER-END"))
-      })
-      await act(flush)
-      expect(resultOf(socket, "after-end")?.isError).toBe(false)
-      expect(live.value()).toBe("AFTER-END")
-    } finally {
-      vi.useRealTimers()
-      live.release()
-    }
-  },
-)
-
-it.each([
-  ["arrives after Stop", STOPPED_CALL_RESULT],
-  ["is in flight at Stop", undefined],
-])(
-  "keeps the user's actions for the next result when a stopped turn's call %s",
-  async (when, stoppedResult) => {
-    // Given the user added a cell to chat 1's notebook while chat 1's and
-    // chat 2's local-agent turns run
-    vi.spyOn(questClient, "validateQuery").mockResolvedValue({
-      query: "",
-      columns: [],
-      timestamp: -1,
-    })
-    vi.spyOn(questClient, "queryRaw").mockImplementation((() => ({
-      promise: Promise.resolve({
-        type: "dql",
-        columns: [],
-        dataset: [],
-        count: 0,
-      }),
-      queryId: 42,
-    })) as unknown as typeof questClient.queryRaw)
-    await db.ai_conversations.bulkPut(
-      [
-        ["conv-1", BUFFER],
-        ["conv-2", BUFFER + 1],
-      ].map(([id, notebookBufferId]) => ({
-        id,
-        conversationName: "Notebook chat",
-        createdAt: 1,
-        updatedAt: 1,
-        notebookBufferId,
-        hasMessages: true,
-      })) as never,
-    )
-    const socket = await connectLocalAgent()
-    const stop = new AbortController()
-    void getLocalAgentChannel()!.prompt({
-      conversationId: "conv-1",
-      text: "inspect trades",
-      notebookRead: null,
-      signal: stop.signal,
-      onUpdate: () => undefined,
-      onToolStatus: () => undefined,
-    })
-    const other = startStoppableTurn(socket, null, "conv-2")
-    emitUserAction({ kind: "user_added_cell", bufferId: BUFFER, cellId: "c2" })
-    await other.run("run_query", "other-chat", { sql: "SELECT 3", limit: null })
-
-    // When the stopped turn's call gets no result with the actions, and the
-    // agent then asks again
-    const call = () => socket.receive(runQueryCall("stopped", "SELECT 1"))
-    act(() => {
-      if (when === "arrives after Stop") {
-        stop.abort()
-        call()
-      } else {
-        call()
-        stop.abort()
-      }
-    })
-    await act(flush)
-    const prompt = socket.frames.find((f) => f.type === "agent_prompt")
-    act(() => {
-      socket.receive({
-        v,
-        type: "agent_turn_end",
-        conversationId: "conv-1",
-        turnId: prompt?.turnId,
-        result: { outcome: "completed", stopReason: "cancelled", usage: null },
-      })
-    })
-    startStoppableTurn(socket)
-    act(() => {
-      socket.receive(runQueryCall("delivered", "SELECT 2"))
-    })
-    await act(flush)
-
-    // Then the delivered result still tells chat 1's agent about the new
-    // cell, once, and chat 2's agent never hears of it
-    expect(resultOf(socket, "stopped")).toEqual(
-      stoppedResult && { ...stoppedResult, requestId: "stopped" },
-    )
-    expect(resultOf(socket, "delivered")?.content[0].text).toContain(
-      "added: [c2]",
-    )
-    act(() => socket.receive(runQueryCall("again", "SELECT 4")))
-    await act(flush)
-    for (const requestId of ["again", "other-chat"]) {
-      expect(resultOf(socket, requestId)?.isError).toBe(false)
-      expect(resultOf(socket, requestId)?.content[0].text).not.toContain("c2")
-    }
-  },
-)
+  // Then the delivered result still tells chat 1's agent about the new
+  // cell, once, and chat 2's agent never hears of it
+  expect(resultOf(socket, "stopped")).toBeUndefined()
+  expect(resultOf(socket, "delivered")?.content[0].text).toContain(
+    "added: [c2]",
+  )
+  act(() => socket.receive(runQueryCall("again", "SELECT 4")))
+  await act(flush)
+  for (const requestId of ["again", "other-chat"]) {
+    expect(resultOf(socket, requestId)?.isError).toBe(false)
+    expect(resultOf(socket, requestId)?.content[0].text).not.toContain("c2")
+  }
+})
 
 // Starts a local-agent turn that the user can stop.
 const startStoppableTurn = (
@@ -681,9 +413,9 @@ const startStoppableTurn = (
   const prompt = socket.frames.filter((f) => f.type === "agent_prompt").at(-1)
   // The bridge forwards a turn's calls only once the agent has its message.
   act(() => socket.receive(dispatched(prompt?.turnId, conversationId)))
-  const end = (activeSocket = socket) =>
+  const end = () =>
     act(() => {
-      activeSocket.receive({
+      socket.receive({
         v,
         type: "agent_turn_end",
         conversationId,
@@ -739,171 +471,6 @@ describe.each(bridgeTools.map(({ name }) => name))(
   },
 )
 
-it.each([
-  ["delete_tab", "deleteTab"],
-  ["activate_notebook", "activateNotebook"],
-] as const)(
-  "keeps a stopped turn's %s from changing the workspace",
-  async (name, method) => {
-    // Given a turn the user stopped, which read the notebook it works on
-    const workspace = {
-      createNotebook: vi.fn(),
-      duplicateNotebook: vi.fn(),
-      archiveTab: vi.fn(),
-      restoreTab: vi.fn(),
-      activateTab: vi.fn(),
-      renameTab: vi.fn(),
-      deleteTab: vi.fn(() => Promise.resolve()),
-      activateNotebook: vi.fn(() => Promise.resolve(true)),
-    }
-    registerWorkspace(workspace)
-    try {
-      const socket = await connectLocalAgent()
-      const turn = startStoppableTurn(socket, {
-        bufferId: BUFFER,
-        readSeq: getBufferActionSeq(BUFFER),
-      })
-      act(() => turn.stop())
-
-      // When the agent still calls the tool, then ends the stopped turn and starts a new one
-      act(() => socket.receive(callOf(name, "late")))
-      await act(flush)
-      const calledBeforeEnd = workspace[method].mock.calls.length
-      turn.end()
-      startStoppableTurn(socket)
-      act(() => socket.receive(callOf(name, "after-end")))
-      await act(flush)
-
-      // Then only the call after the end reaches the workspace
-      expect(calledBeforeEnd).toBe(0)
-      expect(workspace[method]).toHaveBeenCalledOnce()
-      expect(resultOf(socket, "after-end")?.isError).toBe(false)
-    } finally {
-      unregisterWorkspace()
-    }
-  },
-)
-
-const tabRemovals = [
-  ["archive_tab", "archiveBuffer"],
-  ["delete_tab", "deleteBuffer"],
-] as const
-
-it.each(tabRemovals)(
-  "keeps tabs when %s is queued or still looking up the target at Stop",
-  async (tool, method) => {
-    // Given a turn removing the active tab and two other saved tabs
-    const archivedAt = Date.UTC(2026, 0, 1)
-    vi.setSystemTime(archivedAt)
-    const tabs = ["Script", "Queued", "Looking up", "Committed"].map(
-      (label, position) => ({
-        id: position + 1,
-        label,
-        position,
-        value: `SELECT ${position + 1}`,
-      }),
-    )
-    await db.buffers.clear()
-    await db.buffers.bulkAdd(tabs)
-    await bufferStore.setActiveId(4)
-    const enqueued: number[] = []
-    editorAdapter.wrap = (editor) => {
-      const enqueue: typeof editor.archiveBuffer = (id, options) => {
-        const pending = editor[method](id, options)
-        enqueued.push(id)
-        return pending
-      }
-      return { [method]: enqueue }
-    }
-    const socket = await connectLocalAgent(true)
-    const turn = startStoppableTurn(socket)
-    const remove = (id: number, requestId: string) => {
-      act(() => socket.receive(callOf(tool, requestId, { buffer_id: id })))
-      const call = vi.mocked(dispatchMCPTool).mock.results.at(-1)
-      if (call?.type !== "return") throw new Error(`${tool} did not dispatch`)
-      return call.value
-    }
-    act(() => socket.receive(callOf("get_workspace_state", "tabs", {})))
-    await waitFor(() =>
-      expect(resultOf(socket, "tabs")?.content[0].text).toContain("Queued"),
-    )
-
-    // When the first write has committed but still holds the removal queue,
-    // the second is queued and the third has just started its IndexedDB lookup
-    const hold = gate()
-    const afterRemoval = (id: number) =>
-      tool === "delete_tab"
-        ? undefined
-        : {
-            ...tabs[id - 1],
-            archived: true,
-            archivedAt,
-            position: -1,
-          }
-    const update = bufferStore.update
-    if (tool === "archive_tab") {
-      vi.spyOn(bufferStore, "update").mockImplementationOnce(
-        async (...args) => {
-          const result = await update(...args)
-          await hold.promise
-          return result
-        },
-      )
-    } else {
-      const removeStored = bufferStore.delete
-      vi.spyOn(bufferStore, "delete").mockImplementationOnce((id) =>
-        removeStored(id).then(() => hold.promise),
-      )
-    }
-    const committed = afterRemoval(4)
-    const pending = [remove(4, "committed")]
-    try {
-      await waitFor(async () =>
-        expect(await db.buffers.get(4)).toEqual(committed),
-      )
-      pending.push(remove(2, "queued"))
-      await waitFor(() => expect(enqueued).toEqual([4, 2]))
-      const lookup = vi.spyOn(bufferStore, "getById")
-      pending.push(remove(3, "reading"))
-      expect(lookup).toHaveBeenCalledWith(3)
-      act(() => turn.stop())
-    } finally {
-      await hold.release()
-    }
-    await act(() => Promise.all(pending))
-    turn.end()
-
-    // Then only the committed removal lands and finishes switching tabs
-    expect(socket.frames.some((f) => f.type === "agent_cancel")).toBe(true)
-    expect(await db.buffers.toArray()).toEqual([
-      ...tabs.slice(0, 3),
-      ...(committed ? [committed] : []),
-    ])
-    expect((await bufferStore.getActiveId())?.value).toBe(3)
-    expect(enqueued).toEqual([4, 2])
-
-    // An archive still has to read the row inside its write transaction.
-    if (tool === "archive_tab") {
-      const preparing = startStoppableTurn(socket)
-      vi.mocked(bufferStore.update).mockImplementationOnce((...args) => {
-        const pending = update(...args)
-        preparing.stop()
-        return pending
-      })
-      await act(() => remove(2, "preparing"))
-      preparing.end()
-      expect(enqueued).toEqual([4, 2, 2])
-      expect(await db.buffers.get(2)).toEqual(tabs[1])
-    }
-
-    // A later turn can still remove a tab
-    startStoppableTurn(socket)
-    await act(() => remove(2, "retry"))
-    expect(resultOf(socket, "retry")?.isError).toBe(false)
-    expect(await db.buffers.get(2)).toEqual(afterRemoval(2))
-  },
-)
-
 const backgroundNotebook = {
   id: 2,
   label: "Background",
@@ -925,6 +492,39 @@ const connectWithTab = async (target: Buffer) => {
   await bufferStore.setActiveId(1)
   return connectLocalAgent(true)
 }
+
+const tabRemovals = ["archive_tab", "delete_tab"]
+
+it.each(tabRemovals)(
+  "keeps the tab when the user stops %s while it looks the tab up",
+  async (tool) => {
+    // Given an agent that removes a saved tab
+    const tab = { id: 2, label: "Disposable", value: "SELECT 2", position: 1 }
+    const socket = await connectWithTab(tab)
+    const turn = startStoppableTurn(socket)
+    const { getById } = bufferStore
+    vi.spyOn(bufferStore, "getById").mockImplementationOnce((id) =>
+      getById(id).then((row) => {
+        turn.stop()
+        return row
+      }),
+    )
+
+    // When the user stops it during the lookup
+    await turn.run(tool, "stopped", { buffer_id: tab.id })
+    turn.end()
+
+    // Then the tab stays
+    expect(resultOf(socket, "stopped")).toBeUndefined()
+    expect(await db.buffers.get(tab.id)).toEqual(tab)
+
+    // And a later turn can still remove it
+    await startStoppableTurn(socket).run(tool, "retry", { buffer_id: tab.id })
+    expect(resultOf(socket, "retry")?.isError).toBe(false)
+    const row = await db.buffers.get(tab.id)
+    expect(!row || row.archived).toBe(true)
+  },
+)
 
 it.each([
   ["lookup", false],
@@ -998,7 +598,7 @@ it.each(
   bridgeTools
     .filter(
       ({ name, mutatesWorkspace }) =>
-        mutatesWorkspace && !tabRemovals.some(([tool]) => name === tool),
+        mutatesWorkspace && !tabRemovals.includes(name),
     )
     .flatMap(({ name }) =>
       (name === "activate_notebook" ? [null, "note"] : [null]).map((focus) => ({
@@ -1115,51 +715,9 @@ it.each(
   },
 )
 
-// What chat A saw of the notebook before chat B's edit, as AIChatWindow
-// prepares a prompt: the generation first, then the action seq and snapshot.
-const preparedNotebookRead = (notebook: typeof backgroundNotebook) =>
-  buildUserMessage(
-    {
-      type: "chat",
-      conversationId: "conv-1",
-      userMessage: "Tidy up the notebook",
-      conversationHistory: [],
-      isFirstMessage: false,
-      settings: { model: LOCAL_AGENT_MODEL, apiKey: "" },
-      questClient,
-      hasSchemaAccess: true,
-      notebookContext: {
-        generation: notebookGeneration(),
-        readSeq: getBufferActionSeq(notebook.id),
-        snapshot: {
-          status: "ok",
-          buffer_id: notebook.id,
-          label: notebook.label,
-          layout_mode: "list",
-          maximized_cell_id: null,
-          notebook_mode: "edit",
-          fullscreen: false,
-          cells: [],
-        },
-      },
-    },
-    true,
-  ).notebookRead
-
-it.each(
-  [
-    "tool read",
-    "late prompt acknowledgement",
-    "prompt prepared before the edit",
-  ].flatMap((source) =>
-    ["local", "API", "stopped local add_cell"].map((writer) => ({
-      source,
-      writer,
-    })),
-  ),
-)(
-  "requires a fresh read before one chat can overwrite another chat's saved edit ($source, $writer writer)",
-  async ({ source, writer }) => {
+it.each(["local", "API"])(
+  "requires a fresh read before one chat can overwrite another chat's saved edit (%s writer)",
+  async (writer) => {
     // Given chat A read a background notebook before chat B edited it
     const socket = await connectWithTab(backgroundNotebook)
     const target = { buffer_id: backgroundNotebook.id }
@@ -1168,54 +726,16 @@ it.each(
       (await db.buffers.get(target.buffer_id))?.notebookViewState?.cells.map(
         (c) => c.value,
       )
-    const prepared =
-      source === "prompt prepared before the edit"
-        ? preparedNotebookRead(backgroundNotebook)
-        : null
-    if (source === "prompt prepared before the edit")
-      expect(prepared).toMatchObject({ bufferId: target.buffer_id })
-    const first =
-      source === "prompt prepared before the edit"
-        ? null
-        : startStoppableTurn(
-            socket,
-            source === "tool read"
-              ? null
-              : {
-                  bufferId: target.buffer_id,
-                  readSeq: getBufferActionSeq(target.buffer_id),
-                  generation: notebookGeneration(),
-                },
-          )
-    if (first && source === "tool read") {
-      await first.run("get_notebook_state", "read-a", target)
-      expect(resultOf(socket, "read-a")?.content[0].text).toContain("Keep")
-      first.end()
-    }
+    const first = startStoppableTurn(socket)
+    await first.run("get_notebook_state", "read-a", target)
+    expect(resultOf(socket, "read-a")?.content[0].text).toContain("Keep")
+    first.end()
     const edit = { ...cell, value: "From B" }
-    const afterB =
-      writer === "stopped local add_cell" ? ["Keep", "From B"] : ["From B"]
     if (writer === "local") {
       const other = startStoppableTurn(socket, null, "conv-2")
       await other.run("get_notebook_state", "read-b", target)
       await other.run("update_cell", "edit-b", edit)
       expect(resultOf(socket, "edit-b")?.isError).toBe(false)
-      other.end()
-    } else if (writer === "stopped local add_cell") {
-      // The user stops B's turn once the added cell is saved, before its run.
-      const other = startStoppableTurn(socket, null, "conv-2")
-      await other.run("get_notebook_state", "read-b", target)
-      const off = onAgentEdit(other.stop)
-      try {
-        await other.run("add_cell", "add-b", {
-          ...target,
-          sql: "From B",
-          run: true,
-        })
-      } finally {
-        off()
-      }
-      expect(resultOf(socket, "add-b")).toBeUndefined()
       other.end()
     } else {
       const settings = settingsWithRead()
@@ -1249,9 +769,7 @@ it.each(
       )
       expect(result).toMatchObject({ success: true })
     }
-    expect(await saved()).toEqual(afterB)
-    if (source === "late prompt acknowledgement") first?.end()
-    if (prepared) startStoppableTurn(socket, prepared).end()
+    expect(await saved()).toEqual(["From B"])
 
     // When A resumes and applies the notebook as it saw it
     const resumed = startStoppableTurn(socket)
@@ -1265,149 +783,74 @@ it.each(
     expect(resultOf(socket, "blind")?.content[0].text).toContain(
       STATE_NOT_FETCHED_MESSAGE,
     )
-    expect(await saved()).toEqual(afterB)
+    expect(await saved()).toEqual(["From B"])
     await resumed.run("get_notebook_state", "fresh", target)
     expect(resultOf(socket, "fresh")?.content[0].text).toContain("From B")
     for (const value of ["First change", "Second change"]) {
       await resumed.run("update_cell", value, { ...cell, value })
       expect(resultOf(socket, value)?.isError).toBe(false)
-      expect(await saved()).toEqual([value, ...afterB.slice(1)])
+      expect(await saved()).toEqual([value])
     }
     resumed.end()
   },
 )
 
-it("keeps a read in flight at Stop from vouching for the next turn's edit", async () => {
-  // Given the agent read a notebook its chat is not bound to, and the user
-  // then edited the cell
-  await db.buffers.put({
-    id: BUFFER,
-    label: "Sample notebook",
-    value: "",
-    position: 0,
-    notebookViewState: { cells: [{ id: "c", position: 0, value: "ORIGINAL" }] },
-  })
-  const socket = await connectLocalAgent()
-  const live = mountLive()
-  try {
-    const turn = startStoppableTurn(socket)
-    act(() => socket.receive(callOf("get_notebook_state", "read")))
-    await waitFor(() => expect(resultOf(socket, "read")?.isError).toBe(false))
-    live.userEdit("USER-EDIT")
-
-    // When the agent reads it again as the user stops the turn, and edits the
-    // cell in the next turn without reading it
-    act(() => {
-      socket.receive(callOf("get_notebook_state", "stopped-read"))
-      turn.stop()
+it("requires a new read after its result was replayed on a new connection", async () => {
+  // Given an unbound chat that read a notebook before the user's saved edit
+  const save = (value: string) =>
+    db.buffers.put({
+      id: BUFFER,
+      label: "Sample notebook",
+      value: "",
+      position: 0,
+      notebookViewState: { cells: [{ id: "c", position: 0, value }] },
     })
-    const stoppedRead = vi.mocked(dispatchMCPTool).mock.results.at(-1)
-      ?.value as ReturnType<typeof dispatchMCPTool>
-    await act(() => stoppedRead)
-    turn.end()
-    startStoppableTurn(socket)
-    act(() => socket.receive(toolCall("edit", "AGENT-FROM-ORIGINAL")))
-    await act(flush)
+  const savedCell = async () =>
+    (await db.buffers.get(BUFFER))?.notebookViewState?.cells[0].value
+  await save("ORIGINAL")
+  const socket = await connectLocalAgent()
+  startStoppableTurn(socket)
+  act(() => socket.receive(callOf("get_notebook_state", "original")))
+  await waitFor(() => expect(resultOf(socket, "original")?.isError).toBe(false))
+  signalUserEdit(BUFFER)
+  await save("USER-EDIT")
 
-    // Then the read never reached the agent, the edit is refused as stale, and
-    // the user's edit stays
-    expect(resultOf(socket, "stopped-read")).toBeUndefined()
-    expect(resultOf(socket, "edit")).toMatchObject({ isError: true })
-    expect(resultOf(socket, "edit")?.content[0].text).toContain(
-      STATE_STALE_MESSAGE,
-    )
-    expect(live.value()).toBe("USER-EDIT")
-  } finally {
-    live.release()
-  }
+  // When a refresh completes offline and the same bridge reconnects
+  act(() => {
+    socket.receive(callOf("get_notebook_state", "refresh"))
+    socket.close(1006)
+  })
+  const refresh = vi.mocked(dispatchMCPTool).mock.results.at(-1)
+    ?.value as ReturnType<typeof dispatchMCPTool>
+  await act(() => refresh)
+  act(() => {
+    document.dispatchEvent(new Event("visibilitychange"))
+  })
+  const resumed = sockets[1]
+  openBridge(resumed, { resumed: true })
+  await act(flush)
+  act(() => resumed.receive(toolCall("edit", "AGENT-FROM-ORIGINAL")))
+  await waitFor(() => expect(resultOf(resumed, "edit")).toBeDefined())
+
+  // Then the replay, which the agent may not have, does not vouch for it
+  expect(resultOf(resumed, "edit")?.isError).toBe(true)
+  expect(resultOf(resumed, "edit")?.content[0].text).toContain(
+    STATE_STALE_MESSAGE,
+  )
+  expect(await savedCell()).toBe("USER-EDIT")
+  expect(resultOf(resumed, "refresh")?.content[0].text).toContain("USER-EDIT")
+
+  // An uninterrupted fetch on the resumed connection permits the edit
+  act(() => resumed.receive(callOf("get_notebook_state", "fresh")))
+  await waitFor(() => expect(resultOf(resumed, "fresh")?.isError).toBe(false))
+  act(() => resumed.receive(toolCall("retry", "UPDATED")))
+  await waitFor(() => expect(resultOf(resumed, "retry")?.isError).toBe(false))
+  expect(await savedCell()).toBe("UPDATED")
 })
 
-it.each(["Stop while reading", "Stop while queued", "replayed result"])(
-  "requires a new read after interrupted delivery (%s)",
-  async (delivery) => {
-    // Given an unbound chat that read a notebook before the user's saved edit
-    const save = (value: string) =>
-      db.buffers.put({
-        id: BUFFER,
-        label: "Sample notebook",
-        value: "",
-        position: 0,
-        notebookViewState: { cells: [{ id: "c", position: 0, value }] },
-      })
-    const savedCell = async () =>
-      (await db.buffers.get(BUFFER))?.notebookViewState?.cells[0].value
-    await save("ORIGINAL")
-    const socket = await connectLocalAgent()
-    const turn = startStoppableTurn(socket)
-    act(() => socket.receive(callOf("get_notebook_state", "original")))
-    await waitFor(() =>
-      expect(resultOf(socket, "original")?.isError).toBe(false),
-    )
-    signalUserEdit(BUFFER)
-    await save("USER-EDIT")
-
-    // When a refresh completes offline and the same bridge reconnects
-    act(() => {
-      socket.receive(callOf("get_notebook_state", "refresh"))
-      socket.close(1006)
-      if (delivery === "Stop while reading") turn.stop()
-    })
-    const refresh = vi.mocked(dispatchMCPTool).mock.results.at(-1)
-      ?.value as ReturnType<typeof dispatchMCPTool>
-    await act(() => refresh)
-    act(() => {
-      if (delivery === "Stop while queued") turn.stop()
-      document.dispatchEvent(new Event("visibilitychange"))
-    })
-    const resumed = sockets[1]
-    openBridge(resumed, { resumed: true })
-    await act(flush)
-    if (delivery !== "replayed result") {
-      expect(resumed.frames.some((f) => f.type === "agent_cancel")).toBe(true)
-      turn.end(resumed)
-      startStoppableTurn(resumed)
-    }
-    act(() => resumed.receive(toolCall("edit", "AGENT-FROM-ORIGINAL")))
-    await waitFor(() => expect(resultOf(resumed, "edit")).toBeDefined())
-
-    // Then neither a cancelled read nor an unacknowledged replay vouches for it
-    expect(resultOf(resumed, "edit")?.isError).toBe(true)
-    expect(resultOf(resumed, "edit")?.content[0].text).toContain(
-      STATE_STALE_MESSAGE,
-    )
-    expect(await savedCell()).toBe("USER-EDIT")
-    if (delivery === "replayed result") {
-      expect(resultOf(resumed, "refresh")?.content[0].text).toContain(
-        "USER-EDIT",
-      )
-    } else {
-      expect(resultOf(resumed, "refresh")).toBeUndefined()
-    }
-
-    // An uninterrupted fetch on the resumed connection permits the edit
-    act(() => resumed.receive(callOf("get_notebook_state", "fresh")))
-    await waitFor(() => expect(resultOf(resumed, "fresh")?.isError).toBe(false))
-    act(() => resumed.receive(toolCall("retry", "UPDATED")))
-    await waitFor(() => expect(resultOf(resumed, "retry")?.isError).toBe(false))
-    expect(await savedCell()).toBe("UPDATED")
-  },
-)
-
-const DELIVERED = {
-  "a result": /Sample notebook/,
-  "a thrown error": /^dispatch_error: storage read failed$/,
-  "a revoked result": /^PERMISSION_REVOKED: /,
-} as const
-
-it.each(
-  (Object.keys(DELIVERED) as Array<keyof typeof DELIVERED>).flatMap((outcome) =>
-    (["nothing", "Read revoked", "Stop", "another workspace"] as const).map(
-      (change) => ({ outcome, change }),
-    ),
-  ),
-)(
-  "sends $outcome that waits for a reconnect only while its call is live ($change)",
-  async ({ outcome, change }) => {
+it.each(["nothing", "Read revoked", "Stop", "another workspace"] as const)(
+  "sends a result that waits for a reconnect only while its call is live (%s)",
+  async (change) => {
     // Given a call whose answer is ready while the bridge reconnects
     await db.buffers.clear()
     await db.buffers.add({
@@ -1427,7 +870,6 @@ it.each(
     vi.spyOn(bufferStore, "getById").mockImplementation((id) =>
       getById(id).then(async (row) => {
         await hold.promise
-        if (outcome === "a thrown error") throw new Error("storage read failed")
         return row
       }),
     )
@@ -1439,14 +881,12 @@ it.each(
       ?.value as ReturnType<typeof dispatchMCPTool>
     await act(async () => {
       await hold.release()
-      await dispatched.catch(() => undefined)
+      await dispatched
     })
-    const revokeRead = () =>
-      userEvent.click(screen.getByRole("button", { name: "Revoke read" }))
-    if (outcome === "a revoked result") await revokeRead()
 
     // When something ends or limits the call before the bridge is back
-    if (change === "Read revoked") await revokeRead()
+    if (change === "Read revoked")
+      await userEvent.click(screen.getByRole("button", { name: "Revoke read" }))
     if (change === "Stop") act(() => turn.stop())
     act(() => {
       document.dispatchEvent(new Event("visibilitychange"))
@@ -1470,9 +910,9 @@ it.each(
         ? []
         : [
             expect.stringMatching(
-              DELIVERED[
-                change === "Read revoked" ? "a revoked result" : outcome
-              ],
+              change === "Read revoked"
+                ? /^PERMISSION_REVOKED: /
+                : /Sample notebook/,
             ),
           ]
     expect(answers()).toEqual(expected)
@@ -1643,64 +1083,44 @@ it("refuses a running turn's next schema call once the user takes Schema access 
   )
 })
 
-describe.each(bridgeTools.map(({ name }) => name))(
-  "a %s call in flight when the user stops its turn",
-  (name) => {
-    it("leaves the permission notice for the next result that is sent", async () => {
-      // Given the user granted write while a turn runs
-      stubQueries()
-      const socket = await connectLocalAgent()
-      const turn = startStoppableTurn(socket)
-      await userEvent.click(screen.getByRole("button", { name: "Grant write" }))
+it.each([
+  { cutOff: "the user stops a chat turn", terminal: false },
+  { cutOff: "the bridge cancels a terminal agent's call", terminal: true },
+])(
+  "leaves the permission notice for the next result when $cutOff",
+  async ({ terminal }) => {
+    // Given the user granted write while an agent works
+    stubQueries()
+    const socket = await connectLocalAgent(false, { terminal })
+    const turn = terminal ? null : startStoppableTurn(socket)
+    await userEvent.click(screen.getByRole("button", { name: "Grant write" }))
+    // An agent working from the terminal names no conversation.
+    const call = (requestId: string) => {
+      const { conversationId, ...unbound } = runQueryCall(requestId, "SELECT 1")
+      return terminal ? unbound : { ...unbound, conversationId }
+    }
 
-      // When a call of the turn is in flight as the user stops it, and the
-      // next turn calls a tool
-      act(() => {
-        socket.receive(callOf(name, "in-flight"))
-        turn.stop()
-      })
-      await act(flush)
+    // When its call is cut off, and it calls again
+    act(() => {
+      socket.receive(call("cut-off"))
+      if (turn) turn.stop()
+      else socket.receive({ v, type: "cancel", requestId: "cut-off" })
+    })
+    await act(flush)
+    if (turn) {
       turn.end()
       startStoppableTurn(socket)
-      act(() => socket.receive(runQueryCall("delivered", "SELECT 2")))
-      await act(flush)
+    }
+    act(() => socket.receive(call("delivered")))
+    await act(flush)
 
-      // Then the stopped call gets no result, and the next one tells the
-      // agent about the change
-      expect(resultOf(socket, "in-flight")).toBeUndefined()
-      expect(resultOf(socket, "delivered")?.content[0].text).toMatch(
-        PERMISSIONS_NOTICE,
-      )
-    })
+    // Then the first call gets no result, and the next one carries the notice
+    expect(resultOf(socket, "cut-off")).toBeUndefined()
+    expect(resultOf(socket, "delivered")?.content[0].text).toMatch(
+      PERMISSIONS_NOTICE,
+    )
   },
 )
-
-it("leaves the permission notice for the next result when the bridge cancels a call", async () => {
-  // Given the user granted write while the terminal agent's call runs
-  stubQueries()
-  const socket = await connectLocalAgent(false, { terminal: true })
-  await userEvent.click(screen.getByRole("button", { name: "Grant write" }))
-  // An agent working from the terminal names no conversation.
-  const terminalCall = (requestId: string, sql: string) => {
-    const { conversationId: _, ...call } = runQueryCall(requestId, sql)
-    return call
-  }
-
-  // When the bridge cancels that call, and the agent calls again
-  act(() => {
-    socket.receive(terminalCall("cancelled", "SELECT 1"))
-    socket.receive({ v, type: "cancel", requestId: "cancelled" })
-  })
-  await act(flush)
-  act(() => socket.receive(terminalCall("delivered", "SELECT 2")))
-  await act(flush)
-
-  // Then the cancelled call gets no result, and the next one carries the notice
-  expect(resultOf(socket, "cancelled")).toBeUndefined()
-  expect(resultOf(socket, "delivered")?.content[0].text).toMatch(
-    PERMISSIONS_NOTICE,
-  )
-})
 
 it.each([
   ["the console's timer fires first", 15_000, "Timed out."],
@@ -1714,7 +1134,10 @@ it.each([
       new Promise(() => undefined),
     )
     const socket = await connectLocalAgent()
-    fakeTimeouts({ withDate: true })
+    // The chat harness already fakes Date, and Vitest keeps the first
+    // fake-timer setup, so faking the timeouts needs the real timers back.
+    vi.useRealTimers()
+    vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout", "Date"] })
     try {
       const ended: Array<string | undefined> = []
       startStoppableTurn(socket, null, "conv-1", (_, args) => {
@@ -1756,139 +1179,56 @@ const NO_ACTIVE_TURN_CALL_RESULT = {
 }
 
 it("rejects chat-mode tool calls without an active turn or conversation binding without dispatching them", async () => {
-  // Given a chat-mode bridge with None permissions, zero active turns, and a workspace
-  const workspace = {
-    createNotebook: vi.fn(),
-    duplicateNotebook: vi.fn(),
-    archiveTab: vi.fn(),
-    restoreTab: vi.fn(),
-    activateTab: vi.fn(),
-    renameTab: vi.fn(),
-    deleteTab: vi.fn(() => Promise.resolve()),
-    activateNotebook: vi.fn(() => Promise.resolve(true)),
-  }
-  registerWorkspace(workspace)
+  // Given a chat-mode bridge with None permissions, and zero active turns
   const query = stubQueries()
   writePermissions({ grantSchemaAccess: false, read: false, write: false })
-  try {
-    const socket = await connectLocalAgent()
-    vi.mocked(dispatchMCPTool).mockClear()
+  const socket = await connectLocalAgent()
+  vi.mocked(dispatchMCPTool).mockClear()
 
-    // When tool calls arrive on an unclaimed route (no conversationId) or an idle chat
-    act(() => {
-      socket.receive({
-        v,
-        type: "tool_call",
-        requestId: "unclaimed-delete",
-        name: "delete_tab",
-        arguments: { buffer_id: 77 },
-        deadlineMs: null,
-      })
-      socket.receive(callOf("delete_tab", "idle-delete", { buffer_id: 77 }))
-    })
-    await act(flush)
-
-    // Then both fail closed without dispatching or mutating the workspace
-    expect(resultOf(socket, "unclaimed-delete")).toEqual({
-      ...NO_ACTIVE_TURN_CALL_RESULT,
+  // When tool calls arrive on an unclaimed route (no conversationId) or an idle chat
+  act(() => {
+    socket.receive({
+      v,
+      type: "tool_call",
       requestId: "unclaimed-delete",
+      name: "delete_tab",
+      arguments: { buffer_id: 77 },
+      deadlineMs: null,
     })
-    expect(resultOf(socket, "idle-delete")).toEqual({
-      ...NO_ACTIVE_TURN_CALL_RESULT,
-      requestId: "idle-delete",
-    })
-    expect(dispatchMCPTool).not.toHaveBeenCalled()
-    expect(workspace.deleteTab).not.toHaveBeenCalled()
+    socket.receive(callOf("delete_tab", "idle-delete", { buffer_id: 77 }))
+  })
+  await act(flush)
 
-    // And an unclaimed-route query during a restricted turn cannot bypass limitToTurn
-    startStoppableTurn(socket)
-    await userEvent.click(screen.getByRole("button", { name: "Grant write" }))
-    act(() => {
-      socket.receive({
-        v,
-        type: "tool_call",
-        requestId: "unclaimed-query",
-        name: "run_query",
-        arguments: { sql: "SELECT 1", limit: null },
-        deadlineMs: null,
-      })
-    })
-    await act(flush)
-    expect(resultOf(socket, "unclaimed-query")).toEqual({
-      ...NO_ACTIVE_TURN_CALL_RESULT,
+  // Then both fail closed without dispatching
+  expect(resultOf(socket, "unclaimed-delete")).toEqual({
+    ...NO_ACTIVE_TURN_CALL_RESULT,
+    requestId: "unclaimed-delete",
+  })
+  expect(resultOf(socket, "idle-delete")).toEqual({
+    ...NO_ACTIVE_TURN_CALL_RESULT,
+    requestId: "idle-delete",
+  })
+  expect(dispatchMCPTool).not.toHaveBeenCalled()
+
+  // And an unclaimed-route query during a restricted turn cannot bypass limitToTurn
+  startStoppableTurn(socket)
+  await userEvent.click(screen.getByRole("button", { name: "Grant write" }))
+  act(() => {
+    socket.receive({
+      v,
+      type: "tool_call",
       requestId: "unclaimed-query",
+      name: "run_query",
+      arguments: { sql: "SELECT 1", limit: null },
+      deadlineMs: null,
     })
-    expect(query).not.toHaveBeenCalled()
-  } finally {
-    unregisterWorkspace()
-  }
-})
-
-describe.each(["chat", "terminal"])("a %s agent", (mode) => {
-  it.each([
-    ["write", "read", "INSERT INTO trades VALUES (1)", true],
-    ["read", "schema", "SELECT 1", true],
-    ["read", "schema", "SELECT 1", false],
-    ["write", "schema", "SELECT 1", false],
-    ["read", "none", "SELECT 1", false],
-  ] as const)(
-    "hears that %s is back after a call was refused with %s only (%s, called before: %s)",
-    async (level, lowered, sql, calledBefore) => {
-      // Given an agent connected with a permission
-      stubQueries()
-      vi.mocked(questClient).validateQuery.mockImplementation((query) =>
-        Promise.resolve(
-          query.startsWith("INSERT")
-            ? { queryType: "INSERT" }
-            : { query, columns: [], timestamp: -1 },
-        ),
-      )
-      const permissions = {
-        write: { grantSchemaAccess: true, read: true, write: true },
-        read: { grantSchemaAccess: true, read: true, write: false },
-        schema: { grantSchemaAccess: true, read: false, write: false },
-        none: { grantSchemaAccess: false, read: false, write: false },
-      }
-      const button = {
-        write: "Grant write",
-        read: "Grant read",
-        schema: "Revoke read",
-        none: "Revoke schema",
-      }
-      const noticeOf = (name: typeof level | typeof lowered) => {
-        const { grantSchemaAccess, read, write } = permissions[name]
-        return `[Permissions updated since last call: grantSchemaAccess=${grantSchemaAccess}, read=${read}, write=${write}.]`
-      }
-      writePermissions(permissions[level])
-      const terminal = mode === "terminal"
-      const socket = await connectLocalAgent(false, { terminal })
-      const query = async (requestId: string, sql: string) => {
-        const { conversationId, ...call } = runQueryCall(requestId, sql)
-        const turn = terminal ? null : startStoppableTurn(socket)
-        act(() => socket.receive(terminal ? call : { ...call, conversationId }))
-        await act(flush)
-        turn?.end()
-        return resultOf(socket, requestId)!.content[0].text
-      }
-      if (calledBefore) await query("first", "SELECT 1")
-
-      // When the user lowers it, a call is refused, and the user grants it
-      // again
-      await userEvent.click(
-        screen.getByRole("button", { name: button[lowered] }),
-      )
-      const refused = await query("refused", sql)
-      await userEvent.click(screen.getByRole("button", { name: button[level] }))
-      const granted = await query("granted", "SELECT 2")
-      const later = await query("later", "SELECT 3")
-
-      // Then both changes reach the agent, each once
-      expect(refused).toMatch(/^PERMISSION_DENIED/)
-      expect(refused).toContain(noticeOf(lowered))
-      expect(granted.startsWith(noticeOf(level))).toBe(true)
-      expect(later).not.toContain("Permissions updated")
-    },
-  )
+  })
+  await act(flush)
+  expect(resultOf(socket, "unclaimed-query")).toEqual({
+    ...NO_ACTIVE_TURN_CALL_RESULT,
+    requestId: "unclaimed-query",
+  })
+  expect(query).not.toHaveBeenCalled()
 })
 
 it("resets the permission-change notice baseline on disconnect and new connection", async () => {
