@@ -77,7 +77,6 @@ const localAgentSettings = {
 
 const mockAgent = (
   access?: Partial<{ canRead: boolean; canAccessSchema: boolean }>,
-  id = "claude",
 ) => {
   const sent: AgentInboundMessage[] = []
   let deliver!: (message: AgentOutboundMessage) => void
@@ -93,7 +92,7 @@ const mockAgent = (
     },
   } as unknown as MCPBridgeClient
   const channel = new LocalAgentChannel(client, {
-    info: { id, label: "Mock local agent", cwd: "/tmp" },
+    info: { id: "claude", label: "Mock local agent", cwd: "/tmp" },
     ...(access?.canRead !== undefined && { canRead: () => access.canRead! }),
     ...(access?.canAccessSchema !== undefined && {
       canAccessSchema: () => access.canAccessSchema!,

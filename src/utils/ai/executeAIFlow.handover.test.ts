@@ -867,7 +867,10 @@ const noticesOf = (chat: Chat, from = 0) =>
           : [],
       ),
     )
+const LACKS_ALL = "Claude Code can't see your earlier conversation."
 const LACKS_PART = "Claude Code can't see all of your earlier conversation."
+const READ_OFF =
+  "Its Read permission is off. You can turn it on in Assistant settings."
 const TOO_LONG =
   "It is too long to hand over in full. Repeat what matters in your next message."
 // Another model's chat of 30 messages, of which one hand-over takes 20.
@@ -900,6 +903,21 @@ it("does not hand a long chat over in pieces, and tells the user once", async ()
     [],
   ])
   expect(noticesOf(chat, 30)).toEqual([[`${LACKS_PART} ${TOO_LONG}`], [], []])
+})
+
+it("tells the user once what the agent lacks when its session is lost as well", async () => {
+  // Given turns the agent and then another model answered with Read, now off
+  const agent = connectAgent()
+  const chat = chatOf([])
+  await answered(agent, chat, chatTurn(chat, "Top price?", {}), COMPLETED)
+  chat.messages.push(...grantedApiTurns)
+  agent.bridge.read = false
+
+  // When a new session answers the next message
+  await answeredByNewSession(agent, chat, chatTurn(chat, "Next", {}))
+
+  // Then the answer has one notice, for the prompt that ran
+  expect(noticesOf(chat, 4)).toEqual([[`${LACKS_ALL} ${READ_OFF}`]])
 })
 
 it.each(["Retry", "a reload", "a mark that was not saved"] as const)(
