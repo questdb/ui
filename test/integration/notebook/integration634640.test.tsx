@@ -303,7 +303,7 @@ it("runs eligible automatic cells together and retries only authoritative result
   )
   await expectRows(notebook, 0, READ_A, [[711], [713]])
   expect((await snapshot(notebook, 1))?.results).toMatchObject([
-    { type: "error", error: "Aborted" },
+    { type: "error", error: "Cancelled by user" },
   ])
   expect(await snapshot(notebook, 2)).toBeUndefined()
   expect([...server.queries].sort()).toEqual([READ_A, READ_A, READ_B, READ_B])
@@ -407,7 +407,7 @@ it.each([
       expect(server.abortedQueryIds()).toEqual([1])
       await waitFor(async () =>
         expect((await snapshot(notebook, 0))?.results).toMatchObject([
-          { type: "error", error: "Aborted" },
+          { type: "error", error: "Cancelled by user" },
         ]),
       )
     } else {
