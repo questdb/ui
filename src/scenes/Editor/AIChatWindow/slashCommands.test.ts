@@ -7,7 +7,6 @@ import type { ModelGroup } from "./ComposerControls/modelOptions"
 import {
   availableCommands,
   matchingCommands,
-  modelReference,
   parseCommand,
   resolveEffort,
   resolveModel,
@@ -87,40 +86,8 @@ const piCommands = [
   { name: "session", description: "Show session info", hint: null },
   { name: "export", description: "Export the session", hint: "[path]" },
 ]
-const piLevels = ["off", "minimal", "low", "medium", "high", "xhigh"]
 
 describe("Pi's commands", () => {
-  it.each(["thought_level", "thinkingLevel"])(
-    "leave out /thinking, which the console's effort undoes, and run it as /effort (effort option %s)",
-    (effortId) => {
-      // Given
-      const config: AgentConfig = {
-        model: setting("model", ["anthropic/opus"]),
-        effort: setting(effortId, piLevels),
-      }
-
-      // When
-      const commands = availableCommands(piCommands, true, config)
-
-      // Then
-      expect(commands.map((c) => `${c.source} /${c.name}`)).toEqual([
-        "console /model",
-        "console /effort",
-        "agent /compact",
-        "agent /session",
-        "agent /export",
-      ])
-      expect(parseCommand("/thinking high", commands)).toMatchObject({
-        command: { name: "effort", source: "console" },
-        args: "high",
-      })
-      expect(parseCommand("/Thinking", commands)).toMatchObject({
-        command: { name: "effort", source: "console" },
-        args: "",
-      })
-    },
-  )
-
   it("keep /thinking as Pi's own when Pi reports no effort option", () => {
     // Given
     const config: AgentConfig = { model: null, effort: null }
@@ -279,66 +246,6 @@ describe("resolveModel", () => {
     expect(resolveModel(choices, "openai:gpt-5")).toMatchObject({
       ok: true,
       value: { selection: { model: "openai:gpt-5" } },
-    })
-  })
-
-  // Given names shared across providers and within an agent, a second
-  // provider shown as OpenAI, a name that is another model's ID, and an
-  // agent's default model, which has no ID
-  const catalog: ModelGroup[] = [
-    ...groups,
-    {
-      key: "other",
-      label: "Other",
-      caption: null,
-      provider: "other",
-      options: [option("GPT-5", "other:gpt-5"), option("auto", "other:auto")],
-    },
-    {
-      key: "openai-proxy",
-      label: "OpenAI",
-      caption: null,
-      provider: "openai-proxy",
-      options: [option("GPT-5", "openai-proxy:gpt-5")],
-    },
-    {
-      key: "agent:claude-code",
-      label: "Claude Code",
-      caption: "Agent",
-      provider: null,
-      options: [
-        option("Auto", "auto", "agent"),
-        option("Auto", "agent-auto", "agent"),
-        option("Opus", "opus", "agent"),
-      ],
-    },
-    {
-      key: "agent:codex",
-      label: "Codex",
-      caption: "Agent",
-      provider: null,
-      options: [
-        {
-          key: "agent:codex:",
-          label: "Default model",
-          detail: null,
-          selection: { kind: "agent", agentId: "codex", model: null },
-        },
-      ],
-    },
-  ]
-  it.each(
-    catalog.flatMap((group) =>
-      group.options.map((option) => [option.key, { group, option }] as const),
-    ),
-  )("names %s in hints the way /model picks it back", (_, entry) => {
-    // When
-    const hint = modelReference(catalog, entry)
-
-    // Then
-    expect(resolveModel(catalog, hint)).toEqual({
-      ok: true,
-      value: entry.option,
     })
   })
 

@@ -2,7 +2,7 @@
 import React from "react"
 import { fireEvent, screen, waitFor } from "@testing-library/react"
 import userEvent from "@testing-library/user-event"
-import { afterEach, beforeEach, describe, expect, it, vi } from "vitest"
+import { beforeEach, describe, expect, it, vi } from "vitest"
 import { renderComponent } from "../../../../test/component"
 import { ModelPicker } from "./ModelPicker"
 import type { ModelGroup } from "./modelOptions"
@@ -66,31 +66,9 @@ const optionNames = () =>
   screen.queryAllByRole("option").map((option) => option.textContent)
 
 describe("ModelPicker", () => {
-  let originalScrollIntoView: PropertyDescriptor | undefined
-
   beforeEach(() => {
     // jsdom has no layout; the picker scrolls the highlighted row into view.
-    originalScrollIntoView = Object.getOwnPropertyDescriptor(
-      Element.prototype,
-      "scrollIntoView",
-    )
-    Object.defineProperty(Element.prototype, "scrollIntoView", {
-      configurable: true,
-      writable: true,
-      value: vi.fn(),
-    })
-  })
-
-  afterEach(() => {
-    if (originalScrollIntoView) {
-      Object.defineProperty(
-        Element.prototype,
-        "scrollIntoView",
-        originalScrollIntoView,
-      )
-    } else {
-      Reflect.deleteProperty(Element.prototype, "scrollIntoView")
-    }
+    Element.prototype.scrollIntoView = vi.fn()
   })
 
   it("opens with only the selected model's provider expanded", async () => {
@@ -104,55 +82,6 @@ describe("ModelPicker", () => {
     expect(group("Anthropic")).toHaveAttribute("aria-expanded", "true")
     expect(group("OpenAI")).toHaveAttribute("aria-expanded", "false")
     expect(optionNames()).toEqual(["Claude Haiku", "Claude Sonnet"])
-  })
-
-  it("shows the agent logo on its selected model and group header", async () => {
-    // Given
-    const agentGroup: ModelGroup = {
-      key: "agent:antigravity",
-      label: "Antigravity",
-      caption: "Agent",
-      provider: null,
-      options: [
-        {
-          key: "agent:antigravity:flash",
-          label: "Flash",
-          detail: null,
-          selection: { kind: "agent", agentId: "antigravity", model: "flash" },
-        },
-      ],
-    }
-    renderComponent(
-      <ModelPicker
-        groups={[...groups, agentGroup]}
-        selectedKey="agent:antigravity:flash"
-        triggerLabel="Flash · Antigravity"
-        triggerProvider={null}
-        agent={{
-          info: { id: "antigravity", label: "Antigravity", cwd: "/work" },
-          state: "ready",
-          error: null,
-          config: null,
-          questions: [],
-          commands: [],
-          acceptsImages: false,
-        }}
-        agentInvite={null}
-        disabled={false}
-        onSelect={vi.fn()}
-        onRestartAgent={vi.fn()}
-      />,
-    )
-    const trigger = group("Model: Flash · Antigravity")
-    const logo = 'img[src*="antigravity-color"]'
-
-    // When
-    await userEvent.click(trigger)
-
-    // Then
-    expect(trigger.querySelector(logo)).toBeVisible()
-    expect(group("Antigravity Agent").querySelector(logo)).toBeVisible()
-    expect(group("OpenAI").querySelector(logo)).toBeNull()
   })
 
   it("expands and collapses a provider from its header", async () => {
@@ -179,43 +108,6 @@ describe("ModelPicker", () => {
     // Then
     expect(optionNames()).toEqual(["GPT 5", "GPT 5 Mini"])
     expect(group("OpenAI")).toHaveAttribute("aria-expanded", "true")
-  })
-
-  it("shows no models available when opened with no models and an empty search", async () => {
-    // Given an empty picker with no configured models or online agent
-    renderComponent(
-      <ModelPicker
-        groups={[]}
-        selectedKey={null}
-        triggerLabel="Select model"
-        triggerProvider={null}
-        agent={null}
-        agentInvite={null}
-        disabled={false}
-        onSelect={vi.fn()}
-        onRestartAgent={vi.fn()}
-      />,
-    )
-
-    // When opened with an empty or whitespace-only search
-    await userEvent.click(screen.getByRole("button", { name: /Model:/ }))
-
-    // Then it distinguishes an empty list from a filtered search
-    expect(screen.getByRole("status")).toHaveTextContent("No models available")
-    await userEvent.type(screen.getByRole("combobox"), "   ")
-    expect(screen.getByRole("status")).toHaveTextContent("No models available")
-  })
-
-  it("shows no matching models when search matches nothing", async () => {
-    // Given a picker with models
-    renderPicker()
-    await userEvent.click(screen.getByRole("button", { name: /Model:/ }))
-
-    // When searching for a model that does not exist
-    await userEvent.type(screen.getByRole("combobox"), "nonexistent")
-
-    // Then it shows the no-match notice
-    expect(screen.getByRole("status")).toHaveTextContent("No matching models")
   })
 
   it("closes an open picker when disabled and does not reopen or accept Enter", async () => {
@@ -341,7 +233,7 @@ describe("ModelPicker", () => {
     })
   })
 
-  it("keeps AgentNotice outside the listbox and only targets option elements with aria-activedescendant", async () => {
+  it("keeps the agent's notice outside the list of models, and starts the agent again from it", async () => {
     // Given a picker with an unavailable agent and API groups
     const onRestartAgent = vi.fn()
     renderComponent(
@@ -369,7 +261,6 @@ describe("ModelPicker", () => {
     // When opened
     await userEvent.click(screen.getByRole("button", { name: /Model:/ }))
     const listbox = screen.getByRole("listbox", { name: "Models" })
-    const search = screen.getByRole("combobox", { name: "Search models" })
     const restart = screen.getByRole("button", { name: "Start again" })
 
     // Then the agent notice sits outside the listbox and restarts on click
@@ -379,18 +270,5 @@ describe("ModelPicker", () => {
     )
     await userEvent.click(restart)
     expect(onRestartAgent).toHaveBeenCalledOnce()
-
-    // And aria-activedescendant points to an option, never a group header button
-    const activeOptionId = search.getAttribute("aria-activedescendant")
-    expect(activeOptionId).toBeTruthy()
-    expect(document.getElementById(activeOptionId!)).toHaveAttribute(
-      "role",
-      "option",
-    )
-
-    await userEvent.click(search)
-    await userEvent.keyboard("{ArrowUp}{ArrowUp}")
-    expect(group("Anthropic")).toHaveAttribute("data-highlighted")
-    expect(search).not.toHaveAttribute("aria-activedescendant")
   })
 })

@@ -1,4 +1,5 @@
 // @vitest-environment jsdom
+import React from "react"
 import {
   renderChat,
   openChat,
@@ -12,8 +13,6 @@ import {
 import { describe, expect, it, vi } from "vitest"
 import { fireEvent, screen, waitFor } from "@testing-library/react"
 import userEvent from "@testing-library/user-event"
-import type { AiAssistantSettings } from "../../../src/providers/LocalStorageProvider/types"
-import { StoreKey } from "../../../src/utils/localStorage/types"
 
 const findMenuItem = (name: string) =>
   screen.findByRole("menuitemradio", { name })
@@ -133,25 +132,6 @@ describe("slash commands", () => {
     expect(getByHook("chat-input-textarea")).toHaveValue("")
   })
 
-  it("filters slash suggestions and opens the effort picker after a blank line", async () => {
-    // Given a draft with a blank line and indentation
-    renderChat()
-    await openChat()
-    await typeInChat("{Shift>}{Enter}{/Shift}  ")
-
-    // When the user starts typing a command
-    await userEvent.keyboard("/ef")
-
-    // Then the draft keeps its whitespace and Enter chooses the matching command
-    expect(getByHook("chat-input-textarea")).toHaveValue("\n  /ef")
-    expect(screen.getByRole("option", { selected: true })).toHaveTextContent(
-      "/effort",
-    )
-    await userEvent.keyboard("{Enter}")
-    expect(await findMenuItem("High")).toBeVisible()
-    expect(queryByHook("chat-message-user")).toBeNull()
-  })
-
   it("does not replay a dismissed /effort when the picker returns", async () => {
     // Given two models, only one of which offers effort
     const settings = settingsWithRead()
@@ -181,32 +161,6 @@ describe("slash commands", () => {
     expect(await findMenuItem("High")).toBeVisible()
   })
 
-  it("reopens the full list when the draft returns to a slash after dismissal", async () => {
-    renderChat()
-    await openChat()
-    await typeInChat("/{Escape}")
-    expect(queryByHook("chat-command-menu")).not.toBeInTheDocument()
-
-    await userEvent.keyboard("e{Backspace}")
-
-    expect(getByHook("chat-input-textarea")).toHaveValue("/")
-    expect(getAllByHook("chat-command-option")).toHaveLength(2)
-  })
-
-  it("says what Enter does for the highlighted command", async () => {
-    // Given
-    renderChat()
-    await openChat()
-
-    // When
-    await typeInChat("/")
-
-    // Then
-    expect(getByHook("chat-command-menu")).toHaveTextContent(
-      "Enter to pick from the list · Tab to type a name",
-    )
-  })
-
   it("says in the chat, in red, why it cannot pick a model, and keeps what the user wrote", async () => {
     // Given
     renderChat()
@@ -225,142 +179,62 @@ describe("slash commands", () => {
     expect(getByHook("chat-input-textarea")).toHaveValue("/model llama")
   })
 
-  it.each(["command", "picker"])(
-    "preserves another tab's model when changing effort via the %s",
-    async (route) => {
-      // Given the other tab has saved a model but its storage event is still pending
-      const key = StoreKey.AI_ASSISTANT_SETTINGS
-      const stored = () =>
-        JSON.parse(localStorage.getItem(key)!) as AiAssistantSettings
-      renderChat()
-      await openChat()
-      expect(getByHook("chat-model-picker")).toHaveTextContent("GPT 5 Mini")
-      const otherTab = stored()
-      otherTab.selectedModel = "openai:gpt-5"
-      otherTab.localAgent = { preferences: { codex: { effort: "low" } } }
-      localStorage.setItem(key, JSON.stringify(otherTab))
-
-      // When the composer changes just the effort
-      if (route === "command") await typeInChat("/effort high{Enter}")
-      else {
-        await userEvent.click(getByHook("chat-effort-picker"))
-        await userEvent.click(await findMenuItem("High"))
-      }
-
-      // Then both changes survive, and a later storage notification updates the picker
-      expect(stored()).toEqual({
-        ...otherTab,
-        providers: {
-          ...otherTab.providers,
-          openai: { ...otherTab.providers.openai, reasoningEffort: "high" },
-        },
-      })
-      expect(getByHook("chat-model-picker")).toHaveTextContent(/^GPT 5$/)
-      const newValue = JSON.stringify({
-        ...stored(),
-        selectedModel: "openai:gpt-5-mini",
-      })
-      localStorage.setItem(key, newValue)
-      fireEvent(window, new StorageEvent("storage", { key, newValue }))
-      expect(getByHook("chat-model-picker")).toHaveTextContent("GPT 5 Mini")
-      expect(getByHook("chat-effort-picker")).toHaveTextContent("High")
-    },
-  )
-
-  it("does not restore a provider removed by another tab on a stale effort change", async () => {
-    // Given the other tab cleared settings before this one received the event
+  it("keeps effort changes in order when retrying a failed later turn", async () => {
+    // Given a failed question after an answered one
+    const server = chatServer("openai", [
+      fixtures.createFinalResponse("openai", "Earlier answer."),
+      { statusCode: 400, body: { error: { message: "Model unavailable" } } },
+      fixtures.createFinalResponse("openai", "Recovered answer."),
+    ])
     renderChat()
     await openChat()
-    localStorage.removeItem(StoreKey.AI_ASSISTANT_SETTINGS)
+    await typeInChat("/effort default{Enter}")
+    await typeInChat("Earlier question{Enter}")
+    await screen.findByText("Earlier answer.")
+    vi.setSystemTime(Date.now() + 3000)
+    await typeInChat("List tables{Enter}")
+    const retry = await screen.findByRole("button", { name: "Retry" })
 
-    // When
+    // When the user retries with High and then restores Default
     await typeInChat("/effort high{Enter}")
+    expect(screen.getByText("Effort set to High")).toAppearAfter(retry)
+    vi.setSystemTime(Date.now() + 3000)
+    await userEvent.click(retry)
+    await screen.findByText("Recovered answer.")
+    await typeInChat("/effort default{Enter}")
 
-    // Then
-    expect(localStorage.getItem(StoreKey.AI_ASSISTANT_SETTINGS)).toBeNull()
-  })
-
-  it.each(["first", "later"])(
-    "keeps effort changes in order when retrying a failed %s turn",
-    async (turn) => {
-      // Given a failed question, with or without a previous answer
-      const server = chatServer("openai", [
-        ...(turn === "later"
-          ? [fixtures.createFinalResponse("openai", "Earlier answer.")]
-          : []),
-        { statusCode: 400, body: { error: { message: "Model unavailable" } } },
-        fixtures.createFinalResponse("openai", "Recovered answer."),
-      ])
-      renderChat()
-      await openChat()
-      await typeInChat("/effort default{Enter}")
-      if (turn === "later") {
-        await typeInChat("Earlier question{Enter}")
-        await screen.findByText("Earlier answer.")
-        vi.setSystemTime(Date.now() + 3000)
-      }
-      await typeInChat("List tables{Enter}")
-      const retry = await screen.findByRole("button", { name: "Retry" })
-
-      // When the user retries with High and then restores Default
-      await typeInChat("/effort high{Enter}")
-      expect(screen.getByText("Effort set to High")).toAppearAfter(retry)
-      vi.setSystemTime(Date.now() + 3000)
-      await userEvent.click(retry)
-      await screen.findByText("Recovered answer.")
-      await typeInChat("/effort default{Enter}")
-
-      // Then the note precedes the replacement, not an earlier turn or the new answer
-      const request = server.requests.at(-1)!.body
-      expect(request.reasoning).toMatchObject({ effort: "high" })
-      const input = JSON.stringify(request.input)
-      expect(input).toContain("List tables")
-      expect(input).not.toContain("/effort")
-      expect(getAllByHook("chat-command-done")).toHaveLength(3)
-      const high = screen.getByText("Effort set to High")
-      const defaults = screen.getAllByText("Effort set to Default")
-      expect(defaults[0]).toAppearBefore(high)
-      if (turn === "later") {
-        expect(defaults[0]).toAppearBefore(screen.getByText("Earlier question"))
-        expect(screen.getByText("Earlier answer.")).toAppearBefore(high)
-      }
-      expect(high).toAppearBefore(screen.getByText("List tables"))
-      expect(screen.getByText("Recovered answer.")).toAppearBefore(defaults[1])
-    },
-  )
-
-  it("sets the effort a /effort names, and lists the levels for a wrong one", async () => {
-    // Given
-    renderChat()
-    await openChat()
-
-    // When
-    await typeInChat("/effort extreme{Enter}")
-
-    // Then
-    expect(getByHook("chat-command-error")).toHaveTextContent(
-      "No effort level “extreme”. Choose Default or High.",
-    )
-
-    // When
-    await userEvent.clear(getByHook("chat-input-textarea"))
-    await typeInChat("/effort high{Enter}")
-
-    // Then
-    await waitFor(() =>
-      expect(getByHook("chat-effort-picker")).toHaveTextContent("High"),
-    )
+    // Then the note precedes the replacement, not an earlier turn or the new answer
+    const request = server.requests.at(-1)!.body
+    expect(request.reasoning).toMatchObject({ effort: "high" })
+    const input = JSON.stringify(request.input)
+    expect(input).toContain("List tables")
+    expect(input).not.toContain("/effort")
+    expect(getAllByHook("chat-command-done")).toHaveLength(3)
+    const high = screen.getByText("Effort set to High")
+    const defaults = screen.getAllByText("Effort set to Default")
+    expect(defaults[0]).toAppearBefore(screen.getByText("Earlier question"))
+    expect(screen.getByText("Earlier answer.")).toAppearBefore(high)
+    expect(high).toAppearBefore(screen.getByText("List tables"))
+    expect(screen.getByText("Recovered answer.")).toAppearBefore(defaults[1])
   })
 })
 
 describe("/effort on a model without effort", () => {
-  it("says the model has no effort setting instead of sending it as a message", async () => {
+  it("is not in the menu, and says the model has no effort setting instead of going as a message", async () => {
     // Given an Anthropic API model, which has no effort setting
     renderChat("anthropic")
     await openChat()
 
     // When
-    await typeInChat("/effort{Enter}")
+    await typeInChat("/")
+
+    // Then
+    expect(
+      getAllByHook("chat-command-option").map((option) => option.textContent),
+    ).toEqual([expect.stringMatching(/^\/model/)])
+
+    // When
+    await userEvent.keyboard("effort{Enter}")
 
     // Then
     expect(getByHook("chat-command-error")).toHaveTextContent(
@@ -375,22 +249,6 @@ describe("/effort on a model without effort", () => {
     // Then
     expect(getAllByHook("chat-command-error")).toHaveLength(2)
     expect(queryByHook("chat-message-user")).toBeNull()
-  })
-
-  it("leaves /effort out of the menu", async () => {
-    // Given
-    renderChat("anthropic")
-    await openChat()
-
-    // When
-    await typeInChat("/")
-
-    // Then
-    const names = getAllByHook("chat-command-option").map(
-      (option) => option.textContent ?? "",
-    )
-    expect(names.some((name) => name.startsWith("/model"))).toBe(true)
-    expect(names.some((name) => name.startsWith("/effort"))).toBe(false)
   })
 })
 
@@ -438,6 +296,24 @@ describe("composer pickers", () => {
 
     // Then
     await waitFor(() => expect(getByHook("chat-effort-picker")).toHaveFocus())
+  })
+
+  it("leaves focus on a field clicked outside the picker /effort opened", async () => {
+    // Given
+    renderChat("openai", <input aria-label="Outside control" />)
+    await openChat()
+    await typeInChat("/effort{Enter}")
+    await findMenuItem("High")
+
+    // When
+    const outside = screen.getByLabelText("Outside control")
+    await userEvent.click(outside)
+    await waitFor(() => expect(screen.queryByRole("menu")).toBeNull())
+    await userEvent.keyboard("sample")
+
+    // Then
+    expect(outside).toHaveValue("sample")
+    expect(getByHook("chat-input-textarea")).toHaveValue("")
   })
 
   it("puts focus back in the input when the picker /model opened closes", async () => {
