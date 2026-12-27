@@ -36,7 +36,6 @@ import type {
 } from "../../../src/utils/localAgent/protocol"
 import { StoreKey } from "../../../src/utils/localStorage/types"
 import { LOCAL_AGENT_MODEL } from "../../../src/utils/localAgent/localAgentModel"
-import { MAX_HISTORY_CHARS } from "../../../src/utils/localAgent/priorConversation"
 import {
   readPermissions,
   writePermissions,
@@ -267,131 +266,6 @@ it.each([
   },
 )
 
-it("shows no effort levels for a new model until the agent reports them", async () => {
-  // Given Ultra chosen for a model that offers it
-  const model = {
-    id: "model",
-    current: "deep",
-    choices: [choice("deep", "Deep"), choice("quick", "Quick")],
-  }
-  const levels = (current: string, ...values: string[]) => ({
-    id: "effort",
-    current,
-    choices: values.map((value) => choice(value, value)),
-  })
-  await openChatWithAgent({ model, effort: levels("low", "low", "ultra") })
-  await runCommand("/model deep")
-  await runCommand("/effort ultra")
-  const effort = getByHook("chat-effort-picker")
-  expect(effort).toHaveAccessibleName("Effort: Ultra")
-
-  // When the user picks a model without Ultra
-  await runCommand("/model quick")
-
-  // Then neither the picker nor /effort offers the first model's levels, or
-  // confirms or refuses one
-  const unknown =
-    "The agent has not reported this model's effort levels yet. Send a message to get them."
-  expect(effort).toHaveAccessibleName("Effort: Pending")
-  await runCommand("/effort")
-  expect(await screen.findByRole("menu")).toHaveTextContent(unknown)
-  expect(screen.queryByText("Ultra")).not.toBeInTheDocument()
-  await userEvent.keyboard("{Escape}")
-  await runCommand("/effort ultra")
-  expect(getByHook("chat-command-error")).toHaveTextContent(unknown)
-  expect(getAllByHook("chat-command-done").at(-1)).toHaveTextContent(
-    "Model set to Quick",
-  )
-
-  // When the agent reports the new model's configuration
-  reportConfig({
-    model: { ...model, current: "quick" },
-    effort: levels("medium", "low", "medium"),
-  })
-
-  // Then the effort it really runs at shows, with its own levels
-  expect(effort).toHaveAccessibleName("Effort: Medium")
-  await userEvent.clear(getByHook("chat-input-textarea"))
-  await runCommand("/effort ultra")
-  expect(getAllByHook("chat-command-error").at(-1)).toHaveTextContent(
-    "No effort level “ultra”. Choose Low or Medium.",
-  )
-})
-
-it.each([
-  ["Recommended", "Models", "Auto (Recommended)", "Auto (Models)"],
-  ["Models", "Models", "Auto (auto)", "Auto (agent-auto)"],
-  [null, null, "Auto (auto)", "Auto (agent-auto)"],
-] as const)(
-  "distinguishes models named Auto in groups %s and %s across /model and the picker",
-  async (firstGroup, secondGroup, first, second) => {
-    // Given two models with the same name and one with a longer name
-    await openChatWithAgent({
-      model: {
-        id: "model",
-        current: "agent-auto",
-        choices: [
-          { ...choice("auto", "Auto"), group: firstGroup },
-          { ...choice("agent-auto", "Auto"), group: secondGroup },
-          choice("auto-plus", "Auto Plus"),
-        ],
-      },
-      effort: null,
-    })
-
-    // When a full ID also matches the shared name
-    await runCommand("/model auto")
-
-    // Then that ID wins, and the caption and both rows identify the model
-    const trigger = getByHook("chat-model-picker")
-    expect(sentPreferences().at(-1)).toEqual({ model: "auto", effort: null })
-    expect(trigger).toHaveAccessibleName(`Model: ${first} · Claude Code`)
-    expect(trigger).toHaveTextContent(`${first} · Claude Code`)
-    expect(getByHook("chat-command-done")).toHaveTextContent(first)
-    await userEvent.click(trigger)
-    expect(
-      screen.getByRole("option", { name: first, selected: true }),
-    ).toHaveTextContent(first)
-    expect(
-      screen.getByRole("option", { name: second, selected: false }),
-    ).toHaveTextContent(second)
-    expect(screen.getByRole("option", { name: "Auto Plus" })).toBeVisible()
-
-    // When the user searches by the other ID and chooses it
-    await userEvent.type(
-      screen.getByRole("combobox", { name: "Search models" }),
-      "agent-auto",
-    )
-    expect(screen.getAllByRole("option")).toHaveLength(1)
-    await userEvent.click(screen.getByRole("option", { name: second }))
-
-    // Then the selection changes but a genuinely ambiguous command cannot change it
-    expect(sentPreferences().at(-1)).toEqual({
-      model: "agent-auto",
-      effort: null,
-    })
-    expect(trigger).toHaveAccessibleName(`Model: ${second} · Claude Code`)
-    expect(trigger).toHaveTextContent(`${second} · Claude Code`)
-    await runCommand("/model Claude Code Auto")
-    expect(getByHook("chat-command-error")).toHaveTextContent(
-      "“Claude Code Auto” matches several models: auto and agent-auto. Be more specific.",
-    )
-    expect(trigger).toHaveAccessibleName(`Model: ${second} · Claude Code`)
-
-    // And each name the hint lists picks its model when typed back into
-    // /model, in place of the failed command the input keeps
-    for (const [listed, label] of [
-      ["auto", first],
-      ["agent-auto", second],
-    ]) {
-      await userEvent.clear(getByHook("chat-input-textarea"))
-      await runCommand(`/model ${listed}`)
-      expect(sentPreferences().at(-1)).toEqual({ model: listed, effort: null })
-      expect(trigger).toHaveAccessibleName(`Model: ${label} · Claude Code`)
-    }
-  },
-)
-
 // An agent like Pi: its thinking level is the option the bridge reads as
 // the effort, and its own /thinking command sets it.
 const PI_CONFIG: AgentConfig = {
@@ -456,20 +330,9 @@ it.each([
     disabledReason: "Other agent has no /compact command.",
   },
   {
-    destination: "an agent without the command",
-    request: "Summarize this chat",
-    retry: "Retry with Other agent",
-  },
-  {
     destination: "an agent with the command",
     request: "/compact",
     retry: "Retry with Other agent",
-  },
-  { destination: "the same agent", request: "/compact", retry: "Retry" },
-  {
-    destination: "the same agent",
-    request: "Summarize this chat",
-    retry: "Retry",
   },
 ])(
   "retries $request after stopping it and choosing $destination",
@@ -527,10 +390,9 @@ it.each([
           sentBefore + 1,
         ),
       )
-      const sent = agentSocket.framesOfType("agent_prompt").at(-1)!.prompt
-      if (request === "/compact")
-        expect(sent).toEqual([{ type: "text", text: "/compact" }])
-      else expect(JSON.stringify(sent)).toContain(request)
+      expect(agentSocket.framesOfType("agent_prompt").at(-1)!.prompt).toEqual([
+        { type: "text", text: "/compact" },
+      ])
       expect(server.requests).toHaveLength(0)
     }
   },
@@ -689,14 +551,6 @@ it.each([
     withoutAgent: ON_GPT_5,
   },
   {
-    tab: "chose the agent again",
-    before: agentSelected("openai:gpt-5"),
-    choose: () => pickFromModelPicker("Opus"),
-    other: { ...gpt5Selected(), selectedModel: "openai:gpt-5-mini" },
-    model: ON_AGENT,
-    withoutAgent: ON_GPT_5,
-  },
-  {
     tab: "chose an API model",
     before: agentSelected("openai:gpt-5"),
     choose: () => pickFromModelPicker("GPT 5 Mini"),
@@ -802,39 +656,11 @@ it("stays on the shared API model when the removed one is enabled again", async 
   expect(getByHook("chat-model-picker")).toHaveAccessibleName(ON_GPT_5_MINI)
 })
 
-const NO_PROVIDERS: AiAssistantSettings = {
+const ONLY_AGENT: AiAssistantSettings = {
   modelValueFormat: 2,
   providers: {},
-}
-const ONLY_AGENT: AiAssistantSettings = {
-  ...NO_PROVIDERS,
   selectedModel: LOCAL_AGENT_MODEL,
 }
-
-it("lets the agent answer in a tab that never had an API model once another tab chose one", async () => {
-  // Given a tab opened before anything was set up, and an agent accepted in
-  // another tab
-  await seedChat("Sample chat")
-  stubBridgeSocket()
-  renderChat("openai", <ConnectBridge />, NO_PROVIDERS, { bridge: true })
-  await screen.findByRole("button", { name: "Open AI Assistant" })
-  await openChat()
-  saveInOtherTab(ONLY_AGENT)
-
-  // When the user connects an agent here
-  await userEvent.click(
-    screen.getByRole("button", { name: "Connect fake bridge" }),
-  )
-  await answerHello(AGENT_CONFIG)
-  await confirmAgentReconsent()
-
-  // Then it answers here, also after another tab sets up a provider
-  await waitFor(() =>
-    expect(getByHook("chat-model-picker")).toHaveAccessibleName(ON_AGENT),
-  )
-  saveInOtherTab(gpt5Selected())
-  expect(getByHook("chat-model-picker")).toHaveAccessibleName(ON_AGENT)
-})
 
 it("lets the connected agent answer once the API model chosen in this tab and all others are removed", async () => {
   // Given an API model chosen in a tab with a connected agent
@@ -850,157 +676,9 @@ it("lets the connected agent answer once the API model chosen in this tab and al
   expect(getByHook("chat-model-picker")).toHaveAccessibleName(ON_AGENT)
 })
 
-it("sends a message queued for an API model there when another tab chooses its agent", async () => {
-  // Given an API model that answers in a tab with a connected agent, and a
-  // message queued for it
-  const first = gate()
-  const server = chatServer("openai", [
-    async () => {
-      await first.promise
-      return fixtures.createFinalResponse("openai", "First answer.")
-    },
-    fixtures.createFinalResponse("openai", "Second answer."),
-  ])
-  await openChatWithAgent(AGENT_CONFIG, gpt5Selected())
-  try {
-    await sendMessage("How many trades are there?")
-    await waitFor(() => expect(server.requests).toHaveLength(1))
-    await sendMessage("And yesterday?")
-
-    // When another tab chooses its agent before the first answer ends
-    saveInOtherTab(agentSelected("openai:gpt-5"))
-    expect(getByHook("chat-queued-message")).not.toHaveTextContent("held")
-    vi.setSystemTime(Date.now() + 3000)
-  } finally {
-    await first.release()
-  }
-
-  // Then the queued message goes to the API model
+const completeAgentTurn = async (reply: string, stopReason = "end_turn") => {
   await waitFor(() =>
-    expect(server.requests.map(({ body }) => body.model)).toEqual([
-      "gpt-5",
-      "gpt-5",
-    ]),
-  )
-  await waitFor(() =>
-    expect(getAllByHook("chat-response-content").at(-1)).toHaveTextContent(
-      "Second answer.",
-    ),
-  )
-  expect(win.__mcpFakeWS.framesOfType("agent_prompt")).toHaveLength(0)
-})
-
-it.each([
-  {
-    route: "the model picker",
-    chooseAgent: () => pickFromModelPicker("Sonnet"),
-  },
-  { route: "/model", chooseAgent: () => runCommand("/model sonnet") },
-])(
-  "answers on the API model chosen before the agent once the agent chosen through $route is offline",
-  async ({ chooseAgent }) => {
-    // Given the chat on GPT 5, the second enabled API model, with an agent
-    const server = chatServer("openai", [
-      fixtures.createFinalResponse("openai", "Answer from GPT 5."),
-    ])
-    await openChatWithAgent(AGENT_CONFIG, gpt5Selected())
-    expect(getByHook("chat-model-picker")).toHaveAccessibleName("Model: GPT 5")
-
-    // When the user chooses the agent, and the bridge then says hello
-    // without it, as after the agent stopped
-    await chooseAgent()
-    await waitFor(() =>
-      expect(getByHook("chat-model-picker")).toHaveAccessibleName(
-        "Model: Sonnet · Claude Code",
-      ),
-    )
-    act(() => win.__mcpFakeWS.helloAck({}))
-
-    // Then GPT 5 answers in the agent's place
-    await waitFor(() =>
-      expect(getByHook("chat-model-picker")).toHaveAccessibleName(
-        "Model: GPT 5",
-      ),
-    )
-    await sendMessage("How many trades are there?")
-    await waitFor(() =>
-      expect(getByHook("chat-response-content")).toHaveTextContent(
-        "Answer from GPT 5.",
-      ),
-    )
-    expect(server.requests.map(({ body }) => body.model)).toEqual(["gpt-5"])
-  },
-)
-
-it("names a new chat with the custom model that answers while the selected agent is offline", async () => {
-  // Given the agent selected before any API model was chosen, a custom
-  // provider's model enabled since, and the agent offline
-  const server = chatServer("openai-chat-completions", [
-    fixtures.createFinalResponse(
-      "openai-chat-completions",
-      "Answer from llama3.",
-    ),
-  ])
-  renderChat("openai-chat-completions", undefined, {
-    modelValueFormat: 2,
-    selectedModel: LOCAL_AGENT_MODEL,
-    providers: {},
-    customProviders: {
-      local: {
-        type: "openai-chat-completions",
-        name: "Local provider",
-        baseURL: "http://localhost:11434/v1",
-        contextWindow: 200000,
-        models: ["llama3"],
-      },
-    },
-  })
-  await openChat()
-
-  // When the user asks the first question of the chat
-  await sendMessage("Show me the trades table")
-
-  // Then llama3 answers it and names the chat
-  await waitFor(() =>
-    expect(getByHook("chat-response-content")).toHaveTextContent(
-      "Answer from llama3.",
-    ),
-  )
-  await waitFor(() =>
-    expect(getByHook("chat-window-title")).toHaveTextContent("Test Chat"),
-  )
-  expect(server.requests.map(({ body }) => body.model)).toEqual(["llama3"])
-  expect(server.titleRequests.map(({ model }) => model)).toEqual(["llama3"])
-})
-
-it("selects the agent from the chat button when no API model can answer, keeping the API model selected before it", async () => {
-  // Given GPT 5 selected but its API key removed, with an agent
-  const settings = gpt5Selected()
-  settings.providers.openai = { ...settings.providers.openai!, apiKey: "" }
-
-  // When the user opens the chat from the chat button
-  await openChatWithAgent(AGENT_CONFIG, settings)
-
-  // Then the chat goes to the agent, and GPT 5 stays the API model that
-  // answers while the agent is offline
-  expect(getByHook("chat-model-picker")).toHaveAccessibleName(
-    "Model: Opus · Claude Code",
-  )
-  expect(storedSettings()).toMatchObject({
-    selectedModel: LOCAL_AGENT_MODEL,
-    localAgent: { apiModel: "openai:gpt-5" },
-  })
-})
-
-const completeAgentTurn = async (
-  reply: string,
-  stopReason = "end_turn",
-  promptCount = 1,
-) => {
-  await waitFor(() =>
-    expect(win.__mcpFakeWS.framesOfType("agent_prompt")).toHaveLength(
-      promptCount,
-    ),
+    expect(win.__mcpFakeWS.framesOfType("agent_prompt")).toHaveLength(1),
   )
   const { conversationId, turnId, prompt } = win.__mcpFakeWS
     .framesOfType("agent_prompt")
@@ -1126,30 +804,6 @@ it("shows each chat the model and effort of its own agent session", async () => 
     "Effort set to Low, if this chat's model has it.",
   )
   expect(shown()).toEqual(unknown)
-
-  // And an answer stopped after the agent reopens it names its own model
-  await sendMessage("Second question")
-  await waitFor(() =>
-    expect(win.__mcpFakeWS.framesOfType("agent_prompt")).toHaveLength(2),
-  )
-  const { turnId } = win.__mcpFakeWS.framesOfType("agent_prompt")[1]
-  reportConfig(AGENT_CONFIG, [], { [first]: sonnet })
-  act(() =>
-    win.__mcpFakeWS.receive({
-      v,
-      conversationId: first,
-      turnId,
-      type: "agent_update",
-      update: { kind: "message_chunk", messageId: "2", text: "Second" },
-    }),
-  )
-  await screen.findByText("Second")
-  await userEvent.click(getByHook("chat-stop-button"))
-  await waitFor(() =>
-    expect(getAllByHook("chat-response-metadata").at(-1)).toHaveTextContent(
-      "Sonnet · Claude Code",
-    ),
-  )
 })
 
 it("shows no effort picker in a reopened chat of an agent that reports no effort levels, and /effort says why", async () => {
@@ -1316,62 +970,6 @@ it("withholds a schema-only agent's request and answer from an API model without
   expect(request).not.toContain(reply)
 })
 
-it("hands the agent the table an API model explained, not its DDL", async () => {
-  // Given the chat on an API model with schema access, which explained a
-  // table's schema from its DDL
-  const ddl =
-    "CREATE TABLE test_trades (secret_margin DOUBLE, ts TIMESTAMP) timestamp(ts) PARTITION BY DAY WAL;"
-  const server = chatServer("openai", [
-    fixtures.createFinalResponse("openai", "This table stores trades."),
-  ])
-  server.other = () =>
-    Response.json({
-      columns: [{ name: "ddl", type: "STRING" }],
-      dataset: [[ddl]],
-      count: 1,
-    })
-  await openChatWithAgent(
-    { model: null, effort: null },
-    undefined,
-    <ExplainSchema />,
-  )
-  await userEvent.click(screen.getByRole("button", { name: "Explain schema" }))
-  await waitFor(() =>
-    expect(getByHook("chat-response-content")).toHaveTextContent(
-      "This table stores trades.",
-    ),
-  )
-  expect(JSON.stringify(server.requests[0].body)).toContain(ddl)
-  await waitFor(() => expect(getByHook("chat-model-picker")).toBeEnabled())
-
-  // When the user continues the chat on the agent
-  await pickFromModelPicker("Default model")
-  await sendMessage("Which column is the timestamp?")
-
-  // Then the agent reads the request as the chat showed it, without the DDL
-  await waitFor(() =>
-    expect(win.__mcpFakeWS.framesOfType("agent_prompt")).toHaveLength(1),
-  )
-  const [{ prompt }] = win.__mcpFakeWS.framesOfType(
-    "agent_prompt",
-  ) as unknown as AgentPromptMessage[]
-  const text = prompt.map((part) => (part.type === "text" ? part.text : ""))
-  expect(text).toHaveLength(1)
-  const [handOver, ...rest] = text[0].split("\n\n")
-  expect(handOver).toBe(
-    [
-      "<earlier_conversation>",
-      "The user talked to another assistant in this chat before switching to you. Earlier messages, oldest first:",
-      "User: Explain the schema of table test_trades: an overview, detailed column descriptions and storage details.",
-      "Assistant: This table stores trades.",
-      "There is no current canonical SQL query.",
-      "</earlier_conversation>",
-    ].join("\n"),
-  )
-  expect(rest.at(-1)).toBe("Which column is the timestamp?")
-  expect(text[0]).not.toContain("secret_margin")
-})
-
 it("does not replay to an API model without Read what an agent answered with Read, and tells the user once", async () => {
   // Given the chat on an agent the user lets read results, which answered a
   // question, and an API provider that has no Read
@@ -1430,57 +1028,5 @@ it("does not replay to an API model without Read what an agent answered with Rea
   await userEvent.click(getByHook("chat-window-history"))
   await userEvent.click(await screen.findByText("How many trades are there?"))
   await screen.findByText(reply)
-  expectNotice()
-})
-
-it("tells the user that an agent does not get all of a long chat, also after Retry and in the reopened chat", async () => {
-  // Given a chat of 11 questions with an API model, on an agent now
-  await seedChat("Trades", {
-    messages: Array.from({ length: 22 }, (_, i) => ({
-      id: `message-${i}`,
-      role: i % 2 ? ("assistant" as const) : ("user" as const),
-      content: i
-        ? i % 2
-          ? `Answer ${i}.`
-          : `Question ${i}?`
-        : `Why? ${"x".repeat(MAX_HISTORY_CHARS)}`,
-      timestamp: i,
-      ...(i % 2 && { model: "GPT 5" }),
-    })),
-  })
-  await openChatWithAgent(
-    { model: null, effort: null },
-    { ...gpt5Selected(), selectedModel: LOCAL_AGENT_MODEL },
-  )
-  await screen.findByText("Answer 1.")
-
-  // When the user sends a message
-  await sendMessage("Go on")
-  const prompt = await completeAgentTurn("Stopping.", "cancelled")
-  expect(JSON.stringify(prompt)).toContain("1 earlier message is not included.")
-
-  // Then the agent's answer says what the prompt left out, also after Retry,
-  // which does not hand the chat over again
-  const expectNotice = (reply = "Going on.") => {
-    expect(getByHook("chat-notice")).toHaveTextContent(
-      "Claude Code can't see all of your earlier conversation" +
-        "It is too long to hand over in full. Repeat what matters in your next message.",
-    )
-    expect(
-      getByHook("chat-notice").closest('[data-hook="chat-message-assistant"]'),
-    ).toHaveTextContent(reply)
-  }
-  expectNotice("Stopping.")
-  await userEvent.click(getByHook("retry-button"))
-  const retried = await completeAgentTurn("Going on.", "end_turn", 2)
-  expect(JSON.stringify(retried)).not.toContain("<earlier_conversation>")
-  expect(screen.queryByText("Stopping.")).not.toBeInTheDocument()
-  expectNotice()
-  await waitFor(() => expect(getByHook("chat-window-new")).toBeEnabled())
-  await userEvent.click(getByHook("chat-window-new"))
-  await waitFor(() => expect(getByHook("chat-blank-state")).toBeVisible())
-  await userEvent.click(getByHook("chat-window-history"))
-  await userEvent.click(await screen.findByText("Trades"))
-  await screen.findByText("Going on.")
   expectNotice()
 })

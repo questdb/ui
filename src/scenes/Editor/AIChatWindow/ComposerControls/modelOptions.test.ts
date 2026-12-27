@@ -6,6 +6,7 @@ import {
   buildModelGroups,
   effortControlFor,
   filterModelGroups,
+  modelOptionLabel,
   selectedOptionKey,
 } from "./modelOptions"
 
@@ -151,6 +152,36 @@ describe("buildModelGroups", () => {
       buildModelGroups(settings, [], configurable)[0].options[0].detail,
     ).toBeNull()
   })
+
+  it.each([
+    ["Recommended", "Models", ["Auto (Recommended)", "Auto (Models)"]],
+    ["Models", "Models", ["Auto (auto)", "Auto (agent-auto)"]],
+    ["Models", null, ["Auto (auto)", "Auto (agent-auto)"]],
+  ])(
+    "tells two models named Auto in groups %s and %s apart",
+    (first, second, expected) => {
+      // Given
+      const auto = { value: "auto", name: "Auto", description: null }
+      const choices = [
+        { ...auto, group: first },
+        { ...auto, value: "agent-auto", group: second },
+        { ...auto, value: "auto-plus", name: "Auto Plus", group: null },
+      ]
+      const model = { id: "model", current: "auto", choices }
+
+      // When
+      const [group] = buildModelGroups(settings, [], agent, {
+        model,
+        effort: null,
+      })
+
+      // Then
+      expect(group.options.map(modelOptionLabel)).toEqual([
+        ...expected,
+        "Auto Plus",
+      ])
+    },
+  )
 })
 
 describe("filterModelGroups", () => {
@@ -255,6 +286,17 @@ describe("effortControlFor", () => {
         { value: "high", label: "High" },
       ],
     })
+  })
+
+  it("offers no levels for a chosen model until the agent reports them", () => {
+    // When the agent still reports the levels of the model before it
+    const control = effortControlFor(LOCAL_AGENT_MODEL, settings, agent, {
+      model: "openai/gpt-6",
+      effort: "high",
+    })
+
+    // Then
+    expect(control).toEqual({ current: null, choices: [] })
   })
 
   const levels = [
