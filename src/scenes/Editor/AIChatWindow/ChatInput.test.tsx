@@ -526,6 +526,32 @@ it.each(["answer", "skip"])(
   },
 )
 
+it("keeps the height a question needs, and shrinks only what scrolls inside", () => {
+  // Given the composer beside a transcript that can scroll
+  const { ask } = renderQuestions()
+  const textarea = getHook("chat-input-textarea")
+  const composer = textarea.closest<HTMLElement>('[class*="InputContainer"]')!
+  const flexShrink = (element: Element) => getComputedStyle(element).flexShrink
+
+  // Then a draft taller than its share scrolls in its text field
+  expect(flexShrink(composer)).toBe("0")
+  expect(flexShrink(textarea)).toBe("1")
+  expect(getComputedStyle(textarea).overflowY).toBe("auto")
+
+  // And a question keeps its height too: past its share, its options scroll
+  // between the title with Stop and the buttons
+  ask("only")
+  const card = getHook("chat-question-card")
+  expect(card.parentElement).toBe(composer)
+  expect(flexShrink(composer)).toBe("0")
+  const [header, body, footer] = Array.from(card.children)
+  expect(header).toContainElement(getHook("chat-question-stop"))
+  expect(footer).toContainElement(getHook("chat-question-skip"))
+  expect([header, footer].map(flexShrink)).toEqual(["0", "0"])
+  expect(body).toContainElement(getHook("chat-question-option"))
+  expect(getComputedStyle(body).overflowY).toBe("auto")
+})
+
 it("does not answer a question with a number typed into the composer", async () => {
   // Given the user types a follow-up while the agent works
   const { answer, ask } = renderQuestions()

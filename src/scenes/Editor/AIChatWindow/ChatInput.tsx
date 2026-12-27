@@ -80,15 +80,16 @@ import { getAllModelOptions } from "../../../utils/ai/settings"
 import { ctrlCmd } from "../../../utils/platform"
 import { isImeKeyEvent } from "../../../utils/isImeKeyEvent"
 
-const InputContainer = styled(Box)<{ $hasQuestion: boolean }>`
+// Takes the height it needs and leaves the rest to the transcript, down to a
+// few lines. Past that, a card or a long draft scrolls inside itself.
+const InputContainer = styled(Box)`
   display: flex;
   flex-direction: column;
   align-items: stretch;
   gap: 0.8rem;
   padding: 1rem 1.2rem;
-  flex-shrink: ${({ $hasQuestion }) => ($hasQuestion ? 1 : 0)};
-  min-height: 0;
-  max-height: 100%;
+  flex-shrink: 0;
+  max-height: calc(100% - min(12rem, 25%));
   width: 100%;
   margin-top: auto;
   border-top: 1px solid ${color("interactionNeutral")};
@@ -97,6 +98,9 @@ const InputContainer = styled(Box)<{ $hasQuestion: boolean }>`
 // Holds the command menu above the message box, which clips its own content.
 const ComposerField = styled.div`
   position: relative;
+  display: flex;
+  flex-direction: column;
+  min-height: 0;
   width: 100%;
 `
 
@@ -117,6 +121,7 @@ const AttachError = styled.p`
 
 // Attached images sit inside the message box, above the text.
 const ComposerAttachments = styled.div<{ $withContext: boolean }>`
+  flex-shrink: 0;
   padding: ${({ $withContext }) =>
     $withContext ? "0.8rem 1.2rem 0" : "1.2rem 1.2rem 0"};
 `
@@ -129,6 +134,7 @@ const InputWrapper = styled.div<{ $disabled?: boolean }>`
   align-items: stretch;
   position: relative;
   width: 100%;
+  min-height: 0;
   overflow: hidden;
   border: 1px solid ${({ theme }) => theme.color.borderDefault};
   border-radius: 0.6rem;
@@ -147,7 +153,7 @@ const StyledTextArea = styled(TextArea).attrs({ $tone: "accent" })<{
   $paddingRight: string
   $hasHeader: boolean
 }>`
-  flex: 0 0 auto;
+  flex: 0 1 auto;
   width: 100%;
   height: auto;
   min-height: ${({ $hasHeader }) => ($hasHeader ? "4.8rem" : "8rem")};
@@ -1200,7 +1206,6 @@ export const ChatInput = forwardRef<ChatInputHandle, ChatInputProps>(
     return (
       <InputContainer
         ref={inputContainerRef}
-        $hasQuestion={Boolean(question)}
         onKeyDown={(event) => {
           // Keep Enter handled by the composer, its questions or a portalled
           // picker out of the editor's window shortcuts.
