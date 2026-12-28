@@ -1255,11 +1255,13 @@ export async function executeAIFlow(
       )
       if (step) {
         // A new response's first thought can go on in the last one's step.
+        const wasEmpty = !step.content
         const isNewThought = step.content && !accumulatedReasoning
         step.content = step.content
           ? `${step.content}${isNewThought ? "\n\n" : ""}${chunk}`
           : chunk.trimStart()
-        hasPendingOperationHistoryUpdate = true
+        if (wasEmpty) publishHistory()
+        else hasPendingOperationHistoryUpdate = true
       }
       accumulatedReasoning += chunk
       callbacks.setIsStreaming(true)
