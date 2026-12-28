@@ -6,7 +6,7 @@ argument-hint: "[PR number or URL | commit hash | staged | unstaged] [--range=<b
 
 # Review a QuestDB Web Console change
 
-**Version 2.0.** Each change to this file raises it.
+**Version 2.0.** Bump once when releasing this skill, not during development.
 
 ```
 /review-pr [PR number or URL | commit hash | staged | unstaged]
@@ -36,8 +36,9 @@ runner returns `NOT RUN: missing review target`. Flags:
   `high`. Critical findings rated below it ship as Deferred.
 - `--body=<file>`: Step 2 checks this file as the PR body, such as a draft for
   commits not pushed yet.
-- `--prior=<file>,...`: reports or finding lists of earlier reviews; Step 2.5f
-  re-tests their findings.
+- `--prior=<file>,...`: finding files or lists of findings newly fixed since
+  an earlier review; Step 2.5f re-tests only those actionable findings (never
+  Deferred, Adjacent or listed-only items).
 - `--settled=<file>`: decisions a person made; read with `--prior` after
   discovery, each one settled (Step 2.5f).
 - `--headed`: allows the headed-browser rung (6) at level 3. Headed Chrome is
@@ -130,9 +131,13 @@ auth/SSO, Monaco.
 | Level | Step 2.5 | Discovery roles (cap) | Falsifiers | Gates |
 |---|---|---|---|---|
 | 0 | 2.5f only | parent, inline | parent, inline | typecheck, build |
-| 1 | 2.5a; 2.5e with test code | Agent 1 + up to 2 of 2, 3, 6, 8, 9, 12, 14, 15, 16, 18 | one per candidate | typecheck, build, tests |
-| 2 (default) | all; 2.5b exported only | Agent 1 + up to 4 of 2–12, 14–16, 18 | one for all candidates | typecheck, build, tests |
-| 3 | all | Up to 6 total from 1–18, including Agent 1 | one per candidate, rolling pool of 4 | typecheck, build, tests |
+| 1 | 2.5a; 2.5e with test code | Agent 1 + up to 2 of 2, 3, 6, 8, 9, 12, 14, 15, 16, 18 | one per candidate, rolling pool of 6 | typecheck, build, tests |
+| 2 (default) | all; 2.5b exported only | Agent 1 + up to 3 of 2–12, 14–16 | one per candidate, rolling pool of 6 | typecheck, build, tests |
+| 3 | all | Up to 6 total from 1–18, including Agent 1 | one per candidate, rolling pool of 6 | typecheck, build, tests |
+
+- **Concurrency:** Run up to six review leaves at once at level 3 and
+  during Step 3b at levels 1–2. Otherwise, run at most four. Respect lower
+  client capacity and queue excess work rather than dropping roles.
 
 - Every level runs Steps 1, 1b, 2, 2.4, 2.5f, 2.6, 3b, 3c and 4; a failing
   typecheck or build in Step 1b ends the review there.
@@ -140,15 +145,17 @@ auth/SSO, Monaco.
   empty/error/NULL, UX, algorithms, tests, standards) and re-tests the 2.5f findings inline, and admits each candidate inline from
   a blank evidence form before drafting severity, fix or prose. Step 3c still
   launches its risk assessors.
-- **Required discovery roles:** Agent 1 always runs at levels 1–3. Agent 18
-  also runs for a `feat` PR (by title type), or a `feat/…` branch when there
-  is no PR, and at level 3 when the change alters what a user sees, reads or
-  does. Reserve those slots first; both roles count toward the level's cap.
+- **Required discovery roles:** Agent 1 always runs at levels 1–3.
+  **Never select Agent 18 at level 2**, even for features. At levels 1
+  and 3, require Agent 18 for a `feat` PR (by title type) or, without a PR,
+  a `feat/…` branch. At level 3, also require it whenever the change alters
+  what a user sees, reads or does. Reserve required roles first; they
+  count toward the level's cap.
 - **Other discovery roles:** choose only applicable roles from the level's
   pool. Agents 2–8, 10, 11, 14 and 15 apply only when their domain is
   materially affected; Agent 9 when production behavior changes. Agent 13
   runs only when a distinct adversarial pass is warranted; Agents 16–17
-  follow their test/fix selection rules below. At levels 1–2, Agent 18 can
+  follow their test/fix selection rules below. At level 1, Agent 18 can
   also be selected for relevant user-facing changes that aren't features.
 - **Agent 12 vs. 15:** choose 12 for a changed contract with meaningful
   unchanged callers at risk, and 15 for a change to notebook engine
@@ -178,8 +185,8 @@ A standalone review needs one agent layer; a cycle needs two. Claude Code
 2.1.325 defaults to three layers and 20 concurrent agents. Check any
 `CLAUDE_CODE_MAX_SUBAGENT_SPAWN_DEPTH` or
 `CLAUDE_CODE_MAX_CONCURRENT_SUBAGENTS` overrides; the runner must have
-`Agent` in its tools. Run at most four review leaves at once, or fewer when
-capacity is lower. Only consume a finished callback/report, not a launch
+`Agent` in its tools. Follow the concurrency limits in "Review level".
+Only consume a finished callback/report, not a launch
 acknowledgement. Keep the runner alive until its children finish. If the
 client does not deliver nested background completions to their owner, use
 foreground calls, one at a time. If neither works, return `NOT RUN`.
@@ -198,11 +205,11 @@ out the private history directory or preload earlier role context.
   saved diff, title and body, 2.4 verdicts,
   `<RV>/surface.md`, the full Known bug classes, role text and discovery
   directive; Agent 13 gets only its narrower inputs, no map or PR body.
-  Give Agent 9 the Vitest coverage after `<RV>/test-run.exit` exists.
+  Give Agent 9 the Vitest output (including coverage when available)
+  after `<RV>/test-run.exit` exists.
 - **Step 3b falsifiers:** `review-prober` per the level table. Give only Step
   3b inputs. Budget 30 minutes from the first probe execution, not including
-  slot waits. The level-2 batch gets 10 minutes per candidate (at least 30).
-  Mark probes beyond budget `unknown` and still return each required form.
+  slot waits. Mark probes beyond budget `unknown` and still return the form.
 - **Step 3c risk:** `risk-assessor`, one per rated finding; only Step 3c
   inputs. It does not run tests.
 
@@ -212,44 +219,11 @@ finished. Confirm stopped commands are gone before releasing locks or
 removing their worktrees. The parent owns role selection, the private
 ledger, admission, severity, risk and report.
 
-## Running heavy commands
+## Running checks
 
-The review box has about 15 GB, of which agents and the harness hold about
-4.5 GB, and the host can take more back at any time. So every heavy command
-of the review, its agents and review-cycle fixers runs inside **one machine-wide budget of
-9 units** (about 1 GB each), shared with every other review, repo and
-worktree on the machine:
-
-```bash
-node "$REPO/scripts/with-slots.mjs" <weight> -- <command>
-```
-
-| Job | Weight |
-|---|---|
-| `yarn install`, `yarn add` | 2 |
-| Vitest on explicit test files, `--maxWorkers=1 --minWorkers=1` (a probe) | 1 |
-| `vitest related` (avoid: a shared util pulls in most of the suite) | 2 |
-| Full suite, with or without coverage, `--max-workers 4` | 3 |
-| `yarn typecheck` | 3 |
-| `yarn build` (includes the checker's tsc) | 4 |
-| `vite preview` of a built `dist` | 0 |
-| Cypress spec | 2 |
-| QuestDB server for Cypress | 2 |
-| Headed Chrome probe (rung 6) | 3 |
-| Vite dev server (loads the type checker) | 3 |
-
-- **Checker:** the wrapper adds 1 to a job that runs Vite, Vitest or a build
-  while the `vite.config.mts` of its working
-  directory starts `vite-plugin-checker` with no `process.env.VITEST` guard,
-  and logs it. Pass the table's weight.
-- **Waiting is normal.** "waiting for a free slot (normal, do not cancel)"
-  means wait; the wrapper never fails for lack of budget, never runs a job
-  before its weight fits, and prints the holders every 5 minutes. A wrapped
-  command that calls the wrapper again runs at once, inside its parent's
-  slots.
 - **Tests:** name the test files; prefer them to `vitest related`, and when
   related would pull in a large share of the suite, rely on the parent's full
-  run instead. Call Vitest as `TZ=UTC yarn vitest run <files> --maxWorkers=1 --minWorkers=1`
+  run instead. Call Vitest as `TZ=UTC yarn vitest run <files>`
   (`yarn test` sets `TZ=UTC`; a direct call does not).
 - **Only the review's parent runs the full suite,** once per round (Step
   2.6). Subagents never run `yarn test` or the whole suite.
@@ -264,8 +238,8 @@ node "$REPO/scripts/with-slots.mjs" <weight> -- <command>
 - **Killed runs are "not run",** never passing and never failing: exit 129
   (SIGHUP: the session went away) or 137 (SIGKILL, usually OOM; on Linux
   `dmesg` shows "Killed process", on macOS rely on the exit code). Re-run
-  alone through the wrapper. Never skip a test or call it verified because
-  its run was slow, waited or died; report it as not run until it runs.
+  after resolving the cause. Never skip a test or call it verified because
+  its run was slow or died; report it as not run until it runs.
 - **Never speed Vitest up** with `isolate: false`, the `vmThreads` pool or
   `deps.optimizer`: each breaks 50-130 test files.
 
@@ -358,9 +332,14 @@ For `--fresh`, do not inspect branch logs, other transcripts or review
 history, even if available. This applies to the runner and all its roles.
 
 **Each shell call may be a new shell.** Use Bash for these snippets. Once
-`$REV` is set, write
-`printf 'export RV=%q REPO=%q BASE=%q REV=%q HIST=%q\n' "$RV" "$REPO"
-"$BASE" "$REV" "$HIST" > "$RV/env.sh"` and start every later block with
+`$REV` is set, write:
+
+```bash
+printf 'export RV=%q REPO=%q BASE=%q REV=%q HIST=%q\n' \
+  "$RV" "$REPO" "$BASE" "$REV" "$HIST" > "$RV/env.sh"
+```
+
+Start every later block with
 `. <absolute path>/env.sh`. Give subagents absolute paths, never `$RV` or
 `$REPO`; `<RV>` and `<REPO>` below stand for them.
 
@@ -394,7 +373,7 @@ WT="$RV/head"
 git worktree add --detach "$WT" "$REV"
 git worktree add --detach "$RV/base" "$(git merge-base "$BASE" "$REV")"
 cd "$WT" || exit
-node "$REPO/scripts/with-slots.mjs" 2 -- yarn install --immutable || exit
+yarn install --immutable || exit
 # Set BUILD_CACHE from the internal flag first; otherwise unset it. Do not
 # inherit a cache path from the ambient shell.
 BUILD_CACHE=${BUILD_CACHE:-"$RV/build-cache"}
@@ -404,13 +383,15 @@ UI_PROFILE="ui-yarn-build-v1:$YARN_VERSION"
 export BUILD_CACHE CACHE_TOOL UI_PROFILE
 printf 'export BUILD_CACHE=%q CACHE_TOOL=%q UI_PROFILE=%q\n' \
   "$BUILD_CACHE" "$CACHE_TOOL" "$UI_PROFILE" >> "$RV/env.sh"
-nohup sh -c 'node "$REPO/scripts/with-slots.mjs" 3 -- yarn typecheck; echo $? > "$RV/typecheck.exit"' > "$RV/typecheck.txt" 2>&1 &
+nohup sh -c 'yarn typecheck; echo $? > "$RV/typecheck.exit"' > "$RV/typecheck.txt" 2>&1 &
 nohup sh -c 'node "$CACHE_TOOL" "$BUILD_CACHE" ui "$REV" "$UI_PROFILE" -- \
-  node "$REPO/scripts/with-slots.mjs" 4 -- yarn build > "$RV/head-dist.path"; \
+  yarn build > "$RV/head-dist.path"; \
   echo $? > "$RV/build.exit"' > "$RV/build.txt" 2>&1 &
 ```
 
-Before Step 2.6 starts any test, wait for both exit files.
+Before Step 2.6 starts any test, wait for both exit files. Treat an
+interruption or timeout as infrastructure failure even if
+partial output contains compiler errors.
 - **Both pass:** go on. Typecheck always runs; only a validated exact-key
   hit can skip the build. The hit is recorded in this attempt's `build.txt`
   and the chosen path in `head-dist.path`. No later step or leaf rebuilds
@@ -424,11 +405,11 @@ Before Step 2.6 starts any test, wait for both exit files.
   TypeScript errors typecheck reports (`vite-plugin-checker` type-checks
   during the build), file one finding for both. Stop remaining checks and
   remove the worktrees.
-- **Infrastructure failure:** any other non-zero exit, such as with-slots
-  usage (2), a spawn failure (127), `MODULE_NOT_FOUND`, or an install error
+- **Infrastructure failure:** any other non-zero exit, such as a spawn
+  failure (127), `MODULE_NOT_FOUND`, or an install error
   the PR's lockfile did not cause: fix it and re-run; never a finding.
   Preserve the original log and exit before retrying. Exit 129 or 137:
-  not run; run that check again ("Running heavy commands").
+  not run; run that check again ("Running checks").
 - **Fanout blocked or incomplete:** at every level with required agents
   (including Step 3c at level 0), if any required role cannot launch fresh
   or fails to return a valid required result, do not substitute inline
@@ -578,8 +559,13 @@ returns** (level 0: after the inline pass).
   `$HIST/settled.md`. At ledger time, a candidate that restates it (same
   problem, same place, however found) is `OMITTED settled`. Only another
   symptom, or a later commit making it worse, is new.
-- **Other earlier findings:** one line each in `$HIST/earlier-findings.md`:
-  trigger, claimed symptom and size, claimed fixing commit. A claimed fix is a
+- **Other earlier findings:** one line each in `$HIST/earlier-findings.md`
+  for actionable findings in `--prior` (or PR threads) whose fix needs
+  verification: trigger, claimed symptom and size, claimed fixing commit. Skip
+  Deferred, Adjacent and listed-only sections even if a full report is passed
+  via `--prior`; do not re-probe or re-rate ignored items unless fresh
+  discovery raises them. Never add fixed findings to `--settled` (settled
+  suppresses a finding even if a fix is broken or regresses). A claimed fix is a
   hypothesis. Each enters the Step 3b ledger as a candidate (merged with a
   discovery candidate stating the same problem) and goes to **falsifiers
   only**, with a neutral proposition (trigger and claimed symptom; no verdict,
@@ -591,24 +577,28 @@ The Step 4 admission audit checks this.
 ## Step 2.6: Tests and coverage
 
 At levels 1–3, the parent runs Vitest once in the head worktree from
-Step 1b, with its built-in coverage report. This is also the test gate
-(Step 3b). At level 0, inspect relevant tests inline; no full suite is
-required.
+Step 1b. This is also the test gate (Step 3b). Use the installed V8
+provider; never add dependencies for coverage. If absent, run the same
+suite without coverage and report it as not measured. At level 0, inspect
+relevant tests inline; no full suite is required.
 
 ```bash
 . <RV>/env.sh
 cd "$RV/head" || exit
-# Test-only dependency for older revisions, after both build/typecheck gates.
-[ -d node_modules/@vitest/coverage-v8 ] || node "$REPO/scripts/with-slots.mjs" 2 -- \
-  yarn add -D "@vitest/coverage-v8@$(node -p 'require("vitest/package.json").version')" || exit
-nohup sh -c 'node "$REPO/scripts/with-slots.mjs" 3 -- env TZ=UTC yarn vitest run \
-  --maxWorkers=4 --minWorkers=1 --coverage --coverage.reporter=text \
-  --coverage.all --coverage.include "src/**/*.{ts,tsx}"; echo $? > "$RV/test-run.exit"' \
-  > "$RV/test-run.txt" 2>&1 &
+nohup sh -c '
+  if [ -f node_modules/@vitest/coverage-v8/package.json ]; then
+    set -- --coverage --coverage.reporter=text --coverage.all --coverage.include "src/**/*.{ts,tsx}"
+  else
+    echo "Coverage not measured: @vitest/coverage-v8 is not installed"
+    set -- --coverage.enabled=false
+  fi
+  TZ=UTC yarn vitest run "$@"
+  echo $? > "$RV/test-run.exit"
+' > "$RV/test-run.txt" 2>&1 &
 ```
 
-Read the uncovered files and lines in the Vitest output and check them
-against the diff. Inspect the tests for meaningful assertions: a line
+When measured, check uncovered lines against the diff. In either case
+inspect the tests for meaningful assertions: a line
 running is not proof the behavior was checked. Report a gap as a finding
 only when it is Critical (below). Moderate and minor gaps go on a
 list-only line; they never enter the fix queue. For a Critical gap, give
@@ -626,13 +616,14 @@ not gaps merely because they did not run.
 
 For base and probe worktrees, link `node_modules` from `$RV/head` if their
 `package.json` and `yarn.lock` match; otherwise run
-`node "$REPO/scripts/with-slots.mjs" 2 -- yarn install`.
+`yarn install`.
 
 ## Step 3: Change-specific candidate discovery
 
 Select discovery roles using the pool, required roles and priorities in
-"Review level". The cap is the total selected for this review, not a
-concurrency limit. Inputs: "Native review agents".
+"Review level". The discovery cap limits the total roles selected. Launch
+each as soon as its inputs and capacity allow, up to six together at
+level 3. Inputs: "Native review agents".
 
 ### Candidate-discovery directive (applies to all agents)
 
@@ -906,8 +897,8 @@ production line it depends on and what the assertion does when it is
 reverted. A stated `no test, because...` is valid and is not a finding
 unless the gap is Critical. Skip for features and refactors.
 
-**Agent 18 — User experience.** Whenever the change alters what a user sees,
-reads or does (UI, copy, defaults, errors, flows, agent-facing tool text).
+**Agent 18 — User experience.** Levels 1 and 3 only. Review what a user
+sees, reads or does (UI, copy, defaults, errors, flows, agent-facing tool text).
 Work from the task, not the code:
 
 1. Name the task, the user and the start state.
@@ -971,11 +962,11 @@ gate is the Step 2.6 Vitest run. Read `$RV/test-run.exit` and the Vitest
 summary in `$RV/test-run.txt` before the falsifier fanout. Level 0 has no
 test gate.
 
-- **Not run:** exit 129 or 137, worker failure, or another infrastructure
+- **Not run:** exit 124, 125, 129, 137 or 143, worker failure, or another infrastructure
   error without a test failure. Fix the setup and re-run. If only coverage
   is unavailable, run the suite without it and say coverage was not measured.
-- **FAILED:** re-run each failed file alone (`TZ=UTC yarn vitest run <file>
-  --maxWorkers=1 --minWorkers=1`, weight 1). Passes alone: no gate failure; name it as
+- **FAILED:** re-run each failed file alone (`TZ=UTC yarn vitest run <file>`).
+  Passes alone: no gate failure; name it as
   timing-dependent under Tests and coverage. Fails alone: run it in `$RV/base`.
   Fails there too: pre-existing, no gate failure. Passes there: gate failure.
 - **Locale:** if the locale breaks tests that do not touch the change
@@ -1004,12 +995,12 @@ source proof, from a blank form, before any prose. Anything that needs an
 execution (a runtime shape, a race, a regression-test claim, a coverage gap
 whose impact depends on running code) goes to a falsifier.
 
-Falsifiers per the level table, 2.5f findings included in every level's
-candidates: at levels 1 and 3, one `review-prober` per atomic candidate; at
-level 2, one `review-prober` that receives every neutral proposition and
-returns one admission form per candidate; level 0 runs the same protocol
-inline. At level 3, run them as a **rolling pool of four**: start four, and
-refill as soon as you consume a finished result; use the foreground
+Include Step 2.5f candidates under the same rules. Level 0 runs the
+protocol inline. At levels 1–3, assign each atomic candidate that needs
+execution to a fresh `review-prober` with its own output directory and
+one admission form. Use a **rolling pool of six** at levels 1–3.
+Start fewer if there are fewer candidates or less agent capacity.
+Refill as soon as you consume a finished result; use the foreground
 fallback in "Native review agents" when necessary.
 Use Step 1b's base source worktree and add `<RV>/probe` detached at `$REV`.
 Link or install `node_modules` in base and probe as in Step 2.6. Write
@@ -1019,29 +1010,34 @@ disproof instruction, Admission fields, Special burdens, Net user impact
 and the Executed-evidence ladder,
 from this skill. **A falsifier receives only:**
 
-- the neutral proposition (level 2: all of them) and its matching "Checks by
-  claim type" entries;
+- its single neutral proposition and matching "Checks by claim type" entries;
 - `<RV>/falsifier-contract.md`;
 - the repository path, `$REV`, the merge-base SHA, `<RV>/head`, `<RV>/base`,
   and `<RV>/probe` with its lock rule;
 - relevant file names and raw artifact paths;
 - probe rules:
+  - Read the reviewed code from the named scratch worktree (or the pinned
+    Git revision), never from the agent's launch checkout. In each shell
+    call that runs a probe, explicitly `cd` to its assigned absolute
+    worktree before running tools. Before the first run for each side,
+    check the scratch HEAD matches the assigned SHA. A mismatch is not
+    evidence; do not fall back to the launch checkout.
   - a probe that only adds a test writes it under `<RV>/head` or `<RV>/base`
     `src/` with a unique name (`src/zz-probe-<id>.test.ts`), runs it with
-    `node "<REPO>/scripts/with-slots.mjs" 1 -- env TZ=UTC yarn vitest run
-    <file> --maxWorkers=1 --minWorkers=1`, and deletes it before replying;
+    `TZ=UTC yarn vitest run <file>`, and deletes it before replying;
   - a probe that changes production files (a revert, a mutation) runs in
     `<RV>/probe`, **one at a time**: take the lock with `until mkdir
     "<RV>/probe.lock" 2>/dev/null; do sleep 10; done; echo <id> >
     "<RV>/probe.lock/owner"`, check out the revision it needs, change, run,
     then `git -C <RV>/probe checkout -- . && git -C <RV>/probe clean -fdq &&
     rm -rf "<RV>/probe.lock"` before replying;
-  - every run goes through `<REPO>/scripts/with-slots.mjs` and waits when
-    it waits; a killed run (exit 129 or 137) is re-run, never reported;
+  - a timed-out, cancelled or killed run is not evidence. Retry only after
+    resolving the cause;
   - never run `yarn typecheck`, `tsc`, `yarn build`, `yarn lint` or the
     whole suite (`yarn test`); cite `<RV>/typecheck.txt` and
     `<RV>/build.txt`;
-  - browser rungs use the URL the parent gives;
+  - for browser rungs, request the pinned app and verified artifact paths
+    from the parent and use the browser helper below, never a user server;
 - its output directory, `<RV>/falsify/<id>/`.
 
 A wait timeout alone does not stop a falsifier or its commands. If the
@@ -1170,7 +1166,7 @@ Use the cheapest sufficient rung and name it in the Evidence line.
 2. **Scratch Vitest test on extracted logic** (parsers, query building,
    migrations, compression, reducers, selectors, permissions, dispatch,
    utils): `src/**/*.test.ts` in the worktree (Vitest's include globs), run
-   as a probe (weight 1, `TZ=UTC`, `--maxWorkers=1 --minWorkers=1`), then delete. Regression claims: pass at head, fail
+   as a probe (`TZ=UTC`), then delete. Regression claims: pass at head, fail
    with the hunk reverted.
 3. **Scratch Vitest for async orchestration** (epics, client, refresh engine):
    `TestScheduler` marbles for RxJS, controllable promises in forced order,
@@ -1182,15 +1178,8 @@ Use the cheapest sufficient rung and name it in the Evidence line.
    Geometry, scrolling, virtualization and Monaco need rung 5.
 5. **Targeted Cypress spec (level 3):** Monaco, focus, browser IndexedDB,
    layout, UI interleavings. Reuse `test/e2e/commands.js` and
-   `test/e2e/fixtures`; one spec, against `vite preview` of the worktree's
-   built `dist` (Step 1b's build; no type checker, weight 0) and the
-   QuestDB server the parent runs. Harnesses may set `ELECTRON_RUN_AS_NODE`,
-   which breaks Cypress:
-
-   ```bash
-   node "<REPO>/scripts/with-slots.mjs" 2 -- env -u ELECTRON_RUN_AS_NODE \
-     yarn cypress run --spec <file> --config baseUrl=<preview URL>
-   ```
+   `test/e2e/fixtures`. Run a single spec per command in the pinned app
+   using the browser recipe below.
 
 6. **Headed browser (level 3, `--headed`):** interaction timing (drag or resize lag,
    pointer coalescing, scroll jank), which headless Chromium and jsdom miss.
@@ -1199,19 +1188,33 @@ Use the cheapest sufficient rung and name it in the Evidence line.
    base:
 
    ```bash
-   PW=$(mktemp -d /tmp/review-pw-XXXXXX) && cd "$PW" && npm init -y >/dev/null
-   node "<REPO>/scripts/with-slots.mjs" 2 -- npm i playwright
-   # probe.mjs: chromium.launch({ channel: "chrome", headless: false })
-   node "<REPO>/scripts/with-slots.mjs" 3 -- node probe.mjs
+   # Parent only, once per review for rung 6. Give probes this directory.
+   PW=$(mktemp -d /tmp/review-pw-XXXXXX) && cd "$PW" || exit
+   PW_PKG=$(node -e '
+     try {
+       console.log(require.resolve("playwright/package.json", { paths: process.argv.slice(1) }))
+     } catch (e) {
+       if (e.code !== "MODULE_NOT_FOUND") throw e
+     }
+   ' "<REPO>" "$HOME" "$(npm root -g)") || exit
+   if [ -n "$PW_PKG" ]; then
+     mkdir node_modules && ln -s "$(dirname "$PW_PKG")" node_modules/playwright || exit
+   else
+     npm install --prefix "$PW" --no-save --package-lock=false playwright || exit
+   fi
+   # In a unique $PW/probe-<id>.mjs: import { chromium } from "playwright";
+   # chromium.launch({ channel: "chrome", headless: false })
+   # Read process.env.CONSOLE_URL and run via the browser recipe below.
    ```
 
 Rungs 5-6: **do not build state through the UI.** Seed `localStorage`,
 IndexedDB (Dexie database `web-console`: buffers, notebooks, settings) and
-auth directly, then go to the interaction. Browser probes run one at a time.
+auth directly, then go to the interaction. Use an isolated browser context per job.
 
 **Browser environment.** Use a browser only when a lower rung cannot decide.
-Only now obtain the base `dist` (when comparing base) and QuestDB JAR. Stop
-any previous browser environment first. Use the exact head or merge-base
+Only now have the parent obtain the base `dist` (when comparing base) and
+QuestDB JAR, once per artifact key even for simultaneous requests.
+Use the exact head or merge-base
 worktree as `APP`, never a mutation worktree, and set `APP_SHA` to its
 pinned full SHA.
 
@@ -1220,8 +1223,8 @@ pinned full SHA.
   In that base worktree, look up
   `node "$CACHE_TOOL" "$BUILD_CACHE" ui "$APP_SHA" "$UI_PROFILE"`.
   On exit 1 (miss), detach a fresh scratch build worktree at `$APP_SHA`,
-  install with `with-slots` (2) and `yarn install --immutable`, then repeat
-  the lookup there with `-- node "$REPO/scripts/with-slots.mjs" 4 -- yarn build`.
+  install with `yarn install --immutable`, then repeat the lookup there
+  with `-- yarn build`.
   As for head, capture the selected path, stderr and exit separately in
   `$RV`; another nonzero exit is not a miss. Use the selected path as `DIST`.
 - **QuestDB:** take `QSHA` from `git ls-tree "$APP_SHA" -- test/e2e/questdb`
@@ -1255,7 +1258,7 @@ pinned full SHA.
   JAR_ATTEMPT=$(mktemp -d "$RV/questdb-$QSHA.XXXXXX") || exit
   STATUS=0
   node "$CACHE_TOOL" "$BUILD_CACHE" jar "$QSHA" "$QDB_PROFILE" -- \
-    node "$REPO/scripts/with-slots.mjs" 4 -- mvn clean package -e \
+    mvn clean package -e \
       -pl core -am -DskipTests "${MAVEN_PROFILES[@]}" \
     > "$JAR_ATTEMPT/artifact.path" 2> "$JAR_ATTEMPT/build.txt" || STATUS=$?
   printf '%s\n' "$STATUS" > "$JAR_ATTEMPT/build.exit"
@@ -1267,36 +1270,22 @@ pinned full SHA.
   If a verified JAR or UI build cannot be obtained, keep the failure logs
   in this attempt and mark the browser evidence unverified.
 
-Preview uses a scratch copy of the selected `dist`; remove only the old
-`$APP/dist` (no trailing slash: it could be a symlink), never the cache.
-Check that `dist` is not tracked and the preview is stopped before replacing
-it. Pass the selected JAR explicitly on each start; do not use the script's
-fallback or inherit a previous JAR. The parent serves one worktree at a time:
+Pass the prober the absolute paths for `APP`, `DIST`, `VERIFIED_JAR` and
+`VERIFIED_JAVA` (the selected JDK's `$JAVA_HOME/bin/java`), the pinned
+`APP_SHA` and the absolute `BROWSER_TOOL="$REPO/scripts/review-browser-env.mjs"`
+path from the review checkout, not writable cache access. Do not rely on
+shell variables carrying over. The helper starts a private database and
+Vite server for each command, sets `CYPRESS_BASE_URL`, `CONSOLE_URL` and
+`QDB_URL`, and stops both servers when the command exits.
 
 ```bash
-[ -n "$VERIFIED_JAR" ] && [ -f "$DIST/index.html" ] && \
-  [ "$(git -C "$APP" rev-parse HEAD)" = "$APP_SHA" ] && \
-  [ -z "$(git -C "$APP" ls-files -- dist)" ] || exit 1
-rm -rf -- "$APP/dist" && cp -R "$DIST" "$APP/dist" || exit
-BROWSER_DIR=$(mktemp -d "$RV/browser.XXXXXX") || exit
-QDB_JAVA="$JAVA_HOME/bin/java" QDB_JAR="$VERIFIED_JAR" \
-  node "$REPO/scripts/review-browser-env.mjs" start --app "$APP" --dir "$BROWSER_DIR" || exit
-. "$BROWSER_DIR/browser-env.sh"   # QDB_URL, PREVIEW_URL
-CYPRESS_STATUS=0
-(
-  cd "$APP" || exit
-  node "$REPO/scripts/with-slots.mjs" 2 -- env -u ELECTRON_RUN_AS_NODE \
-    yarn cypress run --spec <file> --config baseUrl="$PREVIEW_URL"
-) || CYPRESS_STATUS=$?
-node "$REPO/scripts/review-browser-env.mjs" stop --dir "$BROWSER_DIR" || exit
-exit "$CYPRESS_STATUS"
+cd "$APP" || exit
+QDB_JAVA="$VERIFIED_JAVA" node "$BROWSER_TOOL" --app "$APP" --sha "$APP_SHA" \
+  --dist "$DIST" --jar "$VERIFIED_JAR" -- yarn cypress run --spec <file>
+# Rung 6 only: replace the command after -- with node "$PW/probe-<id>.mjs".
 ```
 
-Record each `BROWSER_DIR` for cleanup. Each start uses a new database and
-free ports, never a user server. The QuestDB process holds 2 slots until
-`stop`; preview is weight 0. Falsifiers get URLs and any named artifacts
-read-only, not cache publication access. Remove the temporary build worktrees using the
-same cleanup rules as the other review worktrees.
+Remove temporary build worktrees only after the consumers have finished.
 
 Below level 3, a claim needing rungs 5-6 is omitted with the limitation
 recorded; at level 3 without `--headed`, so is a claim that only rung 6 can
@@ -1353,10 +1342,12 @@ one, coverage gaps included, except those that **block by rule**:
 Moderate and Minor never block and are not rated; Adjacent drafts are not
 findings.
 
-One `risk-assessor` per finding, at every level. **It receives** a neutral
-account: the admitted proposition, the executed trigger and its artifact
-paths, the results at `$REV` and at the merge base, the relevant files, the PR
-body, the revision identities, and an output file under `<RV>/risk/`; it finds
+At every level, assign one independent `risk-assessor` per rated finding.
+Run them in parallel within the concurrency limits in "Review level".
+**Each receives** a neutral account: the admitted proposition, the executed
+trigger and its artifact paths, the results at `$REV` and at the merge base,
+the relevant files, the PR body, the revision identities, and a distinct
+output file under `<RV>/risk/`. It finds
 the population itself. **Never** the severity, the net impact, the narrative,
 the fix or votes. Its impact and likelihood tiers and risk matrix are in
 `.claude/agents/risk-assessor.md`.
@@ -1668,5 +1659,4 @@ gaps go on a list-only line; do not list every uncovered line.
     (Deferred are counted in their section). A long or severity-heavy report
     re-runs admission.
 - Never make the verdict conditional on splitting the change.
-- Remove every worktree (`git worktree remove --force <path>`) and stop the
-  browser environment (`review-browser-env.mjs stop`); say so.
+- Confirm jobs are terminal before removing review worktrees. Report cleanup.
