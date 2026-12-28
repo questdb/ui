@@ -6,7 +6,7 @@ argument-hint: "[PR number or URL | --range=<base>..<head>] [--settled=<file>] [
 
 # Review cycle
 
-**Version 1.0.** Each change to this file raises it.
+**Version 1.0.** Bump once when releasing this skill, not during development.
 
 Run `/review-cycle <args>` in Claude Code and use `$ARGUMENTS`.
 Run this skill in the main conversation; it owns all user questions.
@@ -20,7 +20,10 @@ cycle ends.
 an earlier result anchors them and hides new bugs. Fixers fix best with
 history: the same kind of bug coming back is a cause to fix once, not a
 patch to repeat. So level-2 reviews never see earlier findings except through
-review-pr's falsifiers (`--prior`). The final L3 review is always
+review-pr's falsifiers (`--prior`), and only for findings newly fixed since
+the previous pass. Never add fixed findings to `settled.md` (settled suppresses
+even a broken fix), and never pass confirmed fixes or Deferred, Adjacent or
+level-2 Minor items via `--prior`. The final L3 review is always
 completely fresh: it must never receive previous context, prior findings,
 the ledger, open or listed items, leftover Moderates, or earlier reports.
 Leftover items are recorded only in the cycle's own ledger and final
@@ -32,7 +35,8 @@ summary. Fixers always see the history of the findings and fixes near theirs.
 - `--settled=<file>`: the user's decisions (declined findings, design
   choices). Every review gets it; answers the user gives during the cycle
   are added to it.
-- `--max-fixers=N`: fixers running at once; default 4.
+- `--max-fixers=N`: positive integer; caps both simultaneous fixers and
+  pooled fixer worktrees. Default 4. Retain this cap on resume.
 - `--limit=N`: maximum cycle rounds (defined below). Omit for
   no limit. If supplied, require a positive integer before starting work.
 
@@ -136,12 +140,12 @@ or resume, pause if HEAD differs from the SHA pinned for that review.
 Always pass `--range=<pinned base SHA>..<local HEAD SHA>`, even if a PR was
 given. Never review the PR's remote head in place of the local HEAD.
 
-Pass `--build-cache=<absolute BUILD_CACHE>` to every review attempt. Run
-one review at a time: its `review-pr-runner` is the sole build publisher.
+Pass `--build-cache=<absolute BUILD_CACHE>` to every review attempt.
+Run one review at a time: its `review-pr-runner` is the sole build publisher.
 Before retrying or launching the next review, confirm the previous runner
 and its build commands are terminal. Fixers and review leaves never publish
-review artifacts or receive the writable cache as a task input; private
-fixer validation builds still follow the existing slot rules.
+review artifacts or receive the writable cache as a task input. Fixers
+run validation builds in their own worktrees.
 
 Assign a new, empty output directory to each attempt, including retries.
 Before acting on any verdict, verify that its `report.md` records the pinned
@@ -160,9 +164,13 @@ in `settled.md` and rerun the same review before continuing.
 
 ### 1. Run a level-2 review
 
-- Launch `review-pr-runner` with the Review template: level 2,
-  `--settled=$STATE/settled.md`, and on later passes `--prior` = every
-  earlier report of this cycle.
+- Launch `review-pr-runner` with the Review template: level 2 and
+  `--settled=$STATE/settled.md`. On later passes, pass `--prior` = only the
+  finding files (`<ID>.md`) for findings newly fixed since the previous
+  review (omit `--prior` if none were newly fixed). Verify each fix once:
+  never re-pass findings already confirmed fixed by an earlier pass, never
+  pass whole prior reports or Deferred, Adjacent or level-2 Minor findings
+  via `--prior`, and never add fixed findings to `settled.md`.
 - Add every finding to the ledger. List Deferred and Adjacent findings, and
   list level-2 Minor findings as `listed` without dispatching them. Use
   Step 2 to attribute and group only Blocking and Moderate findings before
@@ -233,28 +241,87 @@ Regroup overlapping work before edits.
 
 ### 3. Fix in parallel
 
-For each group, create a dedicated worktree from the current HEAD and
-record its exact base SHA. Use the worktree path explicitly in each shell
-or file call. Never write to the cycle checkout or another group's path:
+**One worktree pool per cycle.** The orchestrator alone assigns lanes
+1 through `--max-fixers` across all passes, retries and cleanup. Reuse an
+idle lane first; create one only on demand, never more than the cap. A
+lane is a checkout, not a group: one writer at a time, a new agent and
+branch per attempt. Give the agent the absolute checkout path; do not
+request another worktree from the agent runtime.
+
+Keep lane state in the checkpoint (path, cache, dependency inputs, last
+detached SHA, idle/busy/quarantined). Record **each attempt separately**:
+group, attempt number, lane, base, branch, agent ID, result and tip. On
+resume reconcile with `git -C "$REPO" worktree list --porcelain` and the
+agents' actual state. Never infer idle from a timeout or an empty index.
+
+**Acquire.** Reserve lane `N` before preparing it. Pin the cycle HEAD and
+use a fresh `ATTEMPT` number, including on retries and repeated cleanup:
 
 ```bash
+WT="$STATE/wt/$N"
+CACHE_DIR="$STATE/vite/$N"
 FIX_BASE=$(git -C "$REPO" rev-parse HEAD)
-BRANCH="cycle/$(basename "$STATE")/$GROUP"
-git -C "$REPO" worktree add -b "$BRANCH" "$STATE/wt/$GROUP" "$FIX_BASE"
-CACHE_DIR=$(mktemp -d "$STATE/vite.XXXXXX")
-# Link paths only under the conditions below.
-ln -s "$REPO/node_modules" "$STATE/wt/$GROUP/node_modules"
+BRANCH="cycle/$(basename "$STATE")/$GROUP-$ATTEMPT"
 ```
 
-Pass the absolute `CACHE_DIR` to each fixer. Link dependencies only if they
-are installed, the manifests and lockfile match, and the target's
-`vite.config.mts` uses `QDB_VITE_CACHE_DIR` for its `cacheDir`. Otherwise
-install dependencies in that worktree under `with-slots` (weight 2). Use a
-new cache directory for cleanup and each new fixer worktree too.
+For an idle lane, verify ownership, inactivity, cleanliness and detached
+HEAD at the recorded SHA. Reuse its private dependencies and Vite cache
+only if present and compatible with `FIX_BASE`: compare the installed
+manifests, lockfile, Yarn config/patches, Node and Yarn versions and Vite
+config. A new source SHA alone is not a cache miss. If incompatible,
+retire the clean lane first (Pool lifetime below).
 
-Launch up to `--max-fixers` fixers at once with the Fixer template, as a
-rolling pool: refill when a finished result is consumed and the slot is
-free. Respect the native capacity shown in Setup. Every fixer gets:
+Only for a **new** lane, require both paths to be unused, then:
+
+```bash
+git -C "$REPO" worktree add --detach "$WT" "$FIX_BASE" &&
+  mkdir -p "$CACHE_DIR"
+```
+
+Install private dependencies **once** in the new checkout
+(`yarn install --immutable`). Never link
+writable dependencies across lanes. Record the inputs and detached SHA.
+
+For both new and reused lanes, branch **from the pinned base**, never from
+the previous fixer's tip. Check every command; do not launch on failure.
+
+```bash
+git -C "$WT" switch --no-overwrite-ignore -c "$BRANCH" "$FIX_BASE" &&
+  test "$(git -C "$WT" rev-parse HEAD)" = "$FIX_BASE"
+```
+
+**Clean check** before dispatch, on return and before reuse or removal:
+no pending Git operation. Remove only known generated outputs of this
+attempt. This must succeed and show nothing except ignored (`!!`) paths
+of the lane's dependency installation, never unknown files:
+
+```bash
+git -C "$WT" status --porcelain --ignored=matching --untracked-files=all --ignore-submodules=none
+```
+
+**Release.** Wait for the agent and all its commands (including servers)
+to stop. Verify the assigned branch and clean state. Record
+`FIX_TIP=$(git -C "$WT" rev-parse HEAD)` on the attempt. For `FIXED`,
+validate the result and Step 4's commit and scope checks before release.
+For `REJECTED`, cleanup `NONE` or a clean `ASK`, require the tip to equal
+the base and record a no-op. Leave the tip on its branch for Step 4.
+Return the checkout to the attempt's base; record that detached SHA
+and mark idle only after success and another clean check:
+
+```bash
+git -C "$WT" switch --no-overwrite-ignore --detach "$FIX_BASE"
+```
+
+Retire rather than reuse a lane whose fixer changed dependencies. For
+`BLOCKED`, failure, dirty state or uncertain ownership, quarantine the
+lane with its reason and preserve unpicked work. Only replace it after
+safe retirement. Quarantined lanes count toward the cap; if no lane can
+become available, checkpoint and report the blocker.
+Never force, reset, stash or clean away changes to free a lane.
+
+Launch fixers with the Fixer template as a rolling pool. Respect the
+runtime's capacity and completion rules in Setup. Refill a released lane
+without waiting for other groups or for Step 4. Every fixer gets:
 
 - its findings, verbatim from the review's finding files;
 - **the history:** related earlier ledger rows, their fix commits, and the
@@ -285,20 +352,27 @@ Take the finished fixes to step 4.
 
 ### 4. Pick the commits
 
-Before picking, verify the reported SHAs are the group's commits after
-`<fix-base>`. Compare the paths in **each** commit (`git diff-tree
+Use the recorded **attempt**, not the lane's current HEAD. Check the
+branch still points to its recorded tip, the base is its ancestor and the
+reported commits exactly cover the linear range `<fix-base>..<fix-tip>`.
+Compare the paths in **each** commit (`git diff-tree
 --no-commit-id --name-only --no-renames -r <sha>`) against the assigned list.
 GENERAL does not expand scope. Reject any out-of-scope pick and regroup.
 
-In the order the groups finished, cherry-pick each fixer's commits onto the
-cycle branch (`git cherry-pick <fix-base>..<fix-branch>`) only while its
-index and tracked files are clean. On a conflict, abort the pick and launch that group again on the new HEAD with the conflicting
-commits named; a group that conflicts twice is merged with the group it
-conflicts with and fixed by one fixer. Mark successfully picked findings
-`fixed` and record the cycle branch's commit SHAs in the ledger. Remove each
-worktree and branch once picked. If any findings became stuck, report them
-and the ledger checkpoint. When the path already goes to Step 5 (the 5th
-L2 pass in the round, or an `approve with comments` or `approve` verdict),
+Reload `FIX_BASE`, `FIX_TIP` and `BRANCH` from each attempt in finish
+order. Pick only verified, not-yet-picked `FIXED` ranges on the clean
+cycle branch: `git -C "$REPO" cherry-pick "$FIX_BASE..$FIX_TIP"`. On a conflict,
+abort the pick and launch that group again on the new HEAD with the
+conflicting commits named; a group that conflicts twice is merged with
+the group it conflicts with and fixed by one fixer. Mark successfully
+picked findings `fixed` and record the cycle branch's commit SHAs in the
+ledger. Keep the worktree. After recording a pick or verified no-op,
+delete only that attempt's unchecked-out branch, guarding its tip with
+`git -C "$REPO" update-ref -d "refs/heads/$BRANCH" "$FIX_TIP"`.
+
+If any findings became stuck, report them and the ledger checkpoint.
+When the path already goes to Step 5 (the 5th L2 pass in the round,
+or an `approve with comments` or `approve` verdict),
 record stuck and still-open findings in the ledger and the cycle summary
 and continue to Step 5; never call that converged, and do not pass those
 items to L3. Otherwise, on a `request changes` verdict (or open Blocking
@@ -315,23 +389,23 @@ when a level-2 review has nothing to fix (no open Blocking or Moderate
 findings; listed level-2 Minors do not count as something to fix). Record
 any still-open Blocking or Moderate findings in the ledger and the cycle
 summary only; never pass them, the ledger, earlier reports, or other
-previous context to L3. First launch one fixer with the Cleanup template:
-it removes the cycle's residue from the code the cycle
-changed - comments that narrate the cycle ("round 2", "per the review",
-"previously fixed", "fix for finding M1"), leftover debug code - and commits
-it in its own worktree. Apply Step 4's scope check and pick its local
-commit (if any) before pinning the final HEAD. If cleanup cannot complete,
-pause and report the checkpoint rather than review an unverified state.
+previous context to L3. Run the Cleanup template as a single Step 3
+assignment (`GROUP=cleanup`, new attempt number). Remove only the cycle's
+residue: comments narrating the cycle and leftover debug code. Verify
+`NONE` as a clean no-op. Apply Step 4's scope check and pick any cleanup
+commit before pinning L3. If cleanup cannot complete, pause and report
+the checkpoint rather than review an unverified state.
 
 Then launch `review-pr-runner` at level 3
 with the same pinned range rule and `--settled=$STATE/settled.md`, plus
 `--fresh` and **no `--prior`**. Give this fresh runner only those inputs,
-the separate `--build-cache` path and an output directory separate from
-cycle history. Do not pass the cache checkpoint file or any history files.
+the `--build-cache` path and an output directory
+outside cycle history. Do not pass the cache checkpoint file or any history files.
 Do not pass round or pass numbers, findings, fixes or review narratives. The
 explicit settled decisions are the only exception; PR metadata is still
-allowed, but no PR comments or review threads. Store each report path in
-root state so a later level-2 review can use it as `--prior`; never pass
+allowed, but no PR comments or review threads. Store each report and finding
+path in root state so a later level-2 review can pass only newly fixed
+finding files as `--prior`; never pass
 that index, the ledger, leftover Moderates, open or listed items, earlier
 reports, or any other previous context to the L3 runner. L3 must always be
 completely fresh. Leftover items stay in the cycle's own ledger and final
@@ -396,9 +470,15 @@ the checkpoint, exact HEAD and blockers without declaring success.
   `REPORT:` path plus a short summary: read only the section of `report.md`
   or the `<ID>.md` you need while fixing, never the whole report or the raw
   role outputs.
-- Every heavy command runs through `scripts/with-slots.mjs`
-  (web-console-tests, "Running tests"); fixers may run typecheck, build and lint as they see
-  fit.
+- Before retiring worktrees, confirm all commands have stopped, including
+  browser tests. If cleanup fails, preserve affected paths and report it.
+
+**Pool lifetime.** Keep idle lanes on pause and between rounds. To retire
+a lane, verify ownership, inactivity and cleanliness as in Step 3, then
+`git -C "$REPO" worktree remove "$WT"` and remove only its recorded private
+cache. At every terminal stop retire all safe lanes, including cleanup.
+Report any retained paths, branches and unresolved attempts in the
+checkpoint. Never remove another cycle's or the user's worktrees.
 
 ## Final summary
 
@@ -427,7 +507,7 @@ Run one review in <absolute repo path>. Read its
   --range=<pinned base SHA>..<current local cycle HEAD SHA>
   --level=<2|3> --settled=<STATE>/settled.md
   --build-cache=<absolute BUILD_CACHE>
-  [--prior=<comma-separated earlier reports, level 2 only>]
+  [--prior=<comma-separated newly fixed finding files since the previous pass, level 2 only>]
   [--fresh, level 3 only]
 Use review-pr's discovery cap and role selection for the requested level;
 the cycle does not impose a separate discovery cap.
@@ -488,12 +568,11 @@ not a fix; it is a new finding. Edit only the assigned paths, including for
 GENERAL. If a correct fix needs any unassigned path, return
 `BLOCKED: scope <paths>` before editing it; the parent can regroup.
 
-Cache directory: <absolute CACHE_DIR>. Set QDB_VITE_CACHE_DIR to this path
-for every Vite and Vitest command (also via yarn scripts), in the same shell
-call as the command. Do not install or update dependencies through a
-node_modules symlink. If dependency files need to change, or the Vite
-config stops honoring QDB_VITE_CACHE_DIR, remove only the symlink and
-install private dependencies before running commands that write there.
+Use only the assigned worktree. Set QDB_VITE_CACHE_DIR=<absolute CACHE_DIR>
+for every Vite/Vitest command. Dependencies are private to this lane. Tell
+the parent if you change them. Before returning, confirm your commands
+have finished and remove your scratch output. Leave the branch
+checked out, with no uncommitted changes; never discard work to do so.
 
 For each finding: zero or one test per fix (web-console-tests, "Budget").
 Prefer extending an existing test file, `describe`, or `it.each` table
@@ -523,8 +602,8 @@ TESTS: <tests added, and the tests run> | none: <reason>
 ### Cleanup
 
 ```text
-Clean up only in <absolute worktree> (branch <cleanup-branch>, from the
-cycle's exact HEAD SHA). The cycle changed these files: <files from git diff
+Clean up only in <absolute worktree> (branch <cleanup-branch>, from exact
+SHA <cleanup-base>). The cycle changed these files: <files from git diff
 --name-only START..HEAD>. In those files only, remove what narrates the
 cycle rather than describing the code: comments such as "round 2", "per the
 review", "previously fixed", "fix for finding M1"; leftover debug output and
@@ -533,8 +612,9 @@ as it is now. Change no behavior. Use QDB_VITE_CACHE_DIR=<absolute cleanup
 CACHE_DIR> on each Vite/Vitest command; use the same dependency rules as
 for a fixer worktree. Run the tests of the files you changed
 (web-console-tests, "Running tests"), then commit: `chore: remove review
-cycle residue`, staging only your files. If you cannot complete, reply
-`RESULT: BLOCKED: <reason>`; do not claim cleanup was successful.
+cycle residue`, staging only your files. Stop your jobs, remove your
+scratch output and leave the assigned branch checked out. If you cannot
+complete, reply `RESULT: BLOCKED: <reason>`; do not claim cleanup succeeded.
 Reply with only:
 RESULT: FIXED <sha> | NONE: nothing to remove
 FILES: <changed files>

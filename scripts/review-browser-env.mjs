@@ -1,402 +1,370 @@
-#!/usr/bin/env node
-// Starts an isolated browser environment for a review or a fix: a QuestDB
-// server built from the test/e2e/questdb submodule on free ports, and
-// `vite preview` of a built worktree whose proxy points at that server. It
-// never touches a QuestDB or a dev server the user already runs (9000, 9999).
-//
-// Usage:
-//   node scripts/review-browser-env.mjs start --app <worktree with dist> --dir <state dir>
-//   node scripts/review-browser-env.mjs stop --dir <state dir>
-//
-// `start` prints, and writes to <dir>/browser-env.sh:
-//   QDB_URL=http://127.0.0.1:<port>      the server (for cy.request seeding, curl)
-//   PREVIEW_URL=http://127.0.0.1:<port>  pass to Cypress: --config baseUrl=$PREVIEW_URL
-//
-// HTTP auth, as in CI's e2e job: start with both QDB_HTTP_USER and
-// QDB_HTTP_PASSWORD set, e.g.
-//   QDB_HTTP_USER=admin QDB_HTTP_PASSWORD=quest node scripts/review-browser-env.mjs start ...
-// The server inherits them and requires HTTP Basic auth; the readiness checks
-// send the same credentials. With neither set, auth is off.
-//
-// The server runs under scripts/with-slots.mjs (weight 2) and holds its slots
-// until `stop`. Options:
-//   --base-port N   first port to try (default 19100); taken ports are skipped
-//   QDB_JAR=<path>  the QuestDB jar, when the submodule build is elsewhere
-//   QDB_JAVA=<path> the java binary (default: java on PATH; needs 25 or newer)
-//   QDB_PORTS_DIR=<path> port reservations shared by every environment
-//                   (default /tmp/qdb-ports)
-//
-// A port is taken while anything listens on it on 127.0.0.1, 0.0.0.0, ::1 or
-// ::, or another environment reserves it. `start` reserves its ports before
-// the servers bind them (QuestDB may wait minutes for slots), so environments
-// started together get disjoint ports. A reservation is the file
-// <QDB_PORTS_DIR>/<port>.<start PID> holding its owner's PID: the `start`
-// process until the server on that port is spawned, then that server. `stop`
-// removes it; one whose owner is dead is ignored.
-import { spawn, spawnSync, execFileSync } from "node:child_process"
+// Run a single browser command against its own disposable QuestDB and Vite.
+import { execFile, execFileSync } from "node:child_process"
 import { once } from "node:events"
+import { constants, tmpdir } from "node:os"
+import { parseArgs, promisify } from "node:util"
 import fs from "node:fs"
 import net from "node:net"
 import path from "node:path"
 import { setTimeout as delay } from "node:timers/promises"
-import { fileURLToPath } from "node:url"
+import { runGroup } from "./review-process.mjs"
 
-const here = path.dirname(fileURLToPath(import.meta.url))
-const [cmd, ...rest] = process.argv.slice(2)
-const opt = (name, fallback) => {
-  const i = rest.indexOf(`--${name}`)
-  return i >= 0 ? rest[i + 1] : fallback
-}
-const die = (msg) => {
-  console.error(`review-browser-env: ${msg}`)
-  process.exit(2)
-}
+// Port claims are shared across concurrent invocations on this host.
+const portRegistry = "/tmp/qdb-ports"
+const exec = promisify(execFile)
 
-const dir = opt("dir")
-if (!dir) die("--dir is required")
-const pidFile = (name) => path.join(dir, `${name}.pid`)
-// The reservation files of this environment, one path per line.
-const reservationList = path.join(dir, "port-reservations")
-const releasePorts = () => {
-  let files = []
-  try {
-    files = fs.readFileSync(reservationList, "utf8").split("\n").filter(Boolean)
-  } catch (error) {
-    if (error.code !== "ENOENT") throw error
-  }
-  for (const file of files) fs.rmSync(file, { force: true })
-  fs.rmSync(reservationList, { force: true })
-}
+const git = (cwd, ...args) =>
+  execFileSync("git", args, { cwd, encoding: "utf8", timeout: 5000 }).trim()
 
-const terminateGroup = (pid) => {
-  if (!Number.isSafeInteger(pid) || pid <= 1) return
-  try {
-    process.kill(-pid, "SIGTERM")
-  } catch (error) {
-    if (error.code !== "ESRCH") throw error
-  }
-}
-
-const killGroup = (name) => {
-  if (!fs.existsSync(pidFile(name))) return
-  terminateGroup(Number(fs.readFileSync(pidFile(name), "utf8")))
-  fs.rmSync(pidFile(name), { force: true })
-}
-
-if (cmd === "stop") {
-  killGroup("preview")
-  killGroup("questdb")
-  releasePorts()
-  console.log("review-browser-env: stopped")
-  process.exit(0)
-}
-if (cmd !== "start") die("usage: start --app <worktree> --dir <dir> | stop --dir <dir>")
-
-const app = path.resolve(opt("app") ?? die("--app is required"))
-if (!fs.existsSync(path.join(app, "dist", "index.html")))
-  die(`${app}/dist/index.html is missing: build the worktree first`)
-fs.mkdirSync(dir, { recursive: true })
-if (["preview", "questdb"].some((name) => fs.existsSync(pidFile(name))))
-  die(`${dir} already has PID files; stop that environment or use a new directory`)
-
-// The jar: QDB_JAR, else the submodule build of the app, this repository, or
-// the main worktree (linked worktrees do not check the submodule out).
-const git = (args, cwd) => {
-  try {
-    return execFileSync("git", args, { cwd, encoding: "utf8" }).trim()
-  } catch {
-    return ""
-  }
-}
-const mainWorktree = (() => {
-  const common = git(["rev-parse", "--path-format=absolute", "--git-common-dir"], app)
-  return common ? path.dirname(common) : ""
-})()
-const jarIn = (root) => {
-  const target = path.join(root, "test/e2e/questdb/core/target")
-  if (!fs.existsSync(target)) return null
-  const jar = fs
-    .readdirSync(target)
-    .filter((f) => /^questdb-.*\.jar$/.test(f) && !f.includes("-tests"))
-    .sort()
-    .pop()
-  return jar ? path.join(target, jar) : null
-}
-const jar =
-  process.env.QDB_JAR ||
-  [app, path.resolve(here, ".."), mainWorktree].filter(Boolean).map(jarIn).find(Boolean)
-if (!jar || !fs.existsSync(jar))
-  die(
-    "no QuestDB jar. In the main checkout run\n" +
-      "  git submodule update --init test/e2e/questdb\n" +
-      "  node scripts/with-slots.mjs 4 -- mvn clean package -f test/e2e/questdb/pom.xml -DskipTests\n" +
-      "or set QDB_JAR.",
+// Mirror the CI fixture for committed Cypress suites. Never inherit a
+// personal server's login for these disposable databases.
+function configureCypress(command, env) {
+  const index = command.findIndex(
+    (arg) => arg === "--spec" || arg.startsWith("--spec=") || arg === "-s",
   )
+  if (index < 0) return
+  const spec = command[index].startsWith("--spec=")
+    ? command[index].slice(7)
+    : command[index + 1]
+  const suites = new Set(
+    (spec || "")
+      .split(",")
+      .map((file) => file.match(/(?:^|\/)test\/e2e\/(console|auth)\//)?.[1])
+      .filter(Boolean),
+  )
+  if (suites.size > 1) throw new Error("run console and auth specs separately")
+  if (!suites.size) return
+  env.QDB_DEV_MODE_ENABLED = "true"
+  if (suites.has("console")) {
+    env.QDB_HTTP_USER = "admin"
+    env.QDB_HTTP_PASSWORD = "quest"
+  } else {
+    delete env.QDB_HTTP_USER
+    delete env.QDB_HTTP_PASSWORD
+  }
+}
 
-const java = process.env.QDB_JAVA || "java"
-// `java -version` writes to stderr.
-const javaVersion = (() => {
-  const r = spawnSync(java, ["-version"], { encoding: "utf8" })
-  return `${r.stdout ?? ""}${r.stderr ?? ""}`
-})()
-const major = Number((javaVersion.match(/version "(\d+)/) || [])[1])
-if (!(major >= 25)) die(`QuestDB needs Java 25 or newer; ${java} is ${major || "missing"}. Set QDB_JAVA.`)
+function browserSpec(args, env) {
+  const split = args.indexOf("--")
+  if (split < 0 || !args[split + 1])
+    throw new Error(
+      "usage: [--app PATH] --sha SHA (--dist PATH | --dev) --jar JAR -- command ...",
+    )
+  const { values: options } = parseArgs({
+    args: args.slice(0, split),
+    options: {
+      app: { type: "string", default: "." },
+      sha: { type: "string" },
+      dev: { type: "boolean", default: false },
+      dist: { type: "string" },
+      jar: { type: "string" },
+    },
+  })
+  if (!options.sha || !options.jar) throw new Error("expected --sha and --jar")
+  const command = args.slice(split + 1)
+  if (command.some((arg) => path.basename(arg) === "cypress"))
+    configureCypress(command, env)
+  const app = fs.realpathSync(options.app)
+  const sha = git(app, "rev-parse", "HEAD")
+  if (options.sha !== sha)
+    throw new Error(`expected ${options.sha}, found ${sha} in ${app}`)
+  const dev = options.dev
+  if (dev === Boolean(options.dist))
+    throw new Error("choose --dev or --dist <published dist>")
+  const dist = dev ? null : fs.realpathSync(options.dist)
+  if (
+    dist &&
+    (path.basename(path.dirname(path.dirname(dist))) !== sha ||
+      !fs.existsSync(path.join(dist, "index.html")))
+  )
+    throw new Error("preview needs the published dist for the exact app SHA")
+  const qsha = git(app, "ls-tree", sha, "--", "test/e2e/questdb").match(
+    /^160000 commit ([a-f0-9]+)\s/,
+  )?.[1]
+  const jar = fs.realpathSync(options.jar)
+  const manifest = execFileSync("unzip", ["-p", jar, "META-INF/MANIFEST.MF"], {
+    encoding: "utf8",
+    timeout: 5000,
+  })
+  const fields = manifest
+    .replace(/\r?\n /g, "")
+    .split(/\r?\n\r?\n/)[0]
+    .split(/\r?\n/)
+    .filter((line) => line.startsWith("Build-Commit-Hash:"))
+  if (
+    !qsha ||
+    fields.length !== 1 ||
+    fields[0] !== `Build-Commit-Hash: ${qsha}`
+  )
+    throw new Error("JAR does not match the app's QuestDB gitlink")
+  const java = env.QDB_JAVA || "java"
+  execFileSync("unzip", ["-Z1", jar, "io/questdb/ServerMain.class"], {
+    stdio: "ignore",
+    timeout: 5000,
+  })
+  if (!env.QDB_HTTP_USER !== !env.QDB_HTTP_PASSWORD)
+    throw new Error("set both QDB_HTTP_USER and QDB_HTTP_PASSWORD, or neither")
+  if (env.QDB_HTTP_CONTEXT_WEB_CONSOLE)
+    throw new Error(
+      "context-path tests require QuestDB to serve the UI directly, not a Vite proxy",
+    )
+  return { app, sha, dev, dist, jar, java, command }
+}
 
-// QuestDB reads http.user and http.password from QDB_HTTP_USER and
-// QDB_HTTP_PASSWORD in the environment it inherits, and refuses to start with
-// only one of them.
-const httpUser = process.env.QDB_HTTP_USER ?? ""
-const httpPassword = process.env.QDB_HTTP_PASSWORD ?? ""
-if (!httpUser !== !httpPassword) die("set both QDB_HTTP_USER and QDB_HTTP_PASSWORD, or neither")
-const readinessHeaders = httpUser
-  ? { Authorization: `Basic ${Buffer.from(`${httpUser}:${httpPassword}`).toString("base64")}` }
-  : {}
-
-// Each address is probed on its own: macOS lets 0.0.0.0 bind while another
-// socket holds 127.0.0.1 (a second environment's server), and the user's
-// server binds *:9000. IPv6 addresses the host lacks are skipped.
 const canListen = (port, host) =>
   new Promise((resolve) => {
     const s = net.createServer()
     s.once("error", (error) =>
-      resolve(host.includes(":") && ["EADDRNOTAVAIL", "EAFNOSUPPORT"].includes(error.code)),
+      resolve(
+        host.includes(":") &&
+          ["EADDRNOTAVAIL", "EAFNOSUPPORT"].includes(error.code),
+      ),
     )
-    s.listen({ port, host, exclusive: true }, () => s.close(() => resolve(true)))
+    s.listen({ port, host, exclusive: true }, () =>
+      s.close(() => resolve(true)),
+    )
   })
-const isFree = async (port) => {
-  for (const host of ["127.0.0.1", "0.0.0.0", "::1", "::"]) if (!(await canListen(port, host))) return false
-  return true
-}
 
-const portsDir = path.resolve(process.env.QDB_PORTS_DIR ?? "/tmp/qdb-ports")
-const reservationOf = (port) => path.join(portsDir, `${port}.${process.pid}`)
-const isAlive = (pid) => {
-  if (!Number.isSafeInteger(pid) || pid <= 1) return false
-  try {
-    process.kill(pid, 0)
-    return true
-  } catch (error) {
-    return error.code === "EPERM"
-  }
-}
-const writeAtomic = (file, text) => {
-  fs.writeFileSync(`${file}.tmp`, text)
-  fs.renameSync(`${file}.tmp`, file)
-}
-// Whether another start or environment whose owner lives reserves the port;
-// reservations of dead owners are removed.
-const reservedByOther = (port) =>
-  fs.readdirSync(portsDir).some((name) => {
-    const file = path.join(portsDir, name)
-    if (!new RegExp(`^${port}\\.\\d+$`).test(name) || file === reservationOf(port)) return false
-    let owner
-    try {
-      owner = Number(fs.readFileSync(file, "utf8"))
-    } catch {
-      return false
-    }
-    if (isAlive(owner)) return true
-    try {
-      fs.rmSync(file, { force: true })
-    } catch {
-      // Another user's file in the shared directory.
-    }
-    return false
-  })
-// A port is ours once our reservation is written and no other live one is
-// seen after it. Of two environments racing for a port, the later writer sees
-// the earlier one's file and yields (both may yield; neither takes it twice).
-const reservePorts = async (from, count) => {
-  fs.mkdirSync(portsDir, { recursive: true })
-  try {
-    fs.chmodSync(portsDir, 0o1777)
-  } catch {
-    // Another user made it; its mode is theirs to set.
-  }
+// Write a unique claim *before* the final check. Two simultaneous claimants
+// may both yield, but cannot both succeed. No PID from disk is ever signalled.
+async function reservePorts(dir, from, claims, signal) {
+  fs.mkdirSync(dir, { recursive: true, mode: 0o700 })
   const ports = []
-  for (let p = from; ports.length < count && p < from + 500; p++) {
-    if (reservedByOther(p) || !(await isFree(p))) continue
-    writeAtomic(reservationOf(p), String(process.pid))
-    if (reservedByOther(p)) {
-      fs.rmSync(reservationOf(p), { force: true })
-      continue
+  for (let port = from; ports.length < 5 && port < from + 500; port++) {
+    signal.throwIfAborted()
+    const claim = path.join(dir, `${port}.${process.pid}.${claims.id}`)
+    fs.writeFileSync(claim, String(process.pid), { flag: "wx" })
+    claims.files.push(claim)
+    const other = fs.readdirSync(dir).some((name) => {
+      const file = path.join(dir, name)
+      if (!name.startsWith(`${port}.`) || file === claim) return false
+      if (!/^\d+\.\d+(?:\.browser-[\w-]+)?$/.test(name)) return true
+      try {
+        const pid = Number(fs.readFileSync(file, "utf8"))
+        if (!Number.isSafeInteger(pid) || pid <= 1) return true
+        process.kill(pid, 0)
+        return true
+      } catch (error) {
+        if (error.code === "ESRCH") fs.rmSync(file, { force: true })
+        return !["ENOENT", "ESRCH"].includes(error.code)
+      }
+    })
+    let available = !other
+    for (const host of ["127.0.0.1", "0.0.0.0", "::1", "::"]) {
+      if (!available) break
+      available = await canListen(port, host)
     }
-    ports.push(p)
-    fs.appendFileSync(reservationList, `${reservationOf(p)}\n`)
+    if (available) ports.push(port)
+    else fs.rmSync(claims.files.pop(), { force: true })
   }
-  if (ports.length < count) die(`no ${count} free ports from ${from}`)
+  if (ports.length < 5) throw new Error("not enough free ports")
   return ports
 }
-const transferPorts = (ports, pid) => {
-  for (const port of ports) writeAtomic(reservationOf(port), String(pid))
-}
-// Until start succeeds, its exit releases the ports (a killed start leaves
-// reservations of a dead owner).
-let keepPorts = false
-process.on("exit", () => {
-  if (!keepPorts) releasePorts()
-})
-fs.rmSync(reservationList, { force: true })
-const [httpPort, minPort, pgPort, ilpPort, previewPort] = await reservePorts(
-  Number(opt("base-port", "19100")),
-  5,
-)
 
-const root = path.join(dir, "qdb-root")
-fs.mkdirSync(path.join(root, "conf"), { recursive: true })
-fs.writeFileSync(
-  path.join(root, "conf/server.conf"),
-  [
-    `http.bind.to=127.0.0.1:${httpPort}`,
-    `http.min.net.bind.to=127.0.0.1:${minPort}`,
-    `pg.net.bind.to=127.0.0.1:${pgPort}`,
-    `line.tcp.net.bind.to=127.0.0.1:${ilpPort}`,
-    "line.udp.enabled=false",
-    "telemetry.enabled=false",
-    "",
-  ].join("\n"),
-)
-
-const questdbArgs = [
-  path.join(here, "with-slots.mjs"),
-  "2",
-  "--",
-  java,
-  "-Xmx1g",
-  "-ea",
-  "-Dnoebug",
-  "--sun-misc-unsafe-memory-access=allow",
-  "--enable-native-access=io.questdb",
-  "--add-opens=java.base/java.lang=io.questdb",
-  "--add-opens=java.base/java.lang.reflect=io.questdb",
-  "--add-opens=java.base/java.nio=io.questdb",
-  "--add-opens=java.base/java.time.zone=io.questdb",
-  "--add-exports=java.base/jdk.internal.vm=io.questdb",
-  ...(process.platform === "darwin" ? ["-XX:-MaxFDLimit"] : []),
-  "-p",
-  jar,
-  "-m",
-  "io.questdb/io.questdb.ServerMain",
-  "-d",
-  root,
-]
-
-// The preview proxies the same paths as vite.config.mts, to this server.
-const viteConfig = fs.readFileSync(path.join(app, "vite.config.mts"), "utf8")
-const proxyBlock = viteConfig.slice(viteConfig.indexOf("proxySettings"))
-const proxyPaths = [...proxyBlock.matchAll(/['"](\/[A-Za-z0-9_/-]+)['"]\s*:\s*\{\s*target:/g)].map((m) => m[1])
-if (!proxyPaths.includes("/exec"))
-  die("could not find the /exec proxy in vite.config.mts")
-const previewConfig = path.join(dir, "vite-preview.config.mjs")
-fs.writeFileSync(
-  previewConfig,
-  `const p = { target: "http://127.0.0.1:${httpPort}", changeOrigin: true }
-export default {
-  root: ${JSON.stringify(app)},
-  base: "./",
-  build: { outDir: "dist" },
-  preview: {
-    host: "127.0.0.1",
-    port: ${previewPort},
-    strictPort: true,
-    proxy: { ${proxyPaths.map((p) => `${JSON.stringify(p)}: p`).join(", ")} },
-  },
-}
-`,
-)
-const vite = [path.join(app, "node_modules/.bin/vite"), path.resolve(here, "../node_modules/.bin/vite")].find(
-  fs.existsSync,
-)
-if (!vite) die("vite not found: install or link node_modules in the worktree")
-const preflight = (command, args, label) => {
-  const result = spawnSync(command, args, { cwd: app, encoding: "utf8", timeout: 15_000 })
-  if (result.status !== 0) die(`${label}: ${result.error?.message || result.stderr.trim()}`)
-}
-preflight(process.execPath, ["--check", path.resolve(previewConfig)], "invalid preview config")
-preflight(vite, ["--version"], "Vite could not start")
-
-const startup = new AbortController()
-const cancel = () => startup.abort()
-const signals = ["SIGINT", "SIGTERM", "SIGHUP"]
-const started = []
-
-const startDetached = async (name, command, args, opts = {}) => {
-  startup.signal.throwIfAborted()
-  const out = fs.openSync(path.join(dir, `${name}.log`), "a")
-  let child
-  try {
-    child = spawn(command, args, { ...opts, detached: true, stdio: ["ignore", out, out] })
-  } finally {
-    fs.closeSync(out)
-  }
-  const exited = new Promise((resolve) => {
-    child.once("exit", resolve)
-    child.once("error", resolve)
-  })
-  started.push({ name, child, exited })
-  await once(child, "spawn")
-  fs.writeFileSync(pidFile(name), String(child.pid))
-  return child
-}
-
-const waitFor = async (url, label, seconds, child) => {
-  const start = Date.now()
-  let nextNotice = 30_000
-  while (Date.now() - start < seconds * 1000) {
-    startup.signal.throwIfAborted()
-    if (child.exitCode !== null || child.signalCode !== null)
-      throw new Error(`${label} exited during startup; see ${dir}/${label}.log`)
+async function ready(url, headers, name, signal, group) {
+  const port = new URL(url).port
+  for (;;) {
+    signal.throwIfAborted()
+    // An unrelated server can still win the bind race. Check
+    // the listening group before sending even a readiness request.
+    try {
+      await exec(
+        "lsof",
+        [
+          "-nP",
+          "-a",
+          "-g",
+          String(group),
+          "-iTCP:" + port,
+          "-sTCP:LISTEN",
+          "-t",
+        ],
+        { signal, timeout: 3000 },
+      )
+    } catch (error) {
+      if (error.code !== 1) throw error
+      await delay(200, undefined, { signal })
+      continue
+    }
     let response
     try {
-      const signal = AbortSignal.any([startup.signal, AbortSignal.timeout(1000)])
-      response = await fetch(url, { signal, headers: readinessHeaders })
+      response = await fetch(`${url}/exec?query=select%201`, {
+        headers,
+        signal: AbortSignal.any([signal, AbortSignal.timeout(1500)]),
+      })
     } catch {}
+    await response?.body?.cancel()
     if (response?.ok) return
-    // A live server that refuses these credentials will not change its mind.
-    if (response?.status === 401) {
-      const sent = httpUser ? `user ${httpUser} from QDB_HTTP_USER` : "no credentials (QDB_HTTP_USER is unset)"
-      throw new Error(`${label} answered 401 to ${url}: its HTTP auth refuses ${sent}`)
-    }
-    const elapsed = Date.now() - start
-    if (elapsed >= nextNotice) {
-      console.log(`review-browser-env: waiting for ${label} (${Math.floor(elapsed / 1000)}s; slots may be busy)`)
-      nextNotice = elapsed + 30_000
-    }
-    await delay(1000, undefined, { signal: startup.signal })
+    if (response?.status === 401) throw new Error(`${name} answered 401`)
+    await delay(150, undefined, { signal })
   }
-  throw new Error(`${label} did not answer ${url} within ${seconds}s; see ${dir}/${label}.log`)
 }
 
-const envFile = path.join(dir, "browser-env.sh")
-const QDB_URL = `http://127.0.0.1:${httpPort}`
-const PREVIEW_URL = `http://127.0.0.1:${previewPort}`
-for (const signal of signals) process.on(signal, cancel)
-try {
-  const questdb = await startDetached("questdb", process.execPath, questdbArgs, {
-    env: { ...process.env, QDB_SLOTS_HELD: "0" },
-  })
-  transferPorts([httpPort, minPort, pgPort, ilpPort], questdb.pid)
-  await waitFor(`${QDB_URL}/exec?query=select%201`, "questdb", 900, questdb)
-  const preview = await startDetached("preview", vite, ["preview", "--config", path.resolve(previewConfig)], { cwd: app })
-  transferPorts([previewPort], preview.pid)
-  await waitFor(`${PREVIEW_URL}/exec?query=select%201`, "preview", 120, preview)
-  startup.signal.throwIfAborted()
-  const env = `export QDB_URL=${QDB_URL} PREVIEW_URL=${PREVIEW_URL} QDB_JAR='${jar.replaceAll("'", "'\\''")}'\n`
-  fs.writeFileSync(envFile, env)
-  keepPorts = true
-  for (const { child } of started) child.unref()
-  console.log(env.trim().replace(/^export /, ""))
-  console.log(`stop with: node ${path.relative(process.cwd(), fileURLToPath(import.meta.url))} stop --dir ${dir}`)
-} catch (error) {
-  // The QuestDB wrapper forwards TERM to Java and releases its slot on exit.
-  for (const { child } of [...started].reverse()) terminateGroup(child.pid)
-  for (const { name, exited } of started) {
-    await exited
-    fs.rmSync(pidFile(name), { force: true })
+// Import the worktree's actual config so rewrite functions, bypass handlers
+// and new routes survive. Override the upstream and listen address only.
+function configFor({ app, dev, dist }, port, upstream) {
+  return `import load from ${JSON.stringify(path.join(app, "vite.config.mts"))}
+export default async (context) => {
+  const config = await (typeof load === 'function' ? load(context) : load)
+  const routes = config.${dev ? "server" : "preview"}?.proxy ?? config.server?.proxy
+  if (!routes?.['/exec']) throw new Error('No /exec proxy')
+  const proxy = Object.fromEntries(Object.entries(routes).map(([key,value]) => [key,
+    { ...(typeof value === 'string' ? {} : value), target: ${JSON.stringify(upstream)} }]))
+  const server = {host: '127.0.0.1', port: ${port}, strictPort:true, open:false, proxy}
+  return ${dev ? `{...config, server: {...config.server, ...server}}` : `{base:'./', build:{outDir:${JSON.stringify(dist)}}, preview:server}`}
+}`
+}
+
+async function runBrowser(spec, env) {
+  const dir = fs.mkdtempSync(path.join(tmpdir(), "browser-"))
+  console.error(`Browser logs and artifacts: ${dir}`)
+  const controller = new AbortController()
+  const signal = controller.signal
+  const claims = { files: [], id: path.basename(dir) }
+  const processes = []
+  for (const name of ["SIGINT", "SIGHUP", "SIGTERM"]) {
+    process.on(name, () => {
+      process.exitCode = 128 + constants.signals[name]
+      controller.abort(new Error(name))
+    })
   }
-  fs.rmSync(envFile, { force: true })
+
+  function start(name, command) {
+    signal.throwIfAborted()
+    const log = fs.openSync(path.join(dir, `${name}.log`), "a")
+    try {
+      // Never let ambient QuestDB config override the private root or binds.
+      const serverEnv = Object.fromEntries(
+        Object.entries(env).filter(
+          ([key]) =>
+            !key.startsWith("QDB_") ||
+            [
+              "QDB_VITE_CACHE_DIR",
+              "QDB_HTTP_USER",
+              "QDB_HTTP_PASSWORD",
+              "QDB_DEV_MODE_ENABLED",
+            ].includes(key),
+        ),
+      )
+      const child = runGroup(command, spec.app, serverEnv, log)
+      processes.push(child)
+      child.done.then(
+        (code) =>
+          controller.abort(
+            new Error(`${name} exited (${code}); see ${dir}/${name}.log`),
+          ),
+        (error) => controller.abort(error),
+      )
+      return child.pid
+    } finally {
+      fs.closeSync(log)
+    }
+  }
+  const setup = async () => {
+    const { app, java, jar, dev } = spec
+    const base = Number(env.QDB_BASE_PORT || 19100)
+    if (!Number.isInteger(base) || base < 1024 || base > 65035)
+      throw new Error("invalid base port")
+    const [http, min, pg, ilp, ui] = await reservePorts(
+      portRegistry,
+      base,
+      claims,
+      signal,
+    )
+    if (git(app, "rev-parse", "HEAD") !== spec.sha)
+      throw new Error("app revision changed while reserving ports")
+    const root = path.join(dir, "qdb-root")
+    fs.mkdirSync(path.join(root, "conf"), { recursive: true })
+    fs.writeFileSync(
+      path.join(root, "conf/server.conf"),
+      [
+        `http.bind.to=127.0.0.1:${http}`,
+        `http.min.net.bind.to=127.0.0.1:${min}`,
+        `pg.net.bind.to=127.0.0.1:${pg}`,
+        `line.tcp.net.bind.to=127.0.0.1:${ilp}`,
+        "line.udp.enabled=false",
+        "telemetry.enabled=false",
+        "",
+      ].join("\n"),
+    )
+    const qdb = `http://127.0.0.1:${http}`,
+      url = `http://127.0.0.1:${ui}`
+    const config = path.join(dir, "vite.config.mjs")
+    fs.writeFileSync(config, configFor(spec, ui, qdb))
+    const headers = env.QDB_HTTP_USER
+      ? {
+          Authorization: `Basic ${Buffer.from(`${env.QDB_HTTP_USER}:${env.QDB_HTTP_PASSWORD}`).toString("base64")}`,
+        }
+      : {}
+    const dbGroup = start("questdb", [
+      java,
+      "-ea",
+      "-Dnoebug",
+      "--sun-misc-unsafe-memory-access=allow",
+      "--enable-native-access=io.questdb",
+      "--add-opens=java.base/java.lang=io.questdb",
+      "--add-opens=java.base/java.lang.reflect=io.questdb",
+      "--add-opens=java.base/java.time.zone=io.questdb",
+      "--add-exports=java.base/jdk.internal.vm=io.questdb",
+      ...(process.platform === "darwin" ? ["-XX:-MaxFDLimit"] : []),
+      "-p",
+      jar,
+      "-m",
+      "io.questdb/io.questdb.ServerMain",
+      "-d",
+      root,
+    ])
+    await ready(qdb, headers, "questdb", signal, dbGroup)
+    const viteGroup = start("vite", [
+      path.join(app, "node_modules/.bin/vite"),
+      ...(dev ? [] : ["preview"]),
+      "--config",
+      config,
+    ])
+    await ready(url, headers, "vite", signal, viteGroup)
+    return {
+      QDB_URL: qdb,
+      CONSOLE_URL: url,
+      PREVIEW_URL: url,
+      CYPRESS_BASE_URL: url,
+    }
+  }
+  const timer = setTimeout(
+    () => controller.abort(new Error(`server startup timed out; see ${dir}`)),
+    120000,
+  )
+  try {
+    const urls = await setup().finally(() => clearTimeout(timer))
+    signal.throwIfAborted()
+    const browserEnv = {
+      ...env,
+      ...urls,
+      CYPRESS_SCREENSHOTS_FOLDER: path.join(dir, "screenshots"),
+      CYPRESS_VIDEOS_FOLDER: path.join(dir, "videos"),
+      CYPRESS_DOWNLOADS_FOLDER: path.join(dir, "downloads"),
+    }
+    delete browserEnv.ELECTRON_RUN_AS_NODE
+    const browser = runGroup(spec.command, spec.app, browserEnv)
+    processes.push(browser)
+    const code = await Promise.race([browser.done, once(signal, "abort")])
+    signal.throwIfAborted()
+    return code
+  } catch (error) {
+    throw signal.reason ?? error
+  } finally {
+    controller.abort()
+    await Promise.all(processes.map((child) => child.stop()))
+    for (const file of claims.files) fs.rmSync(file, { force: true })
+    fs.rmSync(path.join(dir, "qdb-root"), { recursive: true, force: true })
+  }
+}
+
+try {
+  const env = { ...process.env }
+  const spec = browserSpec(process.argv.slice(2), env)
+  process.exitCode = 125
+  process.exitCode = await runBrowser(spec, env)
+} catch (error) {
   console.error(`review-browser-env: ${error.message}`)
-  process.exitCode = 2
-} finally {
-  for (const signal of signals) process.off(signal, cancel)
+  process.exitCode ??= 2
 }
