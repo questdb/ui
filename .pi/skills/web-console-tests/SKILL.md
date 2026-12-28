@@ -78,34 +78,26 @@ tests.
 - **Run every new or changed case and time it.** Each case should take at most
   10 seconds; one that takes longer is cut down (seed instead of click, fewer
   steps) or says why it must not be. The CI's end-to-end time must barely
-  move. Run one spec at a time from the current checkout. A separate
+  move. Run one spec per command from the current checkout. A separate
   worktree and a production build are not required.
 
-  1. **Check port 9000 first.** Make a read-only request to QuestDB at
-     `http://127.0.0.1:9000/exec` (query `SELECT 1`). If it responds and is a
-     disposable test instance, reuse it; do not rebuild, restart or stop it.
-     Do not run specs that modify tables or settings against a server with
-     data or settings you need to keep.
-  2. **Use the console from this checkout.** Reuse an existing dev server if
-     it serves this checkout and proxies to that test instance. Otherwise
-     start Vite from this checkout with
-     `node scripts/with-slots.mjs 3 -- yarn vite --host 127.0.0.1 --port <free-port> --strictPort`
-     and verify its proxy points at the test instance. If no suitable
-     QuestDB is running, use the jar from `test/e2e/questdb`; build the
-     submodule only if its jar is missing. The isolated fallback is to build
-     this checkout and run `node scripts/review-browser-env.mjs start --app . --dir <fresh-state-dir>`.
-     It starts QuestDB and preview on free ports. When done, run
-     `node scripts/review-browser-env.mjs stop --dir <same-state-dir>`.
-     Never stop a server you reused.
-  3. Set `CONSOLE_URL` to the checkout's dev URL or the script's `PREVIEW_URL`,
-     then run Cypress:
+  Use a verified QuestDB JAR for the checkout’s exact gitlink, built from
+  a clean matching submodule or obtained from the review parent. If missing,
+  build it in a scratch checkout with JDK 25+ and `mvn clean package -pl core
+  -am -DskipTests` (add `-P local-client` for SNAPSHOT clients). Never guess a
+  JAR from a different worktree. Set `REPO` to the orchestrator’s absolute
+  repo path in a cycle, or the current checkout root for a standalone task.
 
-     ```bash
-     node scripts/with-slots.mjs 2 -- env -u ELECTRON_RUN_AS_NODE \
-       yarn cypress run --spec test/e2e/console/<file>.spec.js --config baseUrl="$CONSOLE_URL"
-     ```
+  ```bash
+  node "$REPO/scripts/review-browser-env.mjs" --app "$PWD" --sha "$(git rev-parse HEAD)" --dev \
+    --jar "$VERIFIED_JAR" -- yarn cypress run --spec test/e2e/console/<file>.spec.js
+  ```
 
-     The run prints each case's time; report them.
+  The helper serves the actual edits, selects CI settings by spec path and
+  stops its private servers when Cypress exits.
+  Use the verified JDK 25+ executable as `QDB_JAVA` if `java` on PATH differs.
+  Do not start servers separately, use a personal instance, or override the
+  base URL. Independent jobs may overlap. Report case timings from Cypress.
 
 ## Dimensions
 
@@ -131,8 +123,10 @@ the same way.
 
 ## Coverage
 
-When checking for gaps, run Vitest with its built-in coverage once and look
-at the reported uncovered files and lines. Check them against the Git diff.
+When checking for gaps, use Vitest coverage once if the V8 provider is
+installed. Compare uncovered lines with the diff. If absent, run the tests
+without coverage, say it was not measured and inspect the assertions against
+the diff. Do not install a provider just for coverage.
 Add a test only for a Critical gap (review-pr Step 2.6). Moderate and minor
 gaps are listed, not filled.
 No custom report, percentage target, or explanation for each uncovered line.
@@ -192,31 +186,10 @@ over 10 seconds, needs a reason.
 
 ## Running tests
 
-Every heavy command, tests included, runs inside one machine-wide memory
-budget of 9 units (about 1 GB each), shared with every review, repo and
-worktree on the machine: `node scripts/with-slots.mjs <weight> -- <command>`.
-
-| Job | Weight |
-|---|---|
-| `yarn install`, `yarn add` | 2 |
-| Vitest on explicit test files, `--maxWorkers=1 --minWorkers=1` | 1 |
-| `vitest related` (avoid: a shared util pulls in most of the suite) | 2 |
-| Full suite, with or without coverage, `--max-workers 4` | 3 |
-| `yarn typecheck` | 3 |
-| `yarn build` (includes the checker's tsc) | 4 |
-| `yarn lint` | 4 |
-| `vite preview` of a built `dist` | 0 |
-| Cypress spec | 2 |
-| QuestDB server for Cypress | 2 |
-| Headed Chrome probe | 3 |
-| Vite dev server (loads the type checker) | 3 |
-
-The wrapper adds 1 to a Vite or Vitest job while `vite.config.mts` starts
-`vite-plugin-checker` without a `process.env.VITEST` guard; pass the table's
-weight. Run named test files, not the whole suite (a review runs it once per
-round): `TZ=UTC yarn vitest run <files> --maxWorkers=1 --minWorkers=1`,
-weight 1. Wait when the wrapper waits; a run killed with exit 129 or 137 is
-not run: re-run it, never report it as passing.
+Run commands directly in the assigned checkout. Prefer explicit files to
+`vitest related`: `TZ=UTC yarn vitest run <files>`. During a review, only
+the parent runs the full suite. A killed, cancelled or timed-out run is not
+a pass or a test failure; confirm shutdown and fix the cause before retrying.
 
 ## Locale
 

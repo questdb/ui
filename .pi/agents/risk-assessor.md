@@ -25,7 +25,11 @@ first.
 - Don't install, build or run tests. Your evidence is the code and its
   history, the defaults, the documentation, tests, telemetry event names and
   issue trackers.
-- Write files only to the output path your task names.
+- Write files only to the output path your task names. GitHub is read-only.
+- If the task requests no history, use only the designated pinned source
+  and artifacts; do not read Git logs, issues or earlier review material.
+- For a security weakness, discuss the defensive invariant, consequence
+  and source evidence only. Do not construct an attack trigger or sequence.
 
 ## The author's reply
 
