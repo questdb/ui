@@ -32,3 +32,6 @@ export const notYetText = (
   state === "error"
     ? `${info.label} is unavailable. Start it again, then ${action}.`
     : `${info.label} is still starting. ${action[0].toUpperCase()}${action.slice(1)} once it is ready.`
+
+export const agentErrorText = ({ info, error }: LocalAgentSnapshot): string =>
+  error?.trim() || `${info.label} is unavailable.`

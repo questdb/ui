@@ -12,6 +12,7 @@ import {
   CaretRightIcon,
   CheckIcon,
   MagnifyingGlassIcon,
+  WarningIcon,
   XIcon,
 } from "@phosphor-icons/react"
 import { ButtonBase } from "../../../../components/Button"
@@ -26,6 +27,7 @@ import { CircleNotchSpinner } from "../../Monaco/icons"
 import type { LocalAgentSnapshot } from "../../../../utils/localAgent/localAgentChannel"
 import { ComposerTrigger } from "./ComposerTrigger"
 import { ModelIcon } from "./ModelIcon"
+import { agentErrorText } from "../agentSupport"
 import { usePointerMoved } from "../usePointerMoved"
 import { chatAgentOf } from "../../../../utils/localAgent/chatAgents"
 import {
@@ -198,6 +200,10 @@ const NoticeAction = styled(TextButton)`
   margin-left: auto;
 `
 
+const TriggerWarningIcon = styled(WarningIcon)`
+  color: ${({ theme }) => theme.color.statusWarning};
+`
+
 const Invite = styled.div`
   flex-shrink: 0;
   display: flex;
@@ -256,8 +262,10 @@ const AgentNotice = ({
   if (agent.state === "error") {
     return (
       <Notice role="alert">
-        {agent.error ?? `${agent.info.label} is unavailable`}
-        <NoticeAction onClick={onRestart}>Start again</NoticeAction>
+        {agentErrorText(agent)}
+        <NoticeAction type="button" onClick={onRestart}>
+          Start again
+        </NoticeAction>
       </Notice>
     )
   }
@@ -320,6 +328,27 @@ export const ModelPicker = ({
     [groups, query],
   )
   const logoAgent = chatAgentOf(agent?.info)
+  const selectedAgent = triggerProvider === null ? agent : null
+  const triggerIcon =
+    selectedAgent?.state === "error" ? (
+      <TriggerWarningIcon size={14} weight="duotone" aria-hidden="true" />
+    ) : selectedAgent?.state === "starting" ? (
+      <CircleNotchSpinner size={14} aria-hidden="true" />
+    ) : (
+      <ModelIcon provider={triggerProvider} agent={logoAgent} />
+    )
+  const triggerAriaLabel =
+    selectedAgent?.state === "error"
+      ? `Model: ${triggerLabel} (unavailable)`
+      : selectedAgent?.state === "starting"
+        ? `Model: ${triggerLabel} (starting)`
+        : `Model: ${triggerLabel}`
+  const triggerTitle =
+    selectedAgent?.state === "error"
+      ? agentErrorText(selectedAgent)
+      : selectedAgent?.state === "starting"
+        ? `Starting ${selectedAgent.info.label}`
+        : undefined
   const isSearching = query.trim() !== ""
   const showAgentNotice =
     agent !== null && agent.state !== "ready" && !isSearching
@@ -435,9 +464,10 @@ export const ModelPicker = ({
     <RadixPopover.Root open={open && !disabled} onOpenChange={changeOpen}>
       <RadixPopover.Trigger asChild>
         <ComposerTrigger
-          icon={<ModelIcon provider={triggerProvider} agent={logoAgent} />}
+          icon={triggerIcon}
           label={triggerLabel}
-          aria-label={`Model: ${triggerLabel}`}
+          aria-label={triggerAriaLabel}
+          title={triggerTitle}
           disabled={disabled}
           data-hook="chat-model-picker"
         />

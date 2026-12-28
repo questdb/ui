@@ -30,6 +30,7 @@ import {
   ImageIcon,
   NotebookIcon,
   StopIcon,
+  WarningIcon,
 } from "@phosphor-icons/react"
 import {
   useAIStatus,
@@ -68,7 +69,12 @@ import {
   typedCommandQuery,
   type SlashCommand,
 } from "./slashCommands"
-import { commandSupport, imageSupport, notYetText } from "./agentSupport"
+import {
+  agentErrorText,
+  commandSupport,
+  imageSupport,
+  notYetText,
+} from "./agentSupport"
 import { modelOptionLabel } from "./ComposerControls/modelOptions"
 import { useComposerModel } from "./ComposerControls/useComposerModel"
 import type { PickerRequest } from "./ComposerControls"
@@ -109,6 +115,35 @@ const ComposerNote = styled.p`
   font-size: 1.3rem;
   line-height: 1.5;
   color: ${color("contentSecondary")};
+`
+
+const AgentErrorNotice = styled.div`
+  display: flex;
+  align-items: flex-start;
+  gap: 0.8rem;
+  padding: 0.8rem 1rem;
+  border-radius: 0.6rem;
+  background: ${({ theme }) => theme.color.statusWarningSurface};
+  font-size: 1.2rem;
+  line-height: 1.5;
+  color: ${({ theme }) => theme.color.contentPrimary};
+
+  > svg {
+    flex-shrink: 0;
+    margin-top: 0.1rem;
+    color: ${({ theme }) => theme.color.statusWarning};
+  }
+`
+
+const AgentErrorText = styled.span`
+  flex: 1;
+  min-width: 0;
+  overflow-wrap: anywhere;
+`
+
+const AgentErrorAction = styled(TextButton)`
+  flex-shrink: 0;
+  margin: -0.3rem -0.4rem -0.3rem auto;
 `
 
 // Why an image could not be attached.
@@ -1274,6 +1309,19 @@ export const ChatInput = forwardRef<ChatInputHandle, ChatInputProps>(
                 </TextButton>{" "}
                 to connect an agent or configure an API model.
               </ComposerNote>
+            )}
+            {!unavailableReason && selectedAgent?.state === "error" && (
+              <AgentErrorNotice role="alert" data-hook="chat-agent-error">
+                <WarningIcon size={16} weight="duotone" aria-hidden="true" />
+                <AgentErrorText>{agentErrorText(selectedAgent)}</AgentErrorText>
+                <AgentErrorAction
+                  type="button"
+                  onClick={() => localAgentChannel?.restart()}
+                  data-hook="chat-agent-restart"
+                >
+                  Start again
+                </AgentErrorAction>
+              </AgentErrorNotice>
             )}
             <ComposerField
               onDragOver={(event) => {

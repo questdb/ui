@@ -96,7 +96,7 @@ export const EffortPicker = ({
           >
             {choices.length === 0 && (
               <SelectMenu.Item value="pending" disabled>
-                {EFFORT_PENDING_TEXT}
+                {control.pendingText ?? EFFORT_PENDING_TEXT}
               </SelectMenu.Item>
             )}
             {choices.map((choice) => (

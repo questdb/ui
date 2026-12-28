@@ -55,10 +55,17 @@ export type EffortControl = {
   // Nothing suggests that there are levels to wait for: the picker shows only
   // while it answers /effort, which the menu leaves out.
   onRequest?: true
+  // Why there are no levels to choose yet, when the default message does not apply.
+  pendingText?: string
 }
 
 export const EFFORT_PENDING_TEXT =
   "The agent has not reported this model's effort levels yet. Send a message to get them."
+
+const effortPendingText = ({ info, state }: LocalAgentSnapshot): string =>
+  state === "error"
+    ? `${info.label} is unavailable. Start it again, then set the effort.`
+    : `${info.label} is still starting. Set the effort once it is ready.`
 
 const agentGroupKey = (agentId: string) => `agent:${agentId}`
 
@@ -290,6 +297,8 @@ export const effortControlFor = (
     const preferred =
       reported &&
       choices.find((choice) => choice.value === agentPreferences.effort)?.value
+    const pendingText =
+      !offered && agent.state !== "ready" ? effortPendingText(agent) : undefined
     return {
       current: preferred ?? (isOwn ? (config.effort?.current ?? null) : null),
       choices: choices.map((choice) => ({
@@ -297,7 +306,12 @@ export const effortControlFor = (
         label: capitalize(choice.name),
       })),
       ...(offered && !reported && { unconfirmed: true }),
-      ...(model === null && agent.config && !offered && { onRequest: true }),
+      ...(!offered &&
+        (agent.state !== "ready" ||
+          (model === null && agent.config !== null)) && {
+          onRequest: true,
+        }),
+      ...(pendingText && { pendingText }),
     }
   }
   if (!currentModel) return null

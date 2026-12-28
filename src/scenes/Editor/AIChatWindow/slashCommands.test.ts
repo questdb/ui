@@ -289,5 +289,19 @@ describe("resolveEffort", () => {
       ok: false,
       error: "This model has no effort setting.",
     })
+    expect(
+      resolveEffort(
+        {
+          current: null,
+          choices: [],
+          onRequest: true,
+          pendingText: "Pi is still starting. Set the effort once it is ready.",
+        },
+        "high",
+      ),
+    ).toEqual({
+      ok: false,
+      error: "Pi is still starting. Set the effort once it is ready.",
+    })
   })
 })

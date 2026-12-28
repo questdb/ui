@@ -6,6 +6,7 @@ import { expect, it, vi } from "vitest"
 import {
   confirmAgentReconsent,
   fixtures,
+  getAllByHook,
   getByHook,
   openChat,
   queryByHook,
@@ -282,5 +283,127 @@ it.each([true, false])(
     )
     expect(prompts()).toHaveLength(1)
     expect(getByHook("chat-input-textarea")).toHaveValue("Describe it")
+  },
+)
+
+it.each([
+  {
+    state: "starting",
+    triggerName: "Model: Claude Code (starting)",
+    triggerTitle: "Starting Claude Code",
+  },
+  {
+    state: "error",
+    triggerName: "Model: Claude Code (unavailable)",
+    triggerTitle: "Sign in, then try again.",
+  },
+] as const)(
+  "shows the selected agent's $state status in the open drawer and restarts from an error",
+  async ({ state, triggerName, triggerTitle }) => {
+    // Given an open chat drawer with the local agent selected
+    await openChatWithAgent()
+
+    // When the agent enters state without opening any popover
+    reportNothing(state)
+
+    // Then the closed model trigger reflects the state, and error shows an inline restart notice
+    const trigger = getByHook("chat-model-picker")
+    expect(trigger).toHaveAccessibleName(triggerName)
+    expect(trigger).toHaveAttribute("title", triggerTitle)
+    if (state === "starting") {
+      expect(queryByHook("chat-agent-error")).toBeNull()
+      report("ready")
+      expect(trigger).toHaveAccessibleName("Model: Claude Code")
+      return
+    }
+
+    const notice = getByHook("chat-agent-error")
+    expect(notice).toHaveTextContent("Sign in, then try again.")
+    const restart = screen.getByRole("button", { name: "Start again" })
+    expect(notice).toContainElement(restart)
+
+    // When the user clicks Start again
+    await userEvent.click(restart)
+
+    // Then the bridge receives agent_restart, and recovery clears the error notice
+    expect(win.__mcpFakeWS.framesOfType("agent_restart")).toHaveLength(1)
+    report("starting")
+    expect(queryByHook("chat-agent-error")).toBeNull()
+    expect(trigger).toHaveAccessibleName("Model: Claude Code (starting)")
+    report("ready")
+    expect(trigger).toHaveAccessibleName("Model: Claude Code")
+
+    // And switching to an API model hides the inline error notice while the agent stays in error
+    reportNothing("error")
+    expect(getByHook("chat-agent-error")).toBeVisible()
+    await userEvent.click(getByHook("chat-input-textarea"))
+    await userEvent.keyboard("/model gpt 5 mini{Enter}")
+    expect(queryByHook("chat-agent-error")).toBeNull()
+    expect(getByHook("chat-model-picker")).toHaveAccessibleName(
+      "Model: GPT 5 Mini",
+    )
+  },
+)
+
+it.each([
+  {
+    state: "starting",
+    message: "Claude Code is still starting. Set the effort once it is ready.",
+  },
+  {
+    state: "error",
+    message: "Claude Code is unavailable. Start it again, then set the effort.",
+  },
+] as const)(
+  "hides pending effort and gives state-accurate /effort guidance in state $state",
+  async ({ state, message }) => {
+    // Given a local agent in state with no reported config
+    await openChatWithAgent()
+    reportNothing(state)
+
+    // Then neither the effort picker nor the / menu offers effort
+    expect(queryByHook("chat-effort-picker")).toBeNull()
+    const input = getByHook("chat-input-textarea")
+    await userEvent.click(input)
+    await userEvent.keyboard("/")
+    expect(
+      getAllByHook("chat-command-option").map((option) => option.textContent),
+    ).toEqual([expect.stringMatching(/^\/model/)])
+
+    // When the user runs /effort with a level
+    await userEvent.clear(input)
+    await userEvent.keyboard("/effort high{Enter}")
+
+    // Then the chat shows state-accurate copy and sends nothing to the agent
+    expect(getByHook("chat-command-error")).toHaveTextContent(message)
+    expect(prompts()).toHaveLength(0)
+
+    // When the user runs /effort without a level
+    await userEvent.clear(input)
+    await userEvent.keyboard("/effort{Enter}")
+
+    // Then the transient menu shows the same copy and leaves on Escape
+    expect(await screen.findByRole("menu")).toHaveTextContent(message)
+    await userEvent.keyboard("{Escape}")
+    await waitFor(() => expect(screen.queryByRole("menu")).toBeNull())
+    expect(queryByHook("chat-effort-picker")).toBeNull()
+
+    // And once ready with effort choices, the picker appears
+    report("ready", {
+      config: {
+        model: null,
+        effort: {
+          id: "effort",
+          current: "medium",
+          choices: [
+            { value: "low", name: "low", description: null, group: null },
+            { value: "medium", name: "medium", description: null, group: null },
+          ],
+        },
+      },
+    })
+    expect(getByHook("chat-effort-picker")).toHaveAccessibleName(
+      "Effort: Medium",
+    )
   },
 )

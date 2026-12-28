@@ -335,9 +335,27 @@ describe("effortControlFor", () => {
       { choices: [], onRequest: true },
     ],
     [
-      "a pending effort while the agent starts",
+      "a pending effort when a ready agent has not reported config yet",
       { ...agent, config: null },
       { choices: [] },
+    ],
+    [
+      "an on-request starting message while the agent starts",
+      { ...agent, state: "starting" as const, config: null },
+      {
+        choices: [],
+        onRequest: true,
+        pendingText: "Pi is still starting. Set the effort once it is ready.",
+      },
+    ],
+    [
+      "an on-request unavailable message when the agent failed to start",
+      { ...agent, state: "error" as const, config: null },
+      {
+        choices: [],
+        onRequest: true,
+        pendingText: "Pi is unavailable. Start it again, then set the effort.",
+      },
     ],
     [
       "the levels of its own model when a new chat's effort is null",
