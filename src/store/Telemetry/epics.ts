@@ -23,19 +23,22 @@
  ******************************************************************************/
 
 import { Epic, ofType } from "redux-observable"
-import { defer, EMPTY, merge, of, timer, Observable } from "rxjs"
+import { defer, EMPTY, from, merge, of, timer, Observable } from "rxjs"
 import {
   catchError,
   filter,
+  finalize,
   ignoreElements,
   map,
   mergeMap,
   repeat,
   retry,
+  share,
   switchMap,
   takeUntil,
   takeWhile,
   tap,
+  timeout,
 } from "rxjs/operators"
 import { API } from "../../consts"
 import { authSessionState } from "../../modules/OAuth2/authSessionState"
@@ -71,6 +74,9 @@ const RETRY_BASE_DELAY_MS = 1000
 const RETRY_MAX_DELAY_MS = 30000
 const TELEMETRY_INTERVAL_MS = 36e5
 const METADATA_INTERVAL_MS = 24 * TELEMETRY_INTERVAL_MS
+// Bound the cursor lookup and the entire metadata attempt (including retries)
+// so a stalled collector cannot hold the next hourly check indefinitely.
+const COLLECTOR_TIMEOUT_MS = 60_000
 
 const retryDelay = (attempt: number) =>
   timer(Math.min(RETRY_BASE_DELAY_MS * 2 ** (attempt - 1), RETRY_MAX_DELAY_MS))
@@ -154,28 +160,52 @@ const sendUsage = (
     }),
   )
 
-const sendMetadata = (config: TelemetryConfigShape) =>
-  defer(() => sendServerInfoTelemetry(config, quest)).pipe(
-    tap((sent) => {
-      if (sent) reportTelemetryDelivered(quest)
-    }),
-    catchError(() => EMPTY),
-    ignoreElements(),
-  )
+const createMetadataSender = () => {
+  let pending = false
+  let lastSentAt: number | undefined
+  return (config: TelemetryConfigShape) =>
+    defer(() => {
+      if (
+        pending ||
+        (lastSentAt !== undefined &&
+          Date.now() - lastSentAt < METADATA_INTERVAL_MS)
+      )
+        return EMPTY
+      const controller = new AbortController()
+      pending = true
+      return from(
+        sendServerInfoTelemetry(config, quest, controller.signal),
+      ).pipe(
+        timeout(COLLECTOR_TIMEOUT_MS),
+        finalize(() => {
+          controller.abort()
+          pending = false
+        }),
+      )
+    }).pipe(
+      tap((sent) => {
+        if (!sent) return
+        lastSentAt = Date.now()
+        reportTelemetryDelivered(quest)
+      }),
+      catchError(() => EMPTY),
+      ignoreElements(),
+    )
+}
+
+const handleUsageError = (error: unknown) =>
+  error &&
+  typeof error === "object" &&
+  (("status" in error && error.status === 401) || isSessionEnded(error))
+    ? of(false)
+    : EMPTY
 
 const usageLoop = (
+  sendMetadata: ReturnType<typeof createMetadataSender>,
   initialConfig: TelemetryConfigShape,
   initialWalTable?: string,
 ) => {
   let first = true
-  // The server skips its daily metadata upload while this page reports
-  // deliveries. metadata$ uploads metadata when this loop starts.
-  let metadataSentAt = Date.now()
-  const dailyMetadata = (config: TelemetryConfigShape) => {
-    if (Date.now() - metadataSentAt < METADATA_INTERVAL_MS) return EMPTY
-    metadataSentAt = Date.now()
-    return sendMetadata(config)
-  }
   return defer(() => {
     if (!first) return readTelemetryConfig(quest)
     first = false
@@ -184,10 +214,11 @@ const usageLoop = (
     switchMap((current) => {
       if (!current?.config.enabled) return of(false)
       const { config, walTable } = current
-      if (!walTable) return dailyMetadata(config)
+      if (!walTable) return sendMetadata(config)
       return merge(
-        dailyMetadata(config),
+        sendMetadata(config),
         getTelemetryTimestamp(config).pipe(
+          timeout(COLLECTOR_TIMEOUT_MS),
           switchMap((since) => readBatch(quest, walTable, since)),
           switchMap((batch) => {
             // Only a verified empty check or a successful upload reports delivery.
@@ -196,16 +227,12 @@ const usageLoop = (
               ? sendUsage(config.id, walTable, batch)
               : of(true)
           }),
+          // A failed cursor lookup must not cancel a pending metadata retry.
+          catchError(handleUsageError),
         ),
       )
     }),
-    catchError((error: unknown) =>
-      error &&
-      typeof error === "object" &&
-      (("status" in error && error.status === 401) || isSessionEnded(error))
-        ? of(false)
-        : EMPTY,
-    ),
+    catchError(handleUsageError),
     // Wait after completion; never overlap cycles or retain a browser cursor.
     repeat({ delay: TELEMETRY_INTERVAL_MS }),
     takeWhile((enabled) => enabled),
@@ -218,12 +245,15 @@ export const startTelemetry: Epic<StoreAction, TelemetryAction, StoreShape> = (
 ) => {
   const config$ = action$.pipe(
     ofType<StoreAction, TelemetryAT.SET_CONFIG>(TelemetryAT.SET_CONFIG),
+    // Startup and hourly checks share one success clock per config load.
+    map((action) => ({ ...action, sendMetadata: createMetadataSender() })),
+    share(),
   )
 
   // Retry can reload the same config while an earlier metadata upload is
   // still in flight. Report both successes, but keep only one usage loop.
   const metadata$ = config$.pipe(
-    mergeMap(({ payload: config }) =>
+    mergeMap(({ payload: config, sendMetadata }) =>
       config
         ? sendMetadata(config).pipe(
             takeUntil(sessionEnded$),
@@ -235,9 +265,11 @@ export const startTelemetry: Epic<StoreAction, TelemetryAction, StoreShape> = (
     ),
   )
   const usage$ = config$.pipe(
-    switchMap(({ payload: config, walTable }) =>
+    switchMap(({ payload: config, walTable, sendMetadata }) =>
       config?.enabled
-        ? usageLoop(config, walTable).pipe(takeUntil(sessionEnded$))
+        ? usageLoop(sendMetadata, config, walTable).pipe(
+            takeUntil(sessionEnded$),
+          )
         : EMPTY,
     ),
   )

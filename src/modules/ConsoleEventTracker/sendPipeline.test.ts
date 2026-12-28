@@ -248,22 +248,43 @@ describe("run — telemetry consent", () => {
     },
   )
 
-  it("keeps events until the consent can be read again", async () => {
-    // Given an event to send while the server cannot be reached
+  it("backs off failed consent reads and resumes delivery after recovery", async () => {
+    // Given a stopped server, with the event sender polling every five seconds
     await db.events.add({ created: 100, name: "query.exec" })
-    mockQuery.mockRejectedValueOnce(new TypeError("Failed to fetch"))
+    mockQuery.mockRejectedValue(new TypeError("Failed to fetch"))
     _internals.setConfig(mockConfig)
+    const clock = vi.spyOn(performance, "now")
+    const poll = async (seconds: number) => {
+      clock.mockReturnValue(seconds * 1000)
+      await _internals.run()
+    }
 
-    // When the pipeline runs during and after the outage
-    await _internals.run()
-    const sentDuringOutage = fetchSpy.mock.calls.length
-    mockFullCycle()
-    await _internals.run()
-
-    // Then it sends only after reading that telemetry is still enabled
-    expect(sentDuringOutage).toBe(0)
+    // When the outage outlasts the collector retry budget, cap the delay at 5m
+    const attempts: number[] = []
+    for (let t = 0; t < 1515; t += 5) {
+      const before = mockQuery.mock.calls.length
+      await poll(t)
+      if (mockQuery.mock.calls.length > before) attempts.push(t)
+    }
+    expect(attempts).toEqual([0, 5, 15, 35, 75, 155, 315, 615, 915, 1215])
+    expect(mockQuery).toHaveBeenCalledTimes(2 * attempts.length)
+    expect(fetchSpy).not.toHaveBeenCalled()
     expect(_internals.stopped).toBe(false)
+    expect(await db.events.count()).toBe(1)
+
+    // Then delivery resumes only after reading that telemetry is still enabled
+    mockQuery.mockImplementation(serverResponse(true))
+    mockFullCycle()
+    await poll(1515)
     expect(fetchSpy).toHaveBeenCalledTimes(2)
+    expect(await db.events.count()).toBe(0)
+
+    // A new outage starts with the shortest delay again
+    await db.events.add({ created: 200, name: "help.open" })
+    mockQuery.mockRejectedValueOnce(new TypeError("Offline again"))
+    await poll(1520)
+    mockFullCycle()
+    await poll(1525)
     expect(await db.events.count()).toBe(0)
   })
 })
@@ -437,6 +458,37 @@ describe("run — IDB cleanup failure", () => {
 })
 
 describe("run — stopPipeline", () => {
+  it.each(["failure", "opt-out"])(
+    "ignores a late config %s after the sender restarts",
+    async (outcome) => {
+      // Given a config read suspended while a new sender takes over
+      const { startPipeline } = await import("./sendPipeline")
+      const previous =
+        Promise.withResolvers<ReturnType<typeof telemetryConfigResult>>()
+      mockQuery.mockReturnValueOnce(previous.promise)
+      _internals.setConfig(mockConfig)
+      const stale = _internals.run()
+      await vi.waitFor(() => expect(mockQuery).toHaveBeenCalledTimes(2))
+      stopPipeline()
+      const onDisabled = vi.fn()
+      fetchSpy.mockResolvedValueOnce(mockCheckLatestResponse(0))
+      startPipeline(mockConfig, onDisabled)
+      await vi.waitFor(() => expect(fetchSpy).toHaveBeenCalledOnce())
+
+      // When the old read settles after the new sender has checked consent
+      if (outcome === "failure") previous.reject(new Error("Offline"))
+      else previous.resolve(telemetryConfigResult(false))
+      await stale
+      await db.events.add({ created: 100, name: "help.open" })
+      mockFullCycle()
+      await _internals.run()
+
+      // Then the old sender can neither disable nor delay the new one
+      expect(onDisabled).not.toHaveBeenCalled()
+      expect(await db.events.count()).toBe(0)
+    },
+  )
+
   it("does not recheck telemetry after stopping during retry backoff", async () => {
     // Given a failed cursor lookup
     _internals.setConfig(mockConfig)

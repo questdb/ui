@@ -180,6 +180,20 @@ describe("start", () => {
     import.meta.env.MODE = originalMode
   })
 
+  it("does not start an obsolete sender after the tracker restarts", async () => {
+    // Given an initial start that is still waiting on IndexedDB
+    const first = start(mockConfig)
+
+    // When the tracker restarts before the first start can finish
+    stop()
+    const next = { ...mockConfig, id: "new-instance" }
+    await Promise.all([first, start(next)])
+
+    // Then only the current sender owns a poll timer
+    expect(mockStartPipeline).toHaveBeenCalledTimes(1)
+    expect(mockStartPipeline).toHaveBeenCalledWith(next, stop)
+  })
+
   it("is idempotent", async () => {
     const originalMode = import.meta.env.MODE
     import.meta.env.MODE = "production"

@@ -13,6 +13,7 @@ const RETRY_BASE_DELAY_MS_ENT = 1000
 export const sendServerInfoTelemetry = async (
   serverInfo: Readonly<TelemetryConfigShape>,
   quest: Pick<Client, "query">,
+  signal?: AbortSignal,
 ) => {
   const session = authSessionState.capture()
   const releaseType = getValue(StoreKey.RELEASE_TYPE)
@@ -22,15 +23,16 @@ export const sendServerInfoTelemetry = async (
       await new Promise((resolve) =>
         setTimeout(resolve, RETRY_BASE_DELAY_MS_ENT * Math.pow(2, attempt - 1)),
       )
-      if (!session.isCurrent()) return false
+      if (signal?.aborted || !session.isCurrent()) return false
       const current = await readTelemetryConfig(quest)
-      if (!session.isCurrent() || current?.config.id !== serverInfo.id)
-        return false
+      if (current?.config.id !== serverInfo.id) return false
       config = current.config
     }
+    if (signal?.aborted || !session.isCurrent()) return false
     if (releaseType !== "EE" && !config.enabled) return false
     try {
       const response = await fetch(`${API}/add-ent`, {
+        signal,
         method: "POST",
         headers: {
           "Content-Type": "application/json",
@@ -45,7 +47,7 @@ export const sendServerInfoTelemetry = async (
         return true
       }
     } catch {
-      // no-op, try again if not reached to max limit
+      if (signal?.aborted) return false
     }
   }
   return false

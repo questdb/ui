@@ -70,11 +70,12 @@ const serverResponse = (
 const marker = { background: true, refreshAuth: false, telemetry: "delivered" }
 const requests: string[] = []
 const uploads: unknown[][] = []
-const respond = (fail?: string, remote: unknown = {}) => {
+const respond = (fail: string | string[] = [], remote: unknown = {}) => {
+  const failures = typeof fail === "string" ? [fail] : fail
   vi.stubGlobal("fetch", (url: string, init: RequestInit) => {
     const path = new URL(url).pathname
     requests.push(path)
-    if (path === fail)
+    if (failures.includes(path))
       return Promise.resolve(new Response(null, { status: 503 }))
     if (path === "/add")
       uploads.push(
@@ -362,6 +363,75 @@ describe("startTelemetry", () => {
     expect(mockQueryRaw).not.toHaveBeenCalled()
     expect(mockReport).toHaveBeenCalledOnce()
   })
+
+  it.each([
+    { hour: 0, failures: ["/add-ent"] },
+    { hour: 0, failures: ["/add-ent", "/config"] },
+    { hour: 24, failures: ["/add-ent"] },
+  ])(
+    "retries metadata next hour after $failures failed at hour $hour",
+    async ({ hour, failures }) => {
+      // Given an outage at startup or the daily refresh
+      const uploads = () =>
+        requests.filter((path) => path === "/add-ent").length
+      if (hour) {
+        start()
+        await advance(hour * HOUR - 1)
+      }
+      const before = uploads()
+      respond(failures)
+      if (!hour) start()
+      await advance(10_000)
+      expect(uploads() - before).toBe(4)
+
+      // When the collector recovers, the next hour retries without a reload
+      respond()
+      await advance(HOUR)
+      expect(uploads() - before).toBe(5)
+
+      // Then only a successful upload starts the 24-hour wait
+      await advance(23 * HOUR)
+      expect(uploads() - before).toBe(5)
+      await advance(HOUR)
+      expect(uploads() - before).toBe(6)
+    },
+  )
+
+  it.each(["/add-ent", "/config"])(
+    "a stalled %s cannot block hourly retries",
+    async (path) => {
+      // Given metadata failed at startup and the next cycle stalls
+      respond("/add-ent")
+      start()
+      await advance(10_000)
+      const stalled = Promise.withResolvers<Response>()
+      let signal: AbortSignal | null | undefined
+      vi.stubGlobal("fetch", (url: string, init: RequestInit) => {
+        const endpoint = new URL(url).pathname
+        requests.push(endpoint)
+        if (endpoint === path) {
+          signal = init.signal
+          return stalled.promise
+        }
+        return Promise.resolve(Response.json({}))
+      })
+
+      // When the blocked cycle expires and the collector recovers
+      await advance(HOUR)
+      respond()
+      await advance(HOUR + 60_000)
+      expect(signal?.aborted).toBe(true)
+      stalled.resolve(new Response(null, { status: 503 }))
+      await advance(10_000)
+
+      // Then the abandoned request cannot retry or report a delivery
+      expect(requests.filter((p) => p === "/config")).toHaveLength(3)
+      expect(requests.filter((p) => p === "/add-ent")).toHaveLength(
+        path === "/add-ent" ? 6 : 5,
+      )
+      expect(mockReport).toHaveBeenCalledTimes(path === "/add-ent" ? 4 : 3)
+    },
+  )
 
   it("uploads metadata once a day while its hourly reports pause the server's uploads", async () => {
     // Given

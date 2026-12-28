@@ -12,6 +12,8 @@ import type { TelemetryConfigShape } from "../../store/Telemetry/types"
 const MAX_BATCH_SIZE = 1_000
 const MAX_RETRIES = 9
 const BASE_DELAY = 1_000
+const POLL_INTERVAL_MS = 5_000
+const MAX_CONFIG_DELAY_MS = 5 * 60_000
 
 let config: TelemetryConfigShape | null = null
 let intervalId: ReturnType<typeof setInterval> | null = null
@@ -103,29 +105,45 @@ let backoff = async (attempt: number): Promise<void> => {
 }
 
 let stopped = false
-let ongoing = false
+let activeRun: symbol | undefined
+let configRetry: { at: number; delay: number } | undefined
 let checkAttempt = 0
 let sendAttempt = 0
 let onDisabled = () => stopPipeline()
 
+const isWaiting = () =>
+  activeRun !== undefined ||
+  (configRetry !== undefined && performance.now() < configRetry.at)
+
 const run = async (): Promise<void> => {
-  if (!config?.id || ongoing) return
-  ongoing = true
+  if (!config?.id || isWaiting()) return
+  // Stop can be followed by another start before an old await settles.
+  // Only the owner may change retry state, deliver events or release the lock.
+  const token = Symbol()
+  activeRun = token
   let sent = false
   const clientId = getClientId()
 
   while (!sent && !stopped) {
     const attempt = Math.max(checkAttempt, sendAttempt)
     await backoff(attempt)
-    if (stopped) break
+    if (activeRun !== token) return
 
     let current
     try {
       current = await readTelemetryConfig(questClient)
     } catch {
+      if (activeRun !== token) return
+      // Leave events queued. Reuse the poll timer so a long outage never
+      // exhausts the collector's retry budget or permanently stops delivery.
+      const delay = configRetry
+        ? Math.min(configRetry.delay * 2, MAX_CONFIG_DELAY_MS)
+        : POLL_INTERVAL_MS
+      configRetry = { at: performance.now() + delay, delay }
       break
     }
-    if (stopped) break
+    if (activeRun !== token) return
+    configRetry = undefined
     if (!current?.config.enabled) {
       onDisabled()
       break
@@ -134,21 +152,22 @@ const run = async (): Promise<void> => {
     let cursor: number | null = null
     try {
       const { ok, status, cursor: c } = await checkLatest(config.id, clientId)
+      if (activeRun !== token) return
       if (!ok) {
         throw new Error(`checkLatest failed with ${status}`)
       }
       cursor = c
       checkAttempt = 0
     } catch (e) {
+      if (activeRun !== token) return
       console.error("checkLatest failed", e)
       checkAttempt++
       if (checkAttempt > MAX_RETRIES) break
       continue
     }
-    if (stopped) break
 
     const entries = await telemetryDb.getEntriesAfter(cursor, MAX_BATCH_SIZE)
-    if (stopped) break
+    if (activeRun !== token) return
     if (entries.length === 0) {
       // Events up to the cursor were delivered already, or would never be sent.
       await telemetryDb.deleteEntriesUpTo(cursor)
@@ -157,50 +176,52 @@ const run = async (): Promise<void> => {
 
     try {
       const { ok, status } = await sendEntries(entries, clientId)
+      if (activeRun !== token) return
       if (!ok) {
         throw new Error(`sendEntries failed with ${status}`)
       }
       sendAttempt = 0
     } catch (e) {
+      if (activeRun !== token) return
       console.error("sendEntries failed", e)
       sendAttempt++
       if (sendAttempt > MAX_RETRIES) break
       continue
     }
-    if (stopped) break
 
     const lastSentCreated = entries[entries.length - 1].created
     await telemetryDb.deleteEntriesUpTo(lastSentCreated)
     sent = true
   }
+  if (activeRun !== token) return
+  activeRun = undefined
   if (checkAttempt > MAX_RETRIES || sendAttempt > MAX_RETRIES) {
     stopPipeline()
   }
-  ongoing = false
 }
 
 export const startPipeline = (
   telemetryConfig: TelemetryConfigShape,
   stopTracking: () => void,
 ): void => {
+  stopPipeline()
   config = telemetryConfig
   onDisabled = stopTracking
   stopped = false
-  ongoing = false
-  checkAttempt = 0
-  sendAttempt = 0
   void run()
-  intervalId = setInterval(async () => {
+  const interval = setInterval(async () => {
+    if (isWaiting()) return
     const events = await telemetryDb.getEntryCount()
-    if (events === 0) return
-    void run()
-  }, 5_000)
+    if (events && intervalId === interval) void run()
+  }, POLL_INTERVAL_MS)
+  intervalId = interval
 }
 
 export const stopPipeline = (): void => {
   stopped = true
+  configRetry = undefined
   config = null
-  ongoing = false
+  activeRun = undefined
   checkAttempt = 0
   sendAttempt = 0
   if (intervalId) {
@@ -232,15 +253,8 @@ export const _internals = {
     return stopped
   },
   resetState: () => {
+    stopPipeline()
     stopped = false
-    ongoing = false
-    checkAttempt = 0
-    sendAttempt = 0
-    config = null
-    if (intervalId) {
-      clearInterval(intervalId)
-      intervalId = null
-    }
   },
   setConfig: (c: TelemetryConfigShape) => {
     config = c
