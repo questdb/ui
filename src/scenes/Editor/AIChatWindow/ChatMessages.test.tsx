@@ -969,3 +969,90 @@ it.each<{
     expect(queryHook("retry-button")).not.toBeInTheDocument()
   },
 )
+
+const leadingNotice = { ...notice, timestamp: 0 }
+
+it.each<{
+  label: string
+  steps: StatusEntry[]
+  content: string
+  expected: Array<"copy" | "plain">
+}>([
+  {
+    label: "a leading notice before steps and Markdown",
+    steps: [leadingNotice, processing, answerText(6)],
+    content: "Based on the docs,",
+    expected: ["plain", "copy"],
+  },
+  {
+    label: "a notice without answer text",
+    steps: [processing, thought, notice],
+    content: "",
+    expected: ["plain"],
+  },
+  {
+    label: "a question without Markdown text",
+    steps: [processing, question],
+    content: "Question: Which table?\nAnswer: trades",
+    expected: ["copy"],
+  },
+  {
+    label: "a leading notice before a question and Markdown",
+    steps: [leadingNotice, processing, question, answerText(6)],
+    content: "Question: Which table?\nAnswer: trades\n\nBased on the docs,",
+    expected: ["plain", "copy", "plain"],
+  },
+  {
+    label: "an interrupted text segment when no copyable content remains",
+    steps: [answerText(2), notice],
+    content: "",
+    expected: ["plain", "plain"],
+  },
+])(
+  "attaches Copy response and its gutter only to the first copyable segment for $label",
+  ({ steps, content, expected }) => {
+    // Given
+    const messages: ConversationMessage[] = [
+      { id: "u1", role: "user", timestamp: 0, content: "Explain" },
+      {
+        id: "a1",
+        role: "assistant",
+        timestamp: 1,
+        content,
+        operationHistory: steps,
+      },
+    ]
+
+    // When
+    renderComponent(
+      <ChatMessages
+        messages={messages}
+        onOpenInEditor={vi.fn()}
+        onScrollToMessageComplete={vi.fn()}
+        isOperationInProgress={false}
+        isStreaming={false}
+      />,
+    )
+
+    // Then
+    const reply = getHook("chat-message-assistant")
+    const segments = Array.from(
+      reply.querySelectorAll<HTMLElement>(
+        '[data-hook="chat-response-content"]',
+      ),
+    )
+    expect(
+      segments.map((segment) => ({
+        hasCopy:
+          within(segment).queryByRole("button", { name: "Copy response" }) !==
+          null,
+        paddingInline: getComputedStyle(segment).paddingInline,
+      })),
+    ).toEqual(
+      expected.map((kind) => ({
+        hasCopy: kind === "copy",
+        paddingInline: kind === "copy" ? "0.8rem 3.6rem" : "0.8rem 0.8rem",
+      })),
+    )
+  },
+)

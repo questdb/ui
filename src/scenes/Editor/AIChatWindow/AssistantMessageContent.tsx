@@ -15,6 +15,7 @@ import { NoticeRecord } from "./NoticeRecord"
 import type { OpenInEditorContent } from "./ChatMessages"
 import {
   buildInterleavedTimeline,
+  type TimelineItem,
   withResponseTexts,
 } from "../../../utils/ai/turnView"
 import { withoutInlineImages } from "../../../utils/ai/inlineImages"
@@ -61,6 +62,22 @@ const StreamingCursor = styled.span`
   vertical-align: text-bottom;
   animation: ${cursorBlink} 1s infinite;
 `
+
+const isCopyableSegment = (item: TimelineItem): boolean => {
+  switch (item.type) {
+    case "operations":
+      return false
+    case "content":
+      return true
+    case "record":
+      switch (item.block.kind) {
+        case "question":
+          return true
+        case "notice":
+          return false
+      }
+  }
+}
 
 type AssistantMessageContentProps = {
   turnMessages: ConversationMessage[]
@@ -177,9 +194,7 @@ export const AssistantMessageContent = memo<AssistantMessageContentProps>(
       ) : null
 
     if (timeline && timeline.length > 0) {
-      const firstContentIndex = timeline.findIndex(
-        (item) => item.type !== "operations",
-      )
+      const firstContentIndex = timeline.findIndex(isCopyableSegment)
       const lastOperationsIndex = timeline.findLastIndex(
         (item) => item.type === "operations",
       )
@@ -212,7 +227,7 @@ export const AssistantMessageContent = memo<AssistantMessageContentProps>(
                 // Ordered stream segments can share a timestamp within one websocket tick.
                 // eslint-disable-next-line react/no-array-index-key
                 key={`content-${item.timestamp}-${index}`}
-                $withCopyGutter={isFirstContent}
+                $withCopyGutter={isFirstContent && hasContent}
                 data-hook="chat-response-content"
               >
                 {item.type === "content" ? (
