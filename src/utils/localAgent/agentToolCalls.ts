@@ -10,8 +10,8 @@ export type AgentToolCallKind = "questdb" | "review" | "lookup" | "own"
 
 // Commands and file changes. The exact name of a known QuestDB tool counts
 // before the kind: Codex reports its QuestDB calls as "execute". The kind
-// decides only for a call that names no such tool. Keep the kinds and this
-// order aligned with MCP `agentPermissions.ts`.
+// decides only for a call that names no such tool, failing closed when kind is
+// absent. Keep the kinds and this order aligned with MCP `agentPermissions.ts`.
 const LOCAL_ACTION_KINDS = new Set(["execute", "edit", "delete", "move"])
 
 const KNOWN_QUESTDB_TOOLS = new Set(sharedDefinitions.map(({ name }) => name))
@@ -20,16 +20,16 @@ const KNOWN_QUESTDB_TOOLS = new Set(sharedDefinitions.map(({ name }) => name))
 // mcp__questdb_console__x (Claude Code / Pi), mcp.questdb_console.x (Codex),
 // and mcp_questdb_console_<8hex>_x (Antigravity).
 const QUESTDB_MCP_NAME_PATTERN =
-  /^(?:mcp__questdb_console__|mcp\.questdb_console\.|mcp_questdb_console_(?:[0-9a-fA-F]{8}_)?)([A-Za-z0-9_-]+)$/
+  /^(?:mcp__questdb_console__|mcp\.questdb_console\.|mcp_questdb_console_(?:[0-9a-fA-F]{8}_)?)([a-z][a-z_]*)$/
 // OpenCode uses questdb_console_x without an `mcp` prefix; require a known
 // console tool name so unrelated tools starting with questdb_console_ stay own.
-const OPENCODE_TOOL_NAME_PATTERN = /^questdb_console_([a-z_]+)$/
+const OPENCODE_TOOL_NAME_PATTERN = /^questdb_console_([a-z][a-z_]*)$/
 // Fallback for agents that leave `name` empty and put the qualified MCP tool
 // name in `title` (Codex, OpenCode, Antigravity "Run …", and Copilot's
 // questdb_console-x). Anchored and validated against known console tools so
 // commands and file paths never match.
 const QUESTDB_TOOL_TITLE_PATTERN =
-  /^(?:mcp__questdb_console__|mcp\.questdb_console\.|(?:Run )?mcp_questdb_console_(?:[0-9a-fA-F]{8}_)?|questdb_console[_-])([a-z_]+)$/
+  /^(?:mcp__questdb_console__|mcp\.questdb_console\.|(?:Run )?mcp_questdb_console_(?:[0-9a-fA-F]{8}_)?|questdb_console[_-])([a-z][a-z_]*)$/
 
 // Cursor titles every MCP call "MCP: …" without the server's name. The bridge
 // gives it no MCP server but QuestDB's, and the console shows the call's own
@@ -40,7 +40,7 @@ const TOOL_LOOKUP_PATTERN = /^tool_search\b/
 const GUARDIAN_REVIEW_ID_PREFIX = "guardian_assessment:"
 
 const isLocalActionKind = (toolKind: string | null | undefined): boolean =>
-  typeof toolKind === "string" && LOCAL_ACTION_KINDS.has(toolKind)
+  !toolKind || LOCAL_ACTION_KINDS.has(toolKind)
 
 // The console tool a QuestDB tool call runs, like get_tables.
 export const questdbToolName = (toolCall: AgentToolCall): string | null => {

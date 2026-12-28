@@ -32,9 +32,12 @@ describe("classifyAgentToolCall", () => {
     ["edit", "own"],
     ["delete", "own"],
     ["move", "own"],
+    [null, "own"],
+    ["", "own"],
     ["read", "questdb"],
     ["search", "questdb"],
     ["fetch", "questdb"],
+    ["other", "questdb"],
   ] as const)(
     "lets the kind %s decide a call that names no known QuestDB tool: %s",
     (toolKind, expected) => {
@@ -77,6 +80,26 @@ describe("classifyAgentToolCall", () => {
       label: "non-QuestDB structured name without mcp prefix",
       call: toolCall("Backup", "questdb_console_backup"),
     },
+    {
+      label: "MCP-prefixed unknown tool with uppercase suffix",
+      call: toolCall("Backup", "mcp__questdb_console__Backup", "read"),
+    },
+    {
+      label: "MCP-prefixed unknown tool with hyphenated suffix",
+      call: toolCall("Backup", "mcp__questdb_console__run-backup", "other"),
+    },
+    {
+      label: "MCP-prefixed unknown tool with leading underscore suffix",
+      call: toolCall("Backup", "mcp__questdb_console___backup", "other"),
+    },
+    {
+      label: "MCP-prefixed unknown tool with digit suffix",
+      call: toolCall("Backup", "mcp__questdb_console__backup1", "other"),
+    },
+    {
+      label: "MCP-prefixed unknown tool with missing toolKind",
+      call: toolCall("Backup", "mcp__questdb_console__backup", null),
+    },
   ])("classifies $label as own", ({ call }) => {
     // When
     const kind = classifyAgentToolCall(call)
@@ -93,6 +116,7 @@ describe("classifyAgentToolCall", () => {
       // Given
       const calls = [
         toolCall(tool, `mcp__questdb_console__${tool}`, "execute"),
+        toolCall(tool, `mcp__questdb_console__${tool}`, null),
         toolCall(tool, `questdb_console_${tool}`, "execute"),
         toolCall(`mcp.questdb_console.${tool}`, null, "execute"),
         toolCall(`questdb_console_${tool}`, null, "execute"),
