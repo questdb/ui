@@ -34,6 +34,9 @@ first.
   and artifacts; do not read Git logs, issues or earlier review material.
 - For a security weakness, discuss the defensive invariant, consequence
   and source evidence only. Do not construct an attack trigger or sequence.
+- Batch independent work in each turn: issue parallel file reads and searches
+  together, and chain related read-only shell checks in one command so you do
+  not spend extra turns on sequential lookups.
 
 ## The author's reply
 
@@ -75,7 +78,7 @@ large allocation shows memory use, not a crashed tab.
 
 List every condition the trigger needs: the interaction, the query and result
 shape, column types, settings, browser, persisted state, data scale, timing,
-concurrency (a user and an agent, two tabs) and faults. Rate each condition
+concurrency (a user and an agent, or concurrent browser tabs) and faults. Rate each condition
 with its evidence, then rate the trigger.
 
 - **Routine:** most users of the feature meet it in normal work. Default
@@ -101,6 +104,21 @@ Rules:
 - A trigger is no more common than its rarest condition, and independent
   conditions multiply: two Plausible ones that users have no reason to combine
   make a Rare trigger.
+- **Concurrent multi-tab editing is `Remote` (except permanent boot
+  breakage):** QuestDB Web Console is designed as a single-tab workspace. A
+  trigger that requires a user to act concurrently in multiple tabs of the same
+  browser profile and expect consistent shared state (`IndexedDB`,
+  `localStorage`, session state) is a **`Remote`** condition — even when the
+  codebase or change includes `BroadcastChannel`, `storage` events,
+  `useLiveQuery`, cross-tab tests, or best-effort merge code. This applies only
+  to triggers that require multiple tabs: if the same symptom also reproduces
+  in a single tab (for example, a user and an MCP/coding agent in one tab, or
+  any single-tab flow), rate that easier single-tab trigger normally so this
+  rule never downgrades a single-tab blocker. Exception: if concurrent tabs
+  leave persisted storage permanently broken so the console cannot open or
+  crashes on every reload until site data is cleared, rate the multi-tab
+  condition normally (not forced to `Remote`) so `Severe` boot breakage can
+  still block.
 - Evidence for a condition: its default in the code (settings defaults,
   `src/providers/LocalStorageProvider`, `src/utils/ai/settings.ts`, server
   settings the console reads); the QuestDB documentation; how widely the

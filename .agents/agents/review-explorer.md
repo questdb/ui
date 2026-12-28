@@ -23,5 +23,8 @@ your inputs and the contract your answer follows.
   user's working tree or a moving branch.
 - For a possible security weakness, inspect only source and describe the
   broken invariant. Never develop a reproduction or exploit.
+- Batch independent work in each turn: issue parallel file reads and searches
+  together, and chain related read-only shell checks in one command so you do
+  not spend extra turns on sequential lookups.
 - Return exactly what your task's contract asks for. Mark what you did not
   check as `unknown`.

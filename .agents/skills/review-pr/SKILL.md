@@ -2,7 +2,7 @@
 name: review-pr
 description: Review a QuestDB Web Console pull request, a commit, staged or unstaged changes, or a local Git range against the Web Console standards. Use when asked to review a PR, given a PR number or URL, a commit hash, `staged`, `unstaged`, or --range=<base>..<head>, optionally with a review level 0..3. Performs an adversarial, blocking, evidence-gated code review.
 metadata:
-  argument-hint: "[PR number or URL | commit hash | staged | unstaged] [--range=<base>..<head>] [--level=0..3] [--block-at=critical|high|medium|low] [--body=<file>] [--prior=<file>,...] [--settled=<file>] [--headed]"
+  argument-hint: "[PR number or URL | commit hash | staged | unstaged] [--range=<base>..<head>] [--level=0..3] [--block-at=critical|high|medium|low] [--body=<file>] [--prior=<file>,...] [--settled=<file>] [--headed] [--skip-throttle]"
 ---
 
 # Review a QuestDB Web Console change
@@ -14,6 +14,7 @@ metadata:
            [--range=<base>..<head>] [--level=0..3]
            [--block-at=critical|high|medium|low] [--body=<file>]
            [--prior=<file>,...] [--settled=<file>] [--headed]
+           [--skip-throttle]
 ```
 
 This copy is for Antigravity. Claude Code, Codex and Pi have their own under
@@ -51,12 +52,28 @@ runner returns `NOT RUN: missing review target`. Flags:
 - `--headed`: allows the headed-browser rung (6) at level 3. Headed Chrome is
   heavy and opens windows, so it never runs without it. Cypress (rung 5)
   needs no flag.
+- `--skip-throttle`: optional boolean (default false); enabled only when
+  explicitly passed by the user. Removes the default rolling pool cap of 8 on
+  `review-prober` and `risk-assessor` (and the cap of 2 concurrent browser
+  probes), launching all of them in parallel bounded only by client runtime
+  capacity.
 
 The cycle's final review also passes the internal `--fresh` flag: reject it
-with `--prior`, do not fetch PR comments or threads, and take only the
-pinned range, PR metadata (title, body, labels), and explicit `--settled`
-decisions. Do not read the cycle ledger, reports, fix history or search for
-any other review history. Never pass settled decisions to discovery.
+with `--prior` or `--focus-since`, do not fetch PR comments or threads, and
+take only the pinned range, PR metadata (title, body, labels), and explicit
+`--settled` decisions. Do not read the cycle ledger, reports, fix history or
+search for any other review history. Never pass settled decisions to discovery.
+
+On level-2 re-reviews after a completed review, the cycle also passes the
+internal `--focus-since=<sha>` flag (forbidden with `--fresh`). Keep `$BASE`
+and `$REV` pinned to the full PR range for Step 1b gates, Step 2.5f `--prior`
+verification, base comparisons, and full Vitest execution, while narrowing
+Step 2.5 surface mapping, Step 2.6 coverage inspection, and Step 3 discovery
+to commits in `<sha>..$REV` and their callers and consumers. Discovery stays
+history-free: never pass `--prior` or fix history to discovery. Verify `<sha>`
+is an ancestor of `$REV`; fall back to full `$BASE..$REV` discovery if it is
+not, or if `<sha>..$REV` edits shared build, manifest, persistence-schema, or
+root-provider plumbing.
 
 The cycle also passes an internal `--build-cache=<absolute path>`. It is an
 artifact-only directory, separate from cycle state and safe to pass to the
@@ -114,6 +131,15 @@ sends a write the user did not run, or shows data someone acts on.
   unmount mid-request; a disconnect; theme change; backgrounded tab; changed
   server settings; an agent editing the same notebook; a migration over data
   an old version wrote.
+- **Single-tab workspace:** QuestDB Web Console is not designed for
+  concurrent editing across multiple tabs of the same browser profile. Do not
+  spend discovery or probe effort on cross-tab state inconsistency,
+  last-writer-wins overwrites, stale merges, or strange multi-tab UI unless a
+  single-tab trigger exists (for example, a user and an MCP/coding agent in
+  one tab). Report a multi-tab-only issue only if it leaves persisted storage
+  (`IndexedDB`, `localStorage`) permanently broken so the console cannot open
+  or crashes on every reload until site data is cleared, or if it causes a
+  security or permission breach.
 - **Demand optimal algorithms where they matter** (Agent 6, magnitude rule).
 - **Demand a correct and easy user experience:** Agent 18's questions, first
   easy to use, short and direct path, promoted at the right place, no noise;
@@ -138,13 +164,17 @@ auth/SSO, Monaco.
 | Level | Step 2.5 | Discovery roles (cap) | Falsifiers | Gates |
 |---|---|---|---|---|
 | 0 | 2.5f only | parent, inline | parent, inline | typecheck, build |
-| 1 | 2.5a; 2.5e with test code | Agent 1 + up to 2 of 2, 3, 6, 8, 9, 12, 14, 15, 16, 18 | one per candidate, rolling pool of 6 | typecheck, build, tests |
-| 2 (default) | all; 2.5b exported only | Agent 1 + up to 3 of 2–12, 14–16 | one per candidate, rolling pool of 6 | typecheck, build, tests |
-| 3 | all | Up to 6 total from 1–18, including Agent 1 | one per candidate, rolling pool of 6 | typecheck, build, tests |
+| 1 | 2.5a; 2.5e with test code | Agent 1 + up to 2 of 2, 3, 6, 8, 9, 12, 14, 15, 16, 18 | one per candidate, rolling pool of 8 (all with `--skip-throttle`) | typecheck, build, tests |
+| 2 (default) | all; 2.5b exported only | Agent 1 + up to 3 of 2–12, 14–16 | one per candidate, rolling pool of 8 (all with `--skip-throttle`) | typecheck, build, tests |
+| 3 | all | Up to 6 total from 1–18, including Agent 1 | one per candidate, rolling pool of 8 (all with `--skip-throttle`) | typecheck, build, tests |
 
-- **Concurrency:** Run up to six review leaves at once at level 3 and
-  during Step 3b at levels 1–2. Otherwise, run at most four. Respect lower
-  client capacity and queue excess work rather than dropping roles.
+- **Concurrency:** Launch all selected discovery roles together (already
+  capped at 3/4/6 by level). By default (`--skip-throttle` off), run
+  `review-prober` and `risk-assessor` in a rolling pool of 8 each (at most 2
+  concurrent browser/Cypress probes). With `--skip-throttle`, remove those
+  rolling caps and launch all probers and risk assessors in parallel. Queue
+  excess work only if the client runtime enforces a lower concurrent-agent
+  limit, never dropping roles.
 
 - Every level runs Steps 1, 1b, 2, 2.4, 2.5f, 2.6, 3b, 3c and 4; a failing
   typecheck or build in Step 1b ends the review there.
@@ -188,8 +218,12 @@ Use Antigravity's `invoke_subagent` with an explicit `TypeName`:
 `self`. Set `Workspace` to `inherit`; the scratch worktrees below are the
 isolation. Invoke a new subagent per assignment and retry; never wake a
 finished child with `send_message` for new work or send the parent
-transcript. Children inherit the session's model and effort: `high` is
-enough (`agy --effort high`).
+transcript. Discovery roles (`review-explorer`) inherit the session's model
+and effort (`high` is enough: `agy --effort high`). Always run `review-prober`
+and `risk-assessor` at `high` thinking regardless of the parent's thinking
+level: pass the `(High)` `Model` option matching the active model family (for
+example, `Gemini Neon (High)` when running on `Gemini Neon (XHigh)`), or
+`inherit` only if no matching `(High)` option exists.
 
 Subagents run in the background. After a launch, go on with other work or
 stop calling tools; a message arrives when a child reports, so do not poll.
@@ -211,9 +245,10 @@ scratch source, not the user's working tree or a moving branch. Never give
 out the private history directory or preload earlier role context.
 
 - **Step 3 discovery:** one static read-only agent per role selected under
-  "Review level"; no probes or edits. Queue selected roles that do not fit
-  the simultaneous leaf limit and launch them as slots free up. Give the
-  saved diff, title and body, 2.4 verdicts,
+  "Review level"; no probes or edits. Launch all selected roles in parallel
+  (queuing only if client runtime capacity is lower). Give the
+  saved diff (`$RV/focus.patch` with `--focus-since`, otherwise
+  `$RV/diff.patch`), title and body, 2.4 verdicts,
   `<RV>/surface.md`, the full Known bug classes, role text and discovery
   directive; Agent 13 gets only its narrower inputs, no map or PR body.
   Give Agent 9 the Vitest output (including coverage when available)
@@ -339,6 +374,12 @@ the real index's staged entries, refs and working tree unchanged. Without
 a PR, skip Step 2 and say so.
 
 Save `git diff "$BASE" "$REV"` as `$RV/diff.patch` once both are pinned.
+When `--focus-since=<PREV_REV>` is set, verify `git merge-base --is-ancestor
+"$PREV_REV" "$REV"` and check that `$PREV_REV..$REV` does not edit shared
+build, manifest, persistence-schema, or root-provider plumbing; when valid,
+save `git diff "$PREV_REV" "$REV"` as `$RV/focus.patch` and set
+`FOCUS_SINCE="$PREV_REV"` (otherwise leave `FOCUS_SINCE` empty and fall back
+to full `$BASE..$REV` discovery).
 For `--fresh`, do not inspect branch logs, other transcripts or review
 history, even if available. This applies to the runner and all its roles.
 
@@ -346,8 +387,8 @@ history, even if available. This applies to the runner and all its roles.
 `$REV` is set, write:
 
 ```bash
-printf 'export RV=%q REPO=%q BASE=%q REV=%q HIST=%q\n' \
-  "$RV" "$REPO" "$BASE" "$REV" "$HIST" > "$RV/env.sh"
+printf 'export RV=%q REPO=%q BASE=%q REV=%q HIST=%q FOCUS_SINCE=%q\n' \
+  "$RV" "$REPO" "$BASE" "$REV" "$HIST" "${FOCUS_SINCE:-}" > "$RV/env.sh"
 ```
 
 Start every later block with
@@ -478,7 +519,9 @@ does; report under **Title and description** (Step 4).
 
 ## Step 2.4: Submodule provenance (mandatory at every level)
 
-`test/e2e/questdb` pins the QuestDB server for browser tests. Classify each
+`test/e2e/questdb` pins the QuestDB server for browser tests. With
+`--focus-since`, skip Step 2.4 if `$FOCUS_SINCE..$REV` does not touch
+`test/e2e/questdb`. Classify each
 pointer move before reviewing inside it:
 
 ```bash
@@ -510,7 +553,10 @@ Record the verdict in one line; repeat it in Step 4.
 ## Step 2.5: Map the change surface
 
 Use recorded `rg`/`fd` calls, never memory. Write 2.5a-2.5e to
-`$RV/surface.md`: private evidence for discovery and falsification.
+`$RV/surface.md`: private evidence for discovery and falsification. With
+`--focus-since`, scope 2.5a–2.5e to symbols and files changed in
+`$FOCUS_SINCE..$REV` plus their callers, consumers, and shared-state readers
+(including files changed earlier in `$BASE..$FOCUS_SINCE`).
 
 - **2.5a Semantic delta.** For each changed or added component, hook,
   function, query or client method, context value, Redux action, reducer,
@@ -608,7 +654,9 @@ nohup sh -c '
 ' > "$RV/test-run.txt" 2>&1 &
 ```
 
-When measured, check uncovered lines against the diff. In either case
+When measured, check uncovered lines against the diff (with `--focus-since`,
+against `$FOCUS_SINCE..$REV` while still running the full Vitest suite for
+the test gate). In either case
 inspect the tests for meaningful assertions: a line
 running is not proof the behavior was checked. Report a gap as a finding
 only when it is Critical (below). Moderate and minor gaps go on a
@@ -632,9 +680,12 @@ For base and probe worktrees, link `node_modules` from `$RV/head` if their
 ## Step 3: Change-specific candidate discovery
 
 Select discovery roles using the pool, required roles and priorities in
-"Review level". The discovery cap limits the total roles selected. Launch
-each as soon as its inputs and capacity allow, up to six together at
-level 3. Inputs: "Native review agents".
+"Review level". The discovery cap limits the total roles selected. With
+`--focus-since`, pass `$RV/focus.patch` and the focused surface map to
+discovery, and select only roles whose domains are touched by
+`$FOCUS_SINCE..$REV` or its callers (explorers still read both `$BASE` and
+`$REV` worktrees for base comparison). Launch all selected roles in parallel
+as soon as their inputs allow. Inputs: "Native review agents".
 
 ### Candidate-discovery directive (applies to all agents)
 
@@ -1009,9 +1060,10 @@ whose impact depends on running code) goes to a falsifier.
 Include Step 2.5f candidates under the same rules. Level 0 runs the
 protocol inline. At levels 1–3, assign each atomic candidate that needs
 execution to a fresh `review-prober` with its own output directory and
-one admission form. Use a **rolling pool of six** at levels 1–3.
-Start fewer if there are fewer candidates or less agent capacity.
-Refill as soon as you consume a finished result.
+one admission form. Use a **rolling pool of 8** at levels 1–3 (at most 2
+concurrent browser/Cypress probes) and refill as soon as you consume a
+finished result; with `--skip-throttle`, launch all falsifiers in parallel
+(bounded only by client runtime capacity).
 Use Step 1b's base source worktree and add `<RV>/probe` detached at `$REV`.
 Link or install `node_modules` in base and probe as in Step 2.6. Write
 the falsifier contract once per review to `<RV>/falsifier-contract.md`: the
@@ -1353,7 +1405,8 @@ Moderate and Minor never block and are not rated; Adjacent drafts are not
 findings.
 
 At every level, assign one independent `risk-assessor` per rated finding.
-Run them in parallel within the concurrency limits in "Review level".
+Run risk assessors in a **rolling pool of 8** (or launch all in parallel when
+`--skip-throttle` is set; queue only if client runtime capacity is lower).
 **Each receives** a neutral account: the admitted proposition, the executed
 trigger and its artifact paths, the results at `$REV` and at the merge base,
 the relevant files, the PR body, the revision identities, and a distinct
