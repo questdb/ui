@@ -892,7 +892,10 @@ it.each<{
     question: { receivedBy: [] },
     marked: false,
   },
-  { label: "nothing says who got the last question", marked: false },
+  {
+    label: "an API-model question has no answer after reload",
+    marked: true,
+  },
   {
     label: "an answer runs",
     question: { receivedBy: ["agent-session:1"] },
@@ -967,6 +970,59 @@ it.each<{
       expect(marks[0].previousElementSibling).toBe(questions[1])
     }
     expect(queryHook("retry-button")).not.toBeInTheDocument()
+  },
+)
+
+it.each<{
+  label: string
+  question?: Partial<ConversationMessage>
+  expectRetry: boolean
+}>([
+  { label: "an API-model question without receipts", expectRetry: true },
+  {
+    label: "a local-agent question received by the agent",
+    question: { receivedBy: ["agent-session:1"] },
+    expectRetry: false,
+  },
+  {
+    label: "an undelivered local-agent question",
+    question: { receivedBy: [] },
+    expectRetry: false,
+  },
+])(
+  "offers Retry on an interrupted trailing user message only when appropriate: $label",
+  ({ question, expectRetry }) => {
+    // Given
+    const onRetry = vi.fn()
+    renderComponent(
+      <ChatMessages
+        messages={[
+          { id: "u1", role: "user", timestamp: 0, content: "Hello" },
+          { id: "a1", role: "assistant", timestamp: 1, content: "Hi" },
+          {
+            id: "u2",
+            role: "user",
+            timestamp: 2,
+            content: "Count rows",
+            ...question,
+          },
+        ]}
+        onOpenInEditor={vi.fn()}
+        onScrollToMessageComplete={vi.fn()}
+        onRetry={onRetry}
+        isOperationInProgress={false}
+        isStreaming={false}
+      />,
+    )
+
+    // When / Then
+    if (expectRetry) {
+      expect(getHook("assistant-interrupted")).toHaveTextContent("Interrupted")
+      fireEvent.click(getHook("retry-button"))
+      expect(onRetry).toHaveBeenCalledWith("u2")
+    } else {
+      expect(queryHook("retry-button")).not.toBeInTheDocument()
+    }
   },
 )
 

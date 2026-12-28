@@ -19,6 +19,7 @@ import { act, screen, waitFor } from "@testing-library/react"
 import userEvent from "@testing-library/user-event"
 import { Button } from "../../../src/components/Button"
 import { aiConversationStore } from "../../../src/store/aiConversations"
+import { db } from "../../../src/store/db"
 import { useAIQuickActions } from "../../../src/hooks/useAIQuickActions"
 import {
   liveView,
@@ -542,5 +543,67 @@ describe("chat recovery", () => {
           request.url === "http://localhost:11434/v1/chat/completions",
       ),
     ).toBe(true)
+  })
+
+  it("marks a mid-turn reloaded API prompt as interrupted and retries it without duplicating the user message", async () => {
+    // Given an API-model chat whose reply is still in flight when the tab reloads
+    let releaseFirst!: () => void
+    const firstInFlight = new Promise<void>((resolve) => {
+      releaseFirst = resolve
+    })
+    const server = chatServer("openai", [
+      async () => {
+        await firstInFlight
+        return fixtures.createFinalResponse("openai", "Late answer.")
+      },
+      fixtures.createFinalResponse("openai", "Retried answer."),
+    ])
+    const first = renderChat("openai")
+    await openChat()
+    await sendMessage("Count the trades")
+    await waitFor(() => expect(server.requests).toHaveLength(1))
+    const [meta] = await aiConversationStore.getAllMetas()
+    expect(await aiConversationStore.getMessages(meta.id)).toHaveLength(1)
+    const preReloadRow = (await db.ai_conversation_messages.get(meta.id))!
+
+    // Simulate a hard reload mid-turn: JS dies before cleanup/persistence runs
+    first.unmount()
+    releaseFirst()
+    await waitFor(async () =>
+      expect(await aiConversationStore.getMessages(meta.id)).toHaveLength(2),
+    )
+    await db.ai_conversation_messages.put(preReloadRow)
+
+    // When the user reopens AI Assistant after the reload
+    renderChat("openai")
+    await openChat()
+
+    // Then the unanswered prompt shows Interrupted with an enabled Retry button
+    await waitFor(() =>
+      expect(getByHook("assistant-interrupted")).toHaveTextContent(
+        "Interrupted",
+      ),
+    )
+    expect(getByHook("retry-button")).toBeEnabled()
+
+    // When the user clicks Retry
+    vi.setSystemTime(Date.now() + 3000)
+    await userEvent.click(getByHook("retry-button"))
+
+    // Then the chat replaces the interrupted prompt cleanly without duplicating it
+    await screen.findByText("Retried answer.")
+    expect(queryByHook("assistant-interrupted")).not.toBeInTheDocument()
+    expect(queryByHook("retry-button")).not.toBeInTheDocument()
+    expect(getAllByHook("chat-message-user")).toHaveLength(1)
+    expect(server.requests).toHaveLength(2)
+    const retriedInput = server.requests[1].body.input as Array<{
+      role?: string
+      content?: unknown
+    }>
+    const userInputs = retriedInput.filter((item) => item.role === "user")
+    expect(userInputs).toHaveLength(1)
+    const saved = await aiConversationStore.getMessages(meta.id)
+    expect(saved.map((m) => m.role)).toEqual(["user", "assistant"])
+    expect(saved[1].content).toBe("Retried answer.")
   })
 })

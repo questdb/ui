@@ -387,6 +387,13 @@ const UndeliveredRow = styled.div`
   text-align: left;
 `
 
+const TrailingInterruptedRow = styled.div`
+  display: flex;
+  align-self: flex-start;
+  align-items: center;
+  gap: 0.8rem;
+`
+
 const UndeliveredIcon = styled.span`
   width: 1.4rem;
   height: 1.4rem;
@@ -695,6 +702,30 @@ const getQueryStatusIcon = (status: QueryRunStatus, theme: DefaultTheme) => {
 const BubbleImages = styled.div`
   margin-bottom: 0.8rem;
 `
+
+type TrailingUserState =
+  | { kind: "interrupted"; message: ConversationMessage; retryable: boolean }
+  | { kind: "undelivered"; message: ConversationMessage; note: string }
+
+const trailingUserStateOf = (
+  message: ConversationMessage | null,
+): TrailingUserState | null => {
+  if (!message) return null
+  if (message.receivedBy?.length === 0) {
+    return {
+      kind: "undelivered",
+      message,
+      note: message.agentCommand
+        ? "Not sent"
+        : "Not sent — will go with your next message",
+    }
+  }
+  return {
+    kind: "interrupted",
+    message,
+    retryable: message.receivedBy === undefined,
+  }
+}
 
 export const ChatMessages: React.FC<ChatMessagesProps> = ({
   messages,
@@ -1139,18 +1170,20 @@ export const ChatMessages: React.FC<ChatMessagesProps> = ({
 
   const lastAssistantMessageIndex = lastAssistantAnchorIndex
 
-  // A reload during an agent's answer keeps only the question. While another
-  // tab still runs the answer, nothing saved says so.
   const trailingUser =
     lastVisibleEntry?.type === "user" && !isOperationInProgress && !isOutdated
       ? lastVisibleEntry.message
       : null
-  const lostAnswerTo = trailingUser?.receivedBy?.length ? trailingUser.id : null
-  const undeliveredTo =
-    trailingUser?.receivedBy?.length === 0 ? trailingUser.id : null
-  const undeliveredNote = trailingUser?.agentCommand
-    ? "Not sent"
-    : "Not sent — will go with your next message"
+  const trailingState = trailingUserStateOf(trailingUser)
+  const trailingRetryRequest =
+    trailingState?.kind === "interrupted" &&
+    trailingState.retryable &&
+    !isStreaming &&
+    onRetry
+      ? trailingState.message
+      : undefined
+  const trailingRetryDisabledReason =
+    trailingRetryRequest && getRetryDisabledReason?.(trailingRetryRequest)
 
   // Notes of console commands, like /model, after the message they follow.
   const notesAfter = (messageId: string | null) =>
@@ -1679,15 +1712,35 @@ export const ChatMessages: React.FC<ChatMessagesProps> = ({
             return (
               <React.Fragment key={`entry-${id}`}>
                 {renderEntry(entry)}
-                {id === lostAnswerTo && <InterruptedRow />}
-                {id === undeliveredTo && (
-                  <UndeliveredRow role="status" data-hook="message-not-sent">
-                    <UndeliveredIcon aria-hidden="true">
-                      <CircleDashedIcon size={16} />
-                    </UndeliveredIcon>
-                    <UndeliveredLabel>{undeliveredNote}</UndeliveredLabel>
-                  </UndeliveredRow>
-                )}
+                {trailingState?.message.id === id &&
+                  trailingState.kind === "interrupted" &&
+                  (trailingRetryRequest && onRetry ? (
+                    <TrailingInterruptedRow>
+                      <InterruptedRow />
+                      <RetryButton
+                        size="sm"
+                        variant="secondary"
+                        prefixIcon={<ArrowCounterClockwiseIcon size={12} />}
+                        onClick={() => onRetry(trailingRetryRequest.id)}
+                        disabled={!!trailingRetryDisabledReason}
+                        title={trailingRetryDisabledReason}
+                        data-hook="retry-button"
+                      >
+                        {retryLabel?.(trailingRetryRequest) ?? "Retry"}
+                      </RetryButton>
+                    </TrailingInterruptedRow>
+                  ) : (
+                    <InterruptedRow />
+                  ))}
+                {trailingState?.message.id === id &&
+                  trailingState.kind === "undelivered" && (
+                    <UndeliveredRow role="status" data-hook="message-not-sent">
+                      <UndeliveredIcon aria-hidden="true">
+                        <CircleDashedIcon size={16} />
+                      </UndeliveredIcon>
+                      <UndeliveredLabel>{trailingState.note}</UndeliveredLabel>
+                    </UndeliveredRow>
+                  )}
                 {notesAfter(id)}
               </React.Fragment>
             )
