@@ -13,12 +13,61 @@ export type QuestionRecord = {
 
 // Just the host: a sign-in address carries state and codes that should not
 // stay in the chat or go back to the agent.
+const HTTP_URL_TOKEN = /https?:\/\/[^\s<>]+/gi
+const TRAILING_PUNCTUATION = /[.,;:'"!?]$/
+const CLOSING_TO_OPENING: Record<string, string> = {
+  ")": "(",
+  "]": "[",
+  "}": "{",
+}
+
 const hostOf = (url: string): string => {
   try {
-    return new URL(url).host
+    return new URL(url).host || "the page"
   } catch {
     return "the page"
   }
+}
+
+const splitUrlToken = (token: string): [string, string] => {
+  let end = token.length
+  while (end > 0) {
+    const char = token[end - 1]
+    if (TRAILING_PUNCTUATION.test(char)) {
+      end--
+      continue
+    }
+    const opening = CLOSING_TO_OPENING[char]
+    if (opening) {
+      const prefix = token.slice(0, end)
+      const opens = prefix.split(opening).length - 1
+      const closes = prefix.split(char).length - 1
+      if (closes > opens) {
+        end--
+        continue
+      }
+    }
+    break
+  }
+  return [token.slice(0, end), token.slice(end)]
+}
+
+const redactLinkMessage = (
+  message: string,
+  targetUrl: string,
+  targetHost: string,
+): string => {
+  const redacted = message.replace(HTTP_URL_TOKEN, (token) => {
+    const [candidate, suffix] = splitUrlToken(token)
+    try {
+      const host = new URL(candidate).host
+      if (host) return `${host}${suffix}`
+    } catch {
+      // Fail closed to the target host when a URL token is malformed.
+    }
+    return `${targetHost}${suffix}`
+  })
+  return redacted.replaceAll(targetUrl, () => targetHost)
 }
 
 // The questions and the user's answers, in the reply where they were asked,
@@ -33,9 +82,8 @@ export const buildQuestionRecord = (
     ? {
         questions: [
           {
-            // The agent's prompt may also repeat the requested address.
             question:
-              question.message.replaceAll(question.url, () => host) ||
+              redactLinkMessage(question.message, question.url, host) ||
               `Open ${host}`,
             answer: answers ? `Opened ${host}` : null,
           },
