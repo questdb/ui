@@ -53,38 +53,57 @@ type MarkdownNode = {
   children?: MarkdownNode[]
 }
 
-const withInlineImagesKeyed = (markdown: string) => {
-  const prefixes = new Set(
-    Array.from(markdown.matchAll(/inline-image:(\d+):/g), (match) => match[1]),
+const randomNonce = (): string => {
+  const bytes = new Uint8Array(16)
+  globalThis.crypto.getRandomValues(bytes)
+  return Array.from(bytes, (byte) => byte.toString(16).padStart(2, "0")).join(
+    "",
   )
-  let next = 0
-  while (prefixes.has(String(next))) next++
-  const prefix = `${INLINE_IMAGE_KEY}${next}:`
+}
+
+const withInlineImagesKeyed = (markdown: string) => {
+  let prefix: string | null = null
   const images: string[] = []
   const keyed = markdown.replace(
     INLINE_IMAGE_DATA,
     (_, destination: string, data: string) => {
+      if (prefix === null) {
+        do {
+          prefix = `${INLINE_IMAGE_KEY}${randomNonce()}:`
+        } while (markdown.includes(prefix))
+      }
       images.push(data)
-      return `${destination}${prefix}${images.length - 1}`
+      return `${destination}${prefix}${images.length - 1}:`
     },
   )
-  const pattern = new RegExp(`${prefix}(\\d+)`, "g")
-  const restore = (value: string) =>
-    value.replace(pattern, (key, index) => images[Number(index)] ?? key)
+  if (!images.length || prefix === null) {
+    return { markdown, restoreInlineImages: null }
+  }
+  const pattern = new RegExp(`${prefix}(\\d+):`, "g")
   // Restore keys after parsing, not just in destinations: text and code
   // examples can contain literal Markdown image syntax too.
-  const restoreInlineImages = () => {
+  const restoreInlineImages = () => (tree: MarkdownNode) => {
+    const restored = new Set<number>()
+    const restore = (value: string) =>
+      value.replace(pattern, (key, rawIndex: string) => {
+        const index = Number(rawIndex)
+        if (restored.has(index)) return key
+        const data = images[index]
+        if (data === undefined) return key
+        restored.add(index)
+        return data
+      })
     const visit = (node: MarkdownNode) => {
       if (node.value !== undefined) node.value = restore(node.value)
       if (node.url !== undefined) node.url = restore(node.url)
       if (node.alt !== undefined) node.alt = restore(node.alt)
       node.children?.forEach(visit)
     }
-    return visit
+    visit(tree)
   }
   return {
     markdown: keyed,
-    restoreInlineImages: images.length ? restoreInlineImages : null,
+    restoreInlineImages,
   }
 }
 

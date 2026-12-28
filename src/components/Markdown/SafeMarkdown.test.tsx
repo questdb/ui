@@ -1,5 +1,6 @@
 import React from "react"
 import { renderToStaticMarkup } from "react-dom/server"
+import { vi } from "vitest"
 import { SafeMarkdown } from "./SafeMarkdown"
 
 const render = (markdown: string, allowImages: boolean | "inline" = false) =>
@@ -207,5 +208,49 @@ describe("SafeMarkdown", () => {
   it("renders GFM tables by default", () => {
     const html = render("| a | b |\n| - | - |\n| 1 | 2 |")
     expect(html).toContain("<table")
+  })
+
+  it("does not expand inline images into backslash-escaped or entity-encoded placeholder prose", () => {
+    // Given an inline image paired with markdown that decodes to legacy placeholder text
+    const image = "data:image/png;base64,iVBORw0KGgo="
+    const markdown = [
+      `![chart](${image})`,
+      "Escaped: inline\\-image:0:0",
+      "Entity: inline&#45;image:0:0",
+    ].join("\n\n")
+
+    // When
+    const html = render(markdown, "inline")
+
+    // Then the image renders once and the decoded prose stays intact
+    expect(html.split(image)).toHaveLength(2)
+    expect(html).toContain("Escaped: inline-image:0:0")
+    expect(html).toContain("Entity: inline-image:0:0")
+  })
+
+  it("restores each inline image at most once even if a key collides, and keeps rendering across rerenders", () => {
+    // Given a deterministic nonce so escaped markdown manufactures the exact placeholder key
+    const spy = vi
+      .spyOn(globalThis.crypto, "getRandomValues")
+      .mockImplementation((array) => {
+        if (array instanceof Uint8Array) array.fill(0xab)
+        return array
+      })
+    try {
+      const image = "data:image/png;base64,iVBORw0KGgo="
+      const collidedKey = `inline\\-image:${"ab".repeat(16)}:0:`
+      const markdown = `![chart](${image})\n\n${collidedKey} ${collidedKey}`
+
+      // When rendered twice (simulating a re-render with the same memoized plugin)
+      const first = render(markdown, "inline")
+      const second = render(markdown, "inline")
+
+      // Then the image expands only once per render (no amplification)
+      expect(first.split(image)).toHaveLength(2)
+      expect(second.split(image)).toHaveLength(2)
+      expect(first).toContain(`<img src="${image}" alt="chart"`)
+    } finally {
+      spy.mockRestore()
+    }
   })
 })
