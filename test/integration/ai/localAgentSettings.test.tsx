@@ -12,10 +12,10 @@ import {
   storedSettings,
 } from "../../../src/components/SetupAIAssistant/test/setupHarness"
 
-import React from "react"
+import React, { useEffect, useState } from "react"
 import { act, fireEvent, waitFor, within } from "@testing-library/react"
 import userEvent from "@testing-library/user-event"
-import { expect, it } from "vitest"
+import { expect, it, vi } from "vitest"
 import { SetupAIAssistant } from "../../../src/components/SetupAIAssistant"
 import type { AiAssistantSettings } from "../../../src/providers/LocalStorageProvider/types"
 import { AIChatButton } from "../../../src/scenes/Layout/AIChatButton"
@@ -28,6 +28,46 @@ import type {
 import { LOCAL_AGENT_MODEL } from "../../../src/utils/localAgent/localAgentModel"
 import { emitLocalAgentPairedViaLink } from "../../../src/utils/localAgent/localAgentPairing"
 import { StoreKey } from "../../../src/utils/localStorage/types"
+
+const bridgeDisconnect = vi.hoisted(() => ({
+  current: () => undefined as void,
+}))
+vi.mock("../../../src/providers/MCPBridgeProvider", async (importOriginal) => {
+  const actual =
+    await importOriginal<
+      typeof import("../../../src/providers/MCPBridgeProvider")
+    >()
+  return {
+    ...actual,
+    useMCPBridge: () => ({
+      ...actual.useMCPBridge(),
+      disconnect: () => bridgeDisconnect.current(),
+    }),
+  }
+})
+
+const LocalAgentHarness = ({
+  initialOnline,
+  children,
+}: {
+  initialOnline: boolean
+  children: React.ReactNode
+}) => {
+  const [online, setOnline] = useState(initialOnline)
+
+  useEffect(() => {
+    bridgeDisconnect.current = () => setOnline(false)
+    return () => {
+      bridgeDisconnect.current = () => undefined
+    }
+  }, [])
+
+  return (
+    <LocalAgentContext.Provider value={online ? agentChannel : null}>
+      {children}
+    </LocalAgentContext.Provider>
+  )
+}
 
 const agent: LocalAgentSnapshot = {
   info: { id: "fixture", label: "Test local agent", cwd: "/tmp" },
@@ -323,12 +363,12 @@ it.each(writers.map((row) => [row.writer, row] as const))(
         })
     }
     renderAISettings(
-      <LocalAgentContext.Provider value={agentOnline ? agentChannel : null}>
+      <LocalAgentHarness initialOnline={agentOnline}>
         <SetupAIAssistant />
         <AIChatButton />
         <ChatModelControls />
         <LocalAgentChatLauncher />
-      </LocalAgentContext.Provider>,
+      </LocalAgentHarness>,
       settings,
     )
 

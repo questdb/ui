@@ -355,7 +355,9 @@ export const AgentPromoModal = () => {
 
   // An agent that connects has done what the promo asks.
   useEffect(() => {
-    if (status === "connected") setOpen(false)
+    if (status !== "connected") return
+    markAgentPromoSeen()
+    setOpen(false)
   }, [status])
 
   const close = useCallback(() => {

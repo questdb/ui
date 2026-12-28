@@ -752,7 +752,7 @@ export const ChatInput = forwardRef<ChatInputHandle, ChatInputProps>(
     const commandQuery = typedCommandQuery(input)
     // The argument a command just added takes, until the user types it.
     const awaitedArgument = (() => {
-      if (!/\s$/.test(input)) return null
+      if (dismissedAt === input || !/\s$/.test(input)) return null
       const parsed = parseCommand(input, commands)
       return parsed && !parsed.args && parsed.command.hint
         ? parsed.command
@@ -1054,6 +1054,11 @@ export const ChatInput = forwardRef<ChatInputHandle, ChatInputProps>(
           e.stopPropagation()
           return setDismissedAt(input)
         }
+      }
+      if (e.key === "Escape" && awaitedArgument) {
+        e.preventDefault()
+        e.stopPropagation()
+        return setDismissedAt(input)
       }
       if (e.key === "Escape" && hasAttachmentDraft) {
         e.preventDefault()

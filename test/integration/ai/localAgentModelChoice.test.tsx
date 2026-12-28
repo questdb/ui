@@ -398,6 +398,96 @@ it.each([
   },
 )
 
+it.each([
+  {
+    destination: "an API model",
+    retry: "Retry",
+    disabledReason: "Select an agent that reads images before retrying.",
+  },
+  {
+    destination: "an agent that cannot read images",
+    retry: "Retry with Other agent",
+    disabledReason: "Other agent does not read images.",
+  },
+  {
+    destination: "the same agent after reporting no image support",
+    retry: "Retry",
+    disabledReason: "Claude Code does not read images.",
+  },
+])(
+  "disables Retry and drops the retry hold hint for a failed image request on $destination",
+  async ({ destination, retry, disabledReason }) => {
+    // Given a failed image request with a queued follow-up on an image-capable agent
+    const server = chatServer("openai", [
+      fixtures.createFinalResponse("openai", "API summary."),
+    ])
+    await openChatWithAgentCommands()
+    act(() =>
+      win.__mcpFakeWS.receive({
+        v,
+        type: "agent_status",
+        state: "ready",
+        config: withModel(PI_CONFIG, "sonnet"),
+        error: null,
+        acceptsImages: true,
+      }),
+    )
+    await userEvent.upload(
+      getByHook("chat-attach-image-input"),
+      new File(["chart"], "chart.png", { type: "image/png" }),
+    )
+    await screen.findByRole("img", { name: "Attachment 1" })
+    await sendMessage("Describe this chart")
+    await waitFor(() =>
+      expect(win.__mcpFakeWS.framesOfType("agent_prompt")).toHaveLength(1),
+    )
+    await sendMessage("Check anomalies too")
+    const [{ conversationId, turnId }] =
+      win.__mcpFakeWS.framesOfType("agent_prompt")
+    act(() =>
+      win.__mcpFakeWS.receive({
+        v,
+        type: "agent_turn_end",
+        conversationId,
+        turnId,
+        result: { outcome: "failed", error: "Request failed." },
+      }),
+    )
+    expect(await screen.findByRole("button", { name: "Retry" })).toBeEnabled()
+
+    // When the user moves to a destination that does not read images
+    if (destination === "an API model") {
+      await pickFromModelPicker("GPT 5 Mini")
+    } else if (destination === "an agent that cannot read images") {
+      await connectOtherAgent([])
+    } else {
+      act(() =>
+        win.__mcpFakeWS.receive({
+          v,
+          type: "agent_status",
+          state: "ready",
+          config: PI_CONFIG,
+          error: null,
+          acceptsImages: false,
+        }),
+      )
+    }
+    const button = await screen.findByRole("button", { name: retry })
+    const agentSocket = win.__mcpFakeWS
+    const sentBefore = agentSocket.framesOfType("agent_prompt").length
+
+    // Then Retry is disabled with the exact reason, clicking sends nothing, and the held queue does not offer retry
+    expect(button).toBeDisabled()
+    expect(button).toHaveAttribute("title", disabledReason)
+    expect(screen.getByText(/Previous reply failed/)).not.toHaveTextContent(
+      "so you can retry",
+    )
+    await userEvent.click(button)
+    expect(agentSocket.framesOfType("agent_prompt")).toHaveLength(sentBefore)
+    expect(server.requests).toHaveLength(0)
+  },
+)
+
 it("runs the agent's /thinking as /effort, which the console keeps, and offers only /effort", async () => {
   // Given the chat on an agent that lists its own /thinking command
   await openChatWithAgentCommands()

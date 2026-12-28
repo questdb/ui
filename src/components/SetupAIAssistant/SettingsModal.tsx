@@ -50,7 +50,6 @@ import type {
 import { PermissionsSection } from "../../scenes/Footer/MCPBridgeStatus/PermissionsSection"
 import {
   agentStatusOf,
-  NO_AGENT_STATUS,
   REMOVE_FROM_TAB,
 } from "../../scenes/Footer/MCPBridgeStatus/agentStatus"
 import type { Permissions } from "../../utils/tools/permissions"
@@ -593,27 +592,16 @@ export const SettingsModal = ({ open, onOpenChange }: SettingsModalProps) => {
   } = bridge
   const [draftAgentPermissions, setDraftAgentPermissions] =
     useState<Permissions | null>(null)
-  const [draftDisconnectAgent, setDraftDisconnectAgent] = useState(false)
   const localAgent = useLocalAgent()
-  const effectiveLocalAgent = draftDisconnectAgent ? null : localAgent
-  const effectivePairedAgent = draftDisconnectAgent
-    ? null
-    : (pairedAgent ?? null)
-  const activeAgent =
-    effectiveLocalAgent?.info ??
-    effectivePairedAgent ??
-    (draftDisconnectAgent ? null : mcpClient)
+  const activeAgent = localAgent?.info ?? pairedAgent ?? mcpClient
   const logoAgent = chatAgentOf(activeAgent)
   const localAgentChannel = useLocalAgentChannel()
   const agentTransportReady = useLocalAgentTransportReady()
   // The snapshot survives a retry, but the new connection still needs hello.
   const agentState =
-    effectiveLocalAgent &&
-    (agentTransportReady ? effectiveLocalAgent.state : "connecting")
-  const agentStatus = draftDisconnectAgent
-    ? NO_AGENT_STATUS
-    : agentStatusOf(bridge, localAgent)
-  const agentError = agentState === "error" ? effectiveLocalAgent?.error : null
+    localAgent && (agentTransportReady ? localAgent.state : "connecting")
+  const agentStatus = agentStatusOf(bridge, localAgent)
+  const agentError = agentState === "error" ? localAgent?.error : null
   const [isAgentTabActive, setIsAgentTabActive] = useState(
     () =>
       aiAssistantSettings.selectedModel === LOCAL_AGENT_MODEL &&
@@ -623,9 +611,9 @@ export const SettingsModal = ({ open, onOpenChange }: SettingsModalProps) => {
   // connected, the command to connect one before.
   const showAgentPanel = isAgentTabActive
   const handleDisconnectAgent = () => {
-    setDraftDisconnectAgent(true)
+    void trackEvent(ConsoleEvent.MCP_DISCONNECT_CLICK)
+    disconnect()
     setDraftAgentPermissions(null)
-    setIsAgentTabActive(false)
   }
 
   const initializeProviderState = useCallback(
@@ -746,7 +734,6 @@ export const SettingsModal = ({ open, onOpenChange }: SettingsModalProps) => {
 
   useEffect(() => {
     if (open === false) {
-      setDraftDisconnectAgent(false)
       setDraftAgentPermissions(null)
     }
   }, [open])
@@ -858,17 +845,14 @@ export const SettingsModal = ({ open, onOpenChange }: SettingsModalProps) => {
   }
 
   const handleSave = useCallback(() => {
-    if (draftDisconnectAgent) {
-      void trackEvent(ConsoleEvent.MCP_DISCONNECT_CLICK)
-      disconnect()
-    } else if (localAgent && draftAgentPermissions) {
+    if (localAgent && draftAgentPermissions) {
       const level = permissionLevelOf(draftAgentPermissions)
       if (level !== permissionLevelOf(agentPermissions)) {
         setAgentPermissions(draftAgentPermissions)
         void trackEvent(ConsoleEvent.MCP_PERMISSIONS_CHANGE, { level })
       }
     }
-    const agentConnected = effectiveLocalAgent !== null
+    const agentConnected = localAgent !== null
     updateAiAssistantSettings((current) => {
       const edits = Object.entries(providerEdits)
       // Saving the API panel also repairs a selection that's no longer enabled.
@@ -931,9 +915,6 @@ export const SettingsModal = ({ open, onOpenChange }: SettingsModalProps) => {
     apiKeys,
     validatedApiKeys,
     localAgent,
-    effectiveLocalAgent,
-    draftDisconnectAgent,
-    disconnect,
     agentPermissions,
     draftAgentPermissions,
     setAgentPermissions,
@@ -1327,13 +1308,13 @@ export const SettingsModal = ({ open, onOpenChange }: SettingsModalProps) => {
                 </Sidebar>
                 <VerticalSeparator />
                 <ContentPanel>
-                  {showAgentPanel && !effectiveLocalAgent ? (
+                  {showAgentPanel && !localAgent ? (
                     <>
                       <ConnectAgentSettingsPanel
-                        pairedAgent={effectivePairedAgent}
+                        pairedAgent={pairedAgent}
                         agentStatus={agentStatus}
                       />
-                      {effectivePairedAgent && (
+                      {pairedAgent && (
                         <ContentSection style={{ alignItems: "flex-start" }}>
                           <ProviderRemovalButton
                             prefixIcon={<PlugsIcon size={16} />}
@@ -1348,10 +1329,10 @@ export const SettingsModal = ({ open, onOpenChange }: SettingsModalProps) => {
                         </ContentSection>
                       )}
                     </>
-                  ) : showAgentPanel && effectiveLocalAgent ? (
+                  ) : showAgentPanel && localAgent ? (
                     <>
                       <LocalAgentSettingsPanel
-                        info={effectiveLocalAgent.info}
+                        info={localAgent.info}
                         status={agentError ?? agentStatus.chatStatus}
                         onRestart={
                           agentState === "error"

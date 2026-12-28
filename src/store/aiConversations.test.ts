@@ -678,6 +678,31 @@ describe("withReplacedQueries", () => {
       })
     },
   )
+
+  it("clears stale previousSQL access markers when the replaced queryKey has no access record", () => {
+    // Given a suggestion carrying restricted markers from an earlier turn
+    const existing = {
+      ...suggestion("a1", "SELECT 1"),
+      previousSQLReadAccess: "restricted" as const,
+      previousSQLSchemaAccess: "restricted" as const,
+    }
+
+    // When another tab accepted a legacy query with no access record
+    const updated = withReplacedQueries(existing, {
+      ...conversation("chat", []),
+      hasMessages: true,
+      queryKey: createQueryKey("SELECT 10", 0),
+      queryKeyReadAccess: undefined,
+      queryKeySchemaAccess: undefined,
+    })
+
+    // Then the stale restricted markers are removed
+    expect(updated.previousSQL).toBe("SELECT 10")
+    expect(updated.previousSQLReadAccess).toBeUndefined()
+    expect(updated.previousSQLSchemaAccess).toBeUndefined()
+    expect("previousSQLReadAccess" in updated).toBe(false)
+    expect("previousSQLSchemaAccess" in updated).toBe(false)
+  })
 })
 
 describe("shouldApplyPendingCurrentSQL", () => {

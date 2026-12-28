@@ -241,13 +241,6 @@ export const mcpAgentStatusOf = ({
   }
 }
 
-export const NO_AGENT_STATUS = mcpAgentStatusOf({
-  tone: "idle",
-  client: null,
-  versionMismatch: null,
-  lastError: null,
-})
-
 // The agent of this tab in either mode, for the surfaces that show both.
 export const agentStatusOf = (
   bridge: Pick<

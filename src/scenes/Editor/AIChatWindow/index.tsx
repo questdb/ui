@@ -1069,6 +1069,8 @@ const AIChatWindow: React.FC = () => {
       return "Waiting for your agent"
     const agent = usesLocalAgent ? localAgent : null
     const command = unlistedAgentCommand(request, agent)
+    const missingImageSupport =
+      Boolean(request.images?.length) && imageSupport(agent) === "no"
     if (
       agent &&
       ((command && commandSupport(agent, command) === "not yet") ||
@@ -1077,10 +1079,16 @@ const AIChatWindow: React.FC = () => {
       return agent.state === "starting"
         ? `Waiting for ${agent.info.label}`
         : notYetText(agent, "retry")
-    if (!command) return
-    return usesLocalAgent
-      ? `${agent?.info.label ?? "Your agent"} has no ${command} command.`
-      : "Select your agent before retrying this command."
+    if (command) {
+      return usesLocalAgent
+        ? `${agent?.info.label ?? "Your agent"} has no ${command} command.`
+        : "Select your agent before retrying this command."
+    }
+    if (missingImageSupport) {
+      return agent
+        ? `${agent.info.label} does not read images.`
+        : "Select an agent that reads images before retrying."
+    }
   }
 
   // An offline agent can leave an API model selected. Name a different

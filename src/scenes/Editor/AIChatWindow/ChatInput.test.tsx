@@ -2,7 +2,7 @@
 import React, { useState } from "react"
 import userEvent from "@testing-library/user-event"
 import { describe, expect, it, vi } from "vitest"
-import { act, fireEvent, screen } from "@testing-library/react"
+import { act, cleanup, fireEvent, screen } from "@testing-library/react"
 import { getHook, queryHook, renderComponent } from "../../../test/component"
 import {
   AIOperationStatus,
@@ -747,6 +747,43 @@ it("dismisses the slash menu and keeps /model in the draft when chosen while str
   expect(screen.queryByRole("listbox")).not.toBeInTheDocument()
   expect(input).toHaveValue("/model")
   expect(view.submitted()).toBeUndefined()
+})
+
+it("dismisses the command argument hint on Escape and when /model is submitted while streaming", async () => {
+  // Given an idle chat with the /model argument hint open
+  configure(null, LOCAL_AGENT_MODEL)
+  renderInput(fakeChannel("agent"))
+  const input = getHook("chat-input-textarea")
+  await userEvent.type(input, "/model ")
+  expect(getHook("chat-command-hint")).toBeVisible()
+
+  // When the user presses Escape
+  await userEvent.keyboard("{Escape}")
+
+  // Then the hint closes while keeping the draft
+  expect(queryHook("chat-command-hint")).not.toBeInTheDocument()
+  expect(input).toHaveValue("/model ")
+
+  // Given an active reply with the /model argument hint open
+  cleanup()
+  configure(AIOperationStatus.Processing, LOCAL_AGENT_MODEL)
+  const onCommandNote = vi.fn()
+  renderInput(fakeChannel("agent"), onCommandNote)
+  const streamingInput = getHook("chat-input-textarea")
+  await userEvent.type(streamingInput, "/model ")
+  expect(getHook("chat-command-hint")).toBeVisible()
+
+  // When the user presses Enter while streaming
+  await userEvent.keyboard("{Enter}")
+
+  // Then the hint closes and the streaming error note is emitted
+  expect(queryHook("chat-command-hint")).not.toBeInTheDocument()
+  expect(streamingInput).toHaveValue("/model ")
+  expect(onCommandNote).toHaveBeenCalledWith({
+    command: "/model",
+    text: "Wait for the answer to finish to change the model.",
+    error: true,
+  })
 })
 
 const baseEntry = (overrides: Partial<QueuedEntry> = {}): QueuedEntry => ({

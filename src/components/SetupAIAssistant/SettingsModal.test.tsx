@@ -9,7 +9,7 @@ import {
 } from "./test/setupHarness"
 import { fireEvent, screen, waitFor, within } from "@testing-library/react"
 import userEvent from "@testing-library/user-event"
-import React, { useState } from "react"
+import React, { useEffect, useState } from "react"
 import { beforeEach, describe, expect, it, vi } from "vitest"
 import { LocalAgentContext } from "../../utils/localAgent/LocalAgentContext"
 import type {
@@ -129,6 +129,33 @@ const ReopenableSettings = () => {
       <Button onClick={() => setOpen(true)}>Reopen settings</Button>
       {open && <SettingsModal open onOpenChange={setOpen} />}
     </>
+  )
+}
+
+const DisconnectableAgentSettings = ({
+  initiallyConnected = true,
+}: {
+  initiallyConnected?: boolean
+}) => {
+  const [open, setOpen] = useState(true)
+  const [connected, setConnected] = useState(initiallyConnected)
+  const [, setRevision] = useState(0)
+
+  useEffect(() => {
+    agentBridge.disconnect.mockImplementation(() => {
+      agentBridge.status = null
+      agentBridge.pairedAgent = null
+      agentBridge.lastError = null
+      setConnected(false)
+      setRevision((count) => count + 1)
+    })
+  }, [])
+
+  return (
+    <LocalAgentContext.Provider value={connected ? channel : null}>
+      <Button onClick={() => setOpen(true)}>Reopen settings</Button>
+      {open && <SettingsModal open onOpenChange={setOpen} />}
+    </LocalAgentContext.Provider>
   )
 }
 
@@ -306,7 +333,7 @@ describe("the coding agent tab", () => {
     },
   )
 
-  it("stages agent disconnect until Save Settings and discards it on Cancel or Escape", async () => {
+  it("disconnects the agent immediately, stays on the Agent tab, and drops pending agent permission edits", async () => {
     // Given a connected agent with Write permissions and a configured OpenAI provider
     modelServer().reply = () => Response.json({ data: [] })
     agentBridge.status = "connected"
@@ -315,12 +342,10 @@ describe("the coding agent tab", () => {
       read: true,
       write: true,
     }
-    renderAISettings(
-      <LocalAgentContext.Provider value={channel}>
-        <ReopenableSettings />
-      </LocalAgentContext.Provider>,
-      { ...configuredOpenAI, selectedModel: LOCAL_AGENT_MODEL },
-    )
+    renderAISettings(<DisconnectableAgentSettings />, {
+      ...configuredOpenAI,
+      selectedModel: LOCAL_AGENT_MODEL,
+    })
     expect(getByHook("ai-settings-local-agent")).toBeVisible()
     expect(getByHook("ai-settings-provider-local-agent")).toHaveTextContent(
       "Test local agentConnected",
@@ -330,16 +355,15 @@ describe("the coding agent tab", () => {
     await selectPermission("read")
     await userEvent.click(getByHook("ai-settings-disconnect-agent"))
 
-    // Then disconnect is staged in draft preview without calling disconnect yet
-    expect(agentBridge.disconnect).not.toHaveBeenCalled()
+    // Then disconnect runs immediately without saving agent permissions and keeps the Agent tab active
+    expect(agentBridge.disconnect).toHaveBeenCalledTimes(1)
+    expect(agentBridge.setPermissions).not.toHaveBeenCalled()
     expect(getByHook("ai-settings-provider-local-agent")).toHaveTextContent(
       "AgentNot connected",
     )
-    expect(getByHook("ai-settings-api-key")).toBeVisible()
-    expect(getByHook("ai-settings-save")).toBeEnabled()
-    await userEvent.click(getByHook("ai-settings-provider-local-agent"))
     expect(getByHook("ai-settings-connect-agent")).toBeVisible()
     expect(queryByHook("ai-settings-local-agent")).not.toBeInTheDocument()
+    expect(queryByHook("ai-settings-api-key")).not.toBeInTheDocument()
 
     // When the user cancels and reopens settings
     await userEvent.click(getByHook("ai-settings-cancel"))
@@ -347,33 +371,15 @@ describe("the coding agent tab", () => {
       screen.getByRole("button", { name: "Reopen settings" }),
     )
 
-    // Then the staged disconnect is discarded and the agent remains connected
-    expect(agentBridge.disconnect).not.toHaveBeenCalled()
-    expect(agentBridge.setPermissions).not.toHaveBeenCalled()
-    expect(getByHook("ai-settings-local-agent")).toBeVisible()
-    expect(getByHook("ai-settings-provider-local-agent")).toHaveTextContent(
-      "Test local agentConnected",
-    )
-    expect(getByHook("permissions-trigger")).toHaveTextContent("Write")
+    // Then the agent stays disconnected and the modal opens on the configured API provider
+    expect(agentBridge.disconnect).toHaveBeenCalledTimes(1)
+    expect(getByHook("ai-settings-api-key")).toBeVisible()
 
-    // When the user clicks Disconnect agent and dismisses via Escape
-    await userEvent.click(getByHook("ai-settings-disconnect-agent"))
-    await userEvent.keyboard("{Escape}")
-    await userEvent.click(
-      screen.getByRole("button", { name: "Reopen settings" }),
-    )
-
-    // Then the staged disconnect is still discarded
-    expect(agentBridge.disconnect).not.toHaveBeenCalled()
-    expect(getByHook("ai-settings-local-agent")).toBeVisible()
-
-    // When the user stages agent disconnect, edits OpenAI permissions, and saves
-    await selectPermission("read")
-    await userEvent.click(getByHook("ai-settings-disconnect-agent"))
+    // When the user edits OpenAI permissions and clicks Save Settings
     await selectPermission("read")
     await userEvent.click(getByHook("ai-settings-save"))
 
-    // Then Save Settings invokes disconnect and commits the other saved edits
+    // Then Save Settings commits OpenAI edits without disconnecting again or applying dropped agent permissions
     expect(agentBridge.disconnect).toHaveBeenCalledTimes(1)
     expect(agentBridge.setPermissions).not.toHaveBeenCalled()
     await waitFor(() =>
@@ -438,10 +444,13 @@ describe("the coding agent tab", () => {
     agentBridge.lastError = CONNECTED_ELSEWHERE_ERROR
 
     // When
-    renderAISettings(<ReopenableSettings />, {
-      ...configuredOpenAI,
-      selectedModel: LOCAL_AGENT_MODEL,
-    })
+    renderAISettings(
+      <DisconnectableAgentSettings initiallyConnected={false} />,
+      {
+        ...configuredOpenAI,
+        selectedModel: LOCAL_AGENT_MODEL,
+      },
+    )
 
     // Then the tab and its panel say so, without a command
     expect(getByHook("ai-settings-provider-local-agent")).toHaveTextContent(
@@ -462,13 +471,13 @@ describe("the coding agent tab", () => {
     const remove = getByHook("ai-settings-disconnect-agent")
     expect(remove).toHaveTextContent("Remove from this tab")
     await userEvent.click(remove)
+
+    // Then disconnect runs immediately and leaves the Agent tab ready to connect
+    expect(agentBridge.disconnect).toHaveBeenCalledTimes(1)
     expect(getByHook("ai-settings-provider-local-agent")).toHaveTextContent(
       "AgentNot connected",
     )
-    await userEvent.click(getByHook("ai-settings-save"))
-
-    // Then
-    expect(agentBridge.disconnect).toHaveBeenCalledTimes(1)
+    expect(getByHook("ai-settings-connect-agent")).toBeVisible()
   })
 
   it("names the offline agent, and offers to restart it or connect a different one", async () => {

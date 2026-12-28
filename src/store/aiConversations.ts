@@ -285,7 +285,7 @@ export const withReplacedQueries = (
 ): ConversationMessage => {
   const { currentSQL, currentSQLReadAccess, currentSQLSchemaAccess } = meta
   const { queryKeyReadAccess, queryKeySchemaAccess } = meta
-  return {
+  const next: ConversationMessage = {
     ...suggestion,
     replacedCurrentSQL: {
       currentSQL,
@@ -293,13 +293,18 @@ export const withReplacedQueries = (
       currentSQLSchemaAccess,
     },
     previousSQL: getQueryInfoFromKey(meta.queryKey).queryText,
-    ...(queryKeyReadAccess !== undefined && {
-      previousSQLReadAccess: queryKeyReadAccess,
-    }),
-    ...(queryKeySchemaAccess !== undefined && {
-      previousSQLSchemaAccess: queryKeySchemaAccess,
-    }),
   }
+  if (queryKeyReadAccess !== undefined) {
+    next.previousSQLReadAccess = queryKeyReadAccess
+  } else {
+    delete next.previousSQLReadAccess
+  }
+  if (queryKeySchemaAccess !== undefined) {
+    next.previousSQLSchemaAccess = queryKeySchemaAccess
+  } else {
+    delete next.previousSQLSchemaAccess
+  }
+  return next
 }
 
 // Mirror Dexie table.update() semantics: undefined deletes the property.

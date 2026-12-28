@@ -15,6 +15,7 @@ import type { ConsoleConfig } from "../../providers/SettingsProvider/types"
 import { ReleaseIntroProvider } from "../ReleaseIntro"
 import { consumePendingPairFromUrl } from "../../utils/mcp/consumePendingPair"
 import {
+  clearPendingPair,
   readPendingPair,
   writePendingPair,
 } from "../../utils/mcp/mcpBridgeStorage"
@@ -208,6 +209,31 @@ describe("the coding agent promo", () => {
     rerender(<AgentPromoModal />)
 
     // Then
+    expect(queryHook("agent-promo")).toBeNull()
+  })
+
+  it("marks the promo seen when an agent connects after a pairing link skipped it", () => {
+    // Given a first visit where a pairing link suppressed the promo
+    history.replaceState(
+      null,
+      "",
+      "/?mcp-pair=1&mcp-ws=ws://127.0.0.1:9001&mcp-token=abcdefghijklmnopqrst1234",
+    )
+    expect(consumePendingPairFromUrl().kind).toBe("consumed")
+    const { rerender, unmount } = renderComponent(<AgentPromoModal />)
+    expect(queryHook("agent-promo")).toBeNull()
+    expect(localStorage.getItem(StoreKey.AGENT_PROMO_SEEN)).toBeNull()
+
+    // When the paired agent connects
+    bridge.status = "connected"
+    rerender(<AgentPromoModal />)
+
+    // Then the promo is marked seen and stays closed on future mounts
+    expect(localStorage.getItem(StoreKey.AGENT_PROMO_SEEN)).toBe("true")
+    unmount()
+    clearPendingPair()
+    bridge.status = "disconnected"
+    renderComponent(<AgentPromoModal />)
     expect(queryHook("agent-promo")).toBeNull()
   })
 
