@@ -857,7 +857,7 @@ export async function executeAIFlow(
   const localAgentSessionId = localAgentChannel?.sessionId
   // Which session the turn is meant for, not that it arrived: only acceptance
   // (onPromptAccepted) shows that.
-  const addressedTo: Partial<ConversationMessage> =
+  const addressedTo = (): Partial<ConversationMessage> =>
     localAgentSessionId === undefined
       ? {}
       : { addressedToLocalAgentSessionId: localAgentSessionId, receivedBy: [] }
@@ -867,7 +867,7 @@ export async function executeAIFlow(
     ...historyAccess,
     content: userMsg.content,
     timestamp: Date.now(),
-    ...addressedTo,
+    ...addressedTo(),
     ...(config.type === "chat" &&
       config.images?.length && { images: config.images }),
     ...(isAgentCommand && { agentCommand: true }),
@@ -916,7 +916,7 @@ export async function executeAIFlow(
     content: null,
     timestamp: Date.now(),
     model: modelLabel,
-    ...addressedTo,
+    ...addressedTo(),
   })
 
   const provider = usesLocalAgent
@@ -963,11 +963,17 @@ export async function executeAIFlow(
     after: number
     entry: OperationHistory[number]
   }> = []
+  const cloneStatusEntry = (entry: StatusEntry): StatusEntry => ({
+    ...entry,
+    ...(entry.contentSlices && {
+      contentSlices: entry.contentSlices.map((slice) => ({ ...slice })),
+    }),
+  })
   const publishHistory = () => {
-    const history = [...latestOperationHistory]
+    const history = latestOperationHistory.map(cloneStatusEntry)
     for (let i = transcriptBlocks.length - 1; i >= 0; i--) {
       const { after, entry } = transcriptBlocks[i]
-      history.splice(after, 0, entry)
+      history.splice(after, 0, cloneStatusEntry(entry))
     }
     callbacks.updateMessage(conversationId, anchorMessageId, {
       operationHistory: history,
@@ -1559,6 +1565,10 @@ export async function executeAIFlow(
         images: [...prior.images, ...images],
       }
     }
+    const recordReceipt = (receipt: AgentReceipt) => {
+      localAgentChannel?.recordReceived(conversationId, receipt)
+      callbacks.markReceived?.(conversationId, receipt)
+    }
     const continuesSession = hasSeenChat(
       earlierTurns,
       localAgentSessionId ?? "",
@@ -1605,7 +1615,7 @@ export async function executeAIFlow(
               // a stopped turn still runs, and the user can leave the chat
               // meanwhile. A reload can come before this turn is saved, so what
               // arrived is marked at once.
-              const receipt = {
+              recordReceipt({
                 sessionId: localAgentSessionId,
                 messageIds: [
                   ...carried.messageIds,
@@ -1614,13 +1624,11 @@ export async function executeAIFlow(
                 ],
                 partialIds: carried.partialIds,
                 replacesLostSession,
-              }
-              localAgentChannel?.recordReceived(conversationId, receipt)
-              callbacks.markReceived?.(conversationId, receipt)
+              })
             },
             onSessionReplaced: () => {
               if (localAgentSessionId === undefined) return
-              callbacks.markReceived?.(conversationId, {
+              recordReceipt({
                 sessionId: localAgentSessionId,
                 messageIds: [],
                 replacesLostSession: true,

@@ -1,6 +1,7 @@
 import { afterEach, expect, it, vi } from "vitest"
 import type { MCPBridgeClient } from "../mcp/MCPBridgeClient"
 import type {
+  AgentConfig,
   AgentInboundMessage,
   AgentOutboundMessage,
   AgentPromptImage,
@@ -12,7 +13,10 @@ import {
   registerLocalAgentChannel,
   unregisterLocalAgentChannel,
 } from "../localAgent/localAgentChannel"
-import { LOCAL_AGENT_MODEL } from "../localAgent/localAgentModel"
+import {
+  agentConfigFor,
+  LOCAL_AGENT_MODEL,
+} from "../localAgent/localAgentModel"
 import {
   priorConversationFor,
   withReceipt,
@@ -158,6 +162,18 @@ const connectAgent = (read = true, cwd = "/tmp/workspace") => {
       error: null,
       acceptsImages,
     })
+  const reportStatus = (
+    config: AgentConfig | null,
+    conversationConfigs?: Record<string, AgentConfig>,
+  ) =>
+    deliver({
+      v: "0.6.0",
+      type: "agent_status",
+      state: "ready",
+      config,
+      conversationConfigs,
+      error: null,
+    })
   return {
     channel: agentChannel,
     bridge,
@@ -166,6 +182,7 @@ const connectAgent = (read = true, cwd = "/tmp/workspace") => {
     dispatch,
     end,
     reportImages,
+    reportStatus,
   }
 }
 
@@ -997,6 +1014,72 @@ it.each(["the restored prompt runs", "the user stops it before"] as const)(
     await answeredByNewSession(agent, chat, chatTurn(chat, "Next", {}))
     expect(promptText(agent)).toContain(`${RESTORED}\nUser: Count trades`)
     expect(shown()).toBeNull()
+  },
+)
+
+it.each([
+  "stopped before needsHistory arrives",
+  "restore retry fails before dispatch",
+] as const)(
+  "clears channel receipts on session replacement so default model and effort stay available when %s",
+  async (mode) => {
+    // Given a paired agent reporting default model and effort after a completed turn
+    const defaultConfig: AgentConfig = {
+      model: {
+        id: "model",
+        current: "claude-opus-5-5",
+        choices: [
+          {
+            value: "claude-opus-5-5",
+            name: "Claude Opus 5.5",
+            description: null,
+            group: null,
+          },
+        ],
+      },
+      effort: {
+        id: "effort",
+        current: "high",
+        choices: [
+          { value: "high", name: "High", description: null, group: null },
+        ],
+      },
+    }
+    const agent = connectAgent()
+    agent.reportStatus(defaultConfig, { [CONVERSATION_ID]: defaultConfig })
+    const chat = chatOf([])
+    await answered(agent, chat, chatTurn(chat, "Count trades", {}), COMPLETED)
+
+    // When the session is replaced and no restored prompt is accepted
+    const abort = new AbortController()
+    const flow = executeAIFlow(
+      chatTurn(chat, "Chart them", { signal: abort.signal }),
+      chat.callbacks,
+    )
+    const refused = agent.lastPrompt()
+    if (mode === "stopped before needsHistory arrives") abort.abort()
+    agent.end(refused, {
+      outcome: "failed",
+      needsHistory: true,
+      error: "The agent started a new session.",
+    })
+    if (mode === "restore retry fails before dispatch") {
+      await vi.waitFor(() => expect(agent.lastPrompt()).not.toBe(refused))
+      agent.end(agent.lastPrompt(), {
+        outcome: "failed",
+        error: "Agent failed to start",
+      })
+    }
+    await flow
+
+    // And the bridge clears conversationConfigs while staying connected
+    agent.reportStatus(defaultConfig, {})
+
+    // Then the channel has no stale receipts and agentConfigFor resolves default config
+    expect(agent.channel.receivedMessages(CONVERSATION_ID)).toBeUndefined()
+    expect(
+      agentConfigFor(agent.channel, CONVERSATION_ID, chat.messages),
+    ).toEqual(defaultConfig)
   },
 )
 

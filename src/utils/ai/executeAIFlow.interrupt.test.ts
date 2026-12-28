@@ -3,8 +3,12 @@ import { afterEach, describe, expect, it, vi } from "vitest"
 import { createFakeAgentBridge } from "../../test/fakeAgentBridge"
 import {
   AIOperationStatus,
+  dropTransientTail,
   STEERED_ABORT_REASON,
+  type OperationHistory,
 } from "../../providers/AIStatusProvider"
+import { mergeMessages } from "../../store/aiConversations"
+import { EXPECTED_MCP_VERSION } from "../mcp/protocolVersion"
 import type { AiAssistantSettings } from "../../providers/LocalStorageProvider/types"
 import type { ConversationMessage } from "../../providers/AIConversationProvider/types"
 import { createUserActionDigestState } from "../../providers/AIConversationProvider/userActionDigest"
@@ -456,4 +460,216 @@ describe("an agent prompt the user stops before the agent answers", () => {
     agent.end(next, "end_turn")
     await third
   })
+})
+
+describe("published operationHistory snapshot immutability", () => {
+  let channel: LocalAgentChannel | null = null
+  afterEach(() => {
+    vi.useRealTimers()
+    if (channel) {
+      unregisterLocalAgentChannel(channel)
+      channel.dispose()
+    }
+    channel = null
+  })
+
+  it.each<{
+    mutation: string
+    agentId?: string
+    beforeSnapshot: (
+      bridge: ReturnType<typeof createFakeAgentBridge>,
+      activeChannel: LocalAgentChannel,
+    ) => void
+    afterSnapshot: (
+      bridge: ReturnType<typeof createFakeAgentBridge>,
+      activeChannel: LocalAgentChannel,
+    ) => void
+  }>([
+    {
+      mutation: "a later text chunk extends contentSlices",
+      beforeSnapshot: (bridge) => {
+        bridge.update({
+          kind: "message_chunk",
+          messageId: "m1",
+          text: "First part ",
+        })
+      },
+      afterSnapshot: (bridge) => {
+        bridge.update({
+          kind: "message_chunk",
+          messageId: "m1",
+          text: "second part.",
+        })
+      },
+    },
+    {
+      mutation: "a later thinking chunk appends content",
+      beforeSnapshot: (bridge) => {
+        bridge.update({ kind: "thought_chunk", text: "Checking schema" })
+      },
+      afterSnapshot: (bridge) => {
+        bridge.update({ kind: "thought_chunk", text: " and indexes." })
+      },
+    },
+    {
+      mutation: "a question record closes an open thinking step with endedAt",
+      beforeSnapshot: (bridge) => {
+        bridge.update({ kind: "thought_chunk", text: "Need a table name" })
+      },
+      afterSnapshot: (bridge, activeChannel) => {
+        bridge.deliver({
+          v: EXPECTED_MCP_VERSION,
+          type: "agent_question",
+          conversationId: "c1",
+          requestId: "q1",
+          message: "Which table?",
+          fields: [
+            {
+              id: "table",
+              kind: "text",
+              title: null,
+              prompt: "Which table?",
+              required: true,
+            },
+          ],
+        })
+        activeChannel.answerQuestion("q1", { table: "trades" })
+      },
+    },
+    {
+      mutation: "retracting an earlier question shifts contentSlices",
+      beforeSnapshot: (bridge, activeChannel) => {
+        bridge.update({
+          kind: "message_chunk",
+          messageId: null,
+          text: "Before",
+        })
+        bridge.deliver({
+          v: EXPECTED_MCP_VERSION,
+          type: "agent_question",
+          conversationId: "c1",
+          requestId: "q1",
+          message: "Which table?",
+          fields: [
+            {
+              id: "table",
+              kind: "text",
+              title: null,
+              prompt: "Which table?",
+              required: true,
+            },
+          ],
+        })
+        activeChannel.answerQuestion("q1", { table: "trades" })
+        bridge.update({ kind: "message_chunk", messageId: null, text: "After" })
+      },
+      afterSnapshot: (bridge) => {
+        bridge.deliver({
+          v: EXPECTED_MCP_VERSION,
+          type: "agent_question",
+          conversationId: "c1",
+          requestId: "q1",
+          message: "Which table?",
+          fields: [
+            {
+              id: "table",
+              kind: "text",
+              title: null,
+              prompt: "Which table?",
+              required: true,
+            },
+          ],
+        })
+      },
+    },
+    {
+      mutation: "an interrupted retry materializes contentSlices into content",
+      agentId: "gemini",
+      beforeSnapshot: (bridge) => {
+        bridge.update({
+          kind: "message_chunk",
+          messageId: null,
+          text: "Partial draft",
+        })
+      },
+      afterSnapshot: (bridge) => {
+        bridge.update({
+          kind: "message_chunk",
+          messageId: "gemini-retry-1",
+          text: "Final answer.",
+        })
+      },
+    },
+  ])(
+    "keeps previously published operationHistory snapshots immutable when $mutation",
+    async ({ agentId = "claude", beforeSnapshot, afterSnapshot }) => {
+      // Given a streaming local-agent turn backed by stateful status entries
+      vi.useFakeTimers()
+      const bridge = createFakeAgentBridge()
+      channel = new LocalAgentChannel(bridge.client, {
+        info: { id: agentId, label: "Agent", cwd: "/tmp/workspace" },
+        canRead: () => true,
+        canAccessSchema: () => true,
+        onNotebookRead: () => undefined,
+      })
+      registerLocalAgentChannel(channel)
+      const { messages, callbacks } = conversation()
+      let steps: OperationHistory = []
+      callbacks.setStatus = (nextStatus, args, onUpdate) => {
+        if (nextStatus === null) return
+        const settled = dropTransientTail(steps)
+        const last = settled.at(-1)
+        const isDuplicate =
+          !!last &&
+          last.endedAt === undefined &&
+          last.type === nextStatus &&
+          JSON.stringify(last.args ?? null) === JSON.stringify(args ?? null)
+        steps = isDuplicate
+          ? settled
+          : [...settled, { type: nextStatus, args, timestamp: Date.now() }]
+        onUpdate?.([...steps])
+      }
+
+      const flow = executeAIFlow(
+        createChatFlowConfig({
+          conversationId: "c1",
+          userMessage: "Run check",
+          conversationHistory: [],
+          isFirstMessage: true,
+          settings: { model: LOCAL_AGENT_MODEL, apiKey: "" },
+          localAgentChannel: channel,
+          questClient: {} as never,
+          hasSchemaAccess: true,
+        }),
+        callbacks,
+      )
+      await vi.waitFor(() => expect(bridge.prompts()).toHaveLength(1))
+      bridge.update({ kind: "dispatched" })
+      beforeSnapshot(bridge, channel)
+      vi.advanceTimersByTime(50)
+
+      // When a mid-stream save snapshots the published messages, then later
+      // chunks mutate live operationHistory and another tab appends a turn
+      const baseSnapshot = [...messages]
+      const savedInIndexedDb = structuredClone(baseSnapshot)
+      afterSnapshot(bridge, channel)
+      vi.advanceTimersByTime(50)
+      bridge.endTurn()
+      await flow
+
+      // Then the earlier published snapshot stayed intact and merges cleanly
+      expect(baseSnapshot).toEqual(savedInIndexedDb)
+      const otherTabTurn: ConversationMessage = {
+        id: "other-tab-user",
+        role: "user",
+        content: "Concurrent edit from tab 2",
+        timestamp: Date.now(),
+      }
+      const merged = mergeMessages(baseSnapshot, messages, [
+        ...savedInIndexedDb,
+        otherTabTurn,
+      ])
+      expect(merged).toEqual([...messages, otherTabTurn])
+    },
+  )
 })

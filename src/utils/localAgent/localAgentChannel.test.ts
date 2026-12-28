@@ -828,6 +828,13 @@ describe("LocalAgentChannel session reset notifications", () => {
     const { channel, sent, deliver, onSessionReset } = connect()
     try {
       // Given an active turn in c1, a stopped turn in c2, and an active turn in c3
+      for (const conversationId of ["c1", "c2", "c3"]) {
+        channel.recordReceived(conversationId, {
+          sessionId: channel.sessionId,
+          messageIds: [`${conversationId}-m1`],
+          replacesLostSession: false,
+        })
+      }
       const activeC1 = startTurn(channel, undefined, "c1")
       const p1 = sent.at(-1)
       const stopC2 = new AbortController()
@@ -858,13 +865,18 @@ describe("LocalAgentChannel session reset notifications", () => {
       await activeC1.turn
       await activeC3.turn
 
-      // Then only c1 and c2 trigger a per-conversation reset
+      // Then only c1 and c2 trigger a per-conversation reset and clear recorded receipts
       expect(onSessionReset.mock.calls).toEqual([["c1"], ["c2"]])
       expect(
         [activeC1, stoppedC2, activeC3].map(
           ({ onSessionReplaced }) => onSessionReplaced.mock.calls.length,
         ),
       ).toEqual([1, 1, 0])
+      expect(channel.receivedMessages("c1")).toBeUndefined()
+      expect(channel.receivedMessages("c2")).toBeUndefined()
+      expect(channel.receivedMessages("c3")).toEqual(
+        new Map([["c3-m1", "whole"]]),
+      )
     } finally {
       channel.dispose()
     }

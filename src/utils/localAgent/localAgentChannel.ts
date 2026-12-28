@@ -229,7 +229,9 @@ export class LocalAgentChannel {
     const received = messageIds.map(
       (id) => [id, partialIds.includes(id) ? "part" : "whole"] as const,
     )
-    this.received.set(conversationId, new Map([...known, ...received]))
+    const next = new Map([...known, ...received])
+    if (next.size === 0) this.received.delete(conversationId)
+    else this.received.set(conversationId, next)
   }
 
   // Revoking a grant does not erase the agent's existing context.
@@ -764,6 +766,7 @@ export class LocalAgentChannel {
           // A replacement session proves no older stopped turn can still be
           // running on the bridge.
           this.stoppedTurns.delete(msg.conversationId)
+          this.received.delete(msg.conversationId)
           current.onSessionReplaced?.()
           this.options.onSessionReset?.(msg.conversationId)
         }
