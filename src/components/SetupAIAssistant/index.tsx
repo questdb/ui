@@ -22,9 +22,11 @@ export const SetupAIAssistant = () => {
   const localAgent = useLocalAgent()
   const openConnectCodingAgent = useOpenConnectCodingAgent()
   // A terminal-mode agent is the one to suggest for the AI Assistant.
-  const { mcpClient } = useMCPBridge()
+  const { mcpClient, pairedAgent } = useMCPBridge()
   const isConfigured =
-    isAiAssistantConfigured(aiAssistantSettings) || localAgent !== null
+    isAiAssistantConfigured(aiAssistantSettings) ||
+    localAgent !== null ||
+    pairedAgent !== null
   const configureButtonVariantProps = isConfigured
     ? ({ variant: "secondary" } as const)
     : ({

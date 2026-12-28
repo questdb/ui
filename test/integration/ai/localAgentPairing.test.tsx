@@ -27,11 +27,18 @@ import type { AiAssistantSettings } from "../../../src/providers/LocalStoragePro
 import { AIConversationProvider } from "../../../src/providers/AIConversationProvider"
 import { AIStatusProvider } from "../../../src/providers/AIStatusProvider"
 import { MCPBridgeProvider } from "../../../src/providers/MCPBridgeProvider"
+import { SetupAIAssistant } from "../../../src/components/SetupAIAssistant"
+import { ConnectCodingAgentProvider } from "../../../src/components/ConnectCodingAgent"
 import { AIChatWindowLazy } from "../../../src/scenes/Editor/AIChatWindow/AIChatWindowLazy"
 import { MCPBridgeStatus } from "../../../src/scenes/Footer/MCPBridgeStatus"
 import { LocalAgentChatLauncher } from "../../../src/scenes/Layout/LocalAgentChatLauncher"
 import { getLocalAgentChannel } from "../../../src/utils/localAgent/localAgentChannel"
 import { LOCAL_AGENT_MODEL } from "../../../src/utils/localAgent/localAgentModel"
+import {
+  readPermissions,
+  writePendingPair,
+  writePermissions,
+} from "../../../src/utils/mcp/mcpBridgeStorage"
 import {
   installFakeWebSocket,
   PROTOCOL_VERSION,
@@ -70,8 +77,11 @@ const saveSettings = (choice: Partial<AiAssistantSettings>) =>
     }),
   )
 
-const openConsole = (search: string, choice: Partial<AiAssistantSettings>) => {
-  saveSettings(choice)
+const openConsole = (
+  search: string,
+  choice: Partial<AiAssistantSettings> | null,
+) => {
+  if (choice !== null) saveSettings(choice)
   const original = window.WebSocket
   installFakeWebSocket(window)
   const transport = window.WebSocket
@@ -86,10 +96,13 @@ const openConsole = (search: string, choice: Partial<AiAssistantSettings>) => {
             <AIConversationProvider>
               <MCPBridgeProvider>
                 <AIStatusProvider>
-                  <div id="side-panel-right" />
-                  <AIChatWindowLazy />
-                  <LocalAgentChatLauncher />
-                  <MCPBridgeStatus />
+                  <ConnectCodingAgentProvider>
+                    <SetupAIAssistant />
+                    <div id="side-panel-right" />
+                    <AIChatWindowLazy />
+                    <LocalAgentChatLauncher />
+                    <MCPBridgeStatus />
+                  </ConnectCodingAgentProvider>
                 </AIStatusProvider>
               </MCPBridgeProvider>
             </AIConversationProvider>
@@ -310,3 +323,116 @@ it.each([
     expect(selectedModel()).toBe(LOCAL_AGENT_MODEL)
   },
 )
+
+it("commits edited permissions before reconnecting a chat agent with Try again", async () => {
+  // Given a paired chat agent with Write permissions superseded by another tab
+  writePermissions({ grantSchemaAccess: true, read: true, write: true })
+  await openPairingLink(AGENT_LINK)
+  await acceptWith({ agent: AGENT })
+  await userEvent.click(getByHook("mcp-pair-consent-cancel"))
+  closeWith(4001)
+  await waitFor(() =>
+    expect(getByHook("mcp-status-pill")).toHaveTextContent(
+      `${AGENT.label} in another tab`,
+    ),
+  )
+
+  // When the user downgrades permissions in the popover and clicks Try again
+  await userEvent.click(getByHook("mcp-status-pill"))
+  await userEvent.click(getByHook("permissions-trigger"))
+  await userEvent.click(getByHook("permission-level-read"))
+  await userEvent.click(
+    within(getByHook("agent-popover-reconnect")).getByRole("button", {
+      name: "Try again",
+    }),
+  )
+
+  // Then the replacement socket sends Read in hello and Read persists after dismiss
+  const retry = win.__mcpFakeSockets[1]
+  await waitFor(() => expect(retry.framesOfType("hello")).toHaveLength(1))
+  expect(retry.framesOfType("hello")[0].permissions).toEqual({
+    grantSchemaAccess: true,
+    read: true,
+    write: false,
+  })
+  act(() => {
+    retry.helloAck({ agent: AGENT, resumed: true })
+    retry.receive({
+      v: PROTOCOL_VERSION,
+      type: "agent_status",
+      state: "ready",
+      config: null,
+      error: null,
+    })
+  })
+  await waitFor(() =>
+    expect(getByHook("agent-popover")).toHaveTextContent(
+      `${AGENT.label} connected`,
+    ),
+  )
+  expect(getByHook("agent-popover-save")).toBeDisabled()
+  await userEvent.click(getByHook("agent-popover-cancel"))
+  await userEvent.click(getByHook("mcp-status-pill"))
+  expect(getByHook("permissions-trigger")).toHaveTextContent("Read")
+  expect(readPermissions()).toEqual({
+    grantSchemaAccess: true,
+    read: true,
+    write: false,
+  })
+})
+
+it("keeps the top-bar AI Settings entry while a paired chat agent is connecting or offline without API keys", async () => {
+  // Given an agent-only reload whose consented bridge has not answered hello yet
+  localStorage.setItem(
+    "ai.assistant.settings",
+    JSON.stringify({
+      modelValueFormat: 2,
+      selectedModel: LOCAL_AGENT_MODEL,
+      providers: {},
+    }),
+  )
+  writePendingPair({
+    url: TEST_BRIDGE_URL,
+    token: TEST_BRIDGE_TOKEN,
+    receivedAt: Date.now(),
+    agent: AGENT,
+    consented: true,
+  })
+  // When the console mounts before hello_ack arrives
+  openConsole("", null)
+  await waitFor(() =>
+    expect(win.__mcpFakeWS.framesOfType("hello")).toHaveLength(1),
+  )
+
+  // Then the top-bar button stays AI Settings and opens settings instead of the promo
+  expect(getByHook("ai-assistant-settings-button")).toHaveTextContent(
+    "AI Settings",
+  )
+  await userEvent.click(getByHook("ai-assistant-settings-button"))
+  expect(queryByHook("ai-promo-modal")).not.toBeInTheDocument()
+  expect(getByHook("ai-settings-connect-agent")).toBeVisible()
+  await userEvent.click(getByHook("ai-settings-cancel"))
+
+  // When the agent connects and is then superseded by another tab
+  act(() => win.__mcpFakeWS.helloAck({ agent: AGENT, resumed: true }))
+  await waitFor(() => expect(getLocalAgentChannel()).not.toBeNull())
+  closeWith(4001)
+  await waitFor(() => expect(getLocalAgentChannel()).toBeNull())
+
+  // Then AI Settings remains reachable and disconnecting returns to Configure
+  expect(getByHook("ai-assistant-settings-button")).toHaveTextContent(
+    "AI Settings",
+  )
+  await userEvent.click(getByHook("ai-assistant-settings-button"))
+  expect(queryByHook("ai-promo-modal")).not.toBeInTheDocument()
+  expect(getByHook("ai-settings-connect-agent")).toHaveTextContent(
+    `${AGENT.label} in another tab`,
+  )
+  await userEvent.click(getByHook("ai-settings-disconnect-agent"))
+  await userEvent.click(getByHook("ai-settings-cancel"))
+  expect(getByHook("ai-assistant-settings-button")).toHaveTextContent(
+    "Configure",
+  )
+  await userEvent.click(getByHook("ai-assistant-settings-button"))
+  await waitFor(() => expect(getByHook("ai-promo-modal")).toBeVisible())
+})

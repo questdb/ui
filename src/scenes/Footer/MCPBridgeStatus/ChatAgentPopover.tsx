@@ -69,10 +69,20 @@ const RetryButton = styled(Button)`
   margin-top: 0.4rem;
 `
 
-export const RetryAgentButton = () => {
+export const RetryAgentButton = ({
+  onBeforeRetry,
+}: {
+  onBeforeRetry?: () => void
+} = {}) => {
   const { retry } = useMCPBridge()
   return (
-    <RetryButton variant="secondary" onClick={retry}>
+    <RetryButton
+      variant="secondary"
+      onClick={() => {
+        onBeforeRetry?.()
+        retry()
+      }}
+    >
       Try again
     </RetryButton>
   )
@@ -157,11 +167,15 @@ export const ChatAgentPopover = forwardRef<HTMLDivElement, Props>(
       if (open) setDraftPermissions(permissions)
     }, [open])
 
-    const savePermissions = () => {
+    const commitPermissions = () => {
       void trackEvent(ConsoleEvent.MCP_PERMISSIONS_CHANGE, {
         level: permissionLevelOf(normalizePermissions(draftPermissions)),
       })
       setPermissions(draftPermissions)
+    }
+
+    const savePermissions = () => {
+      commitPermissions()
       onClose()
     }
 
@@ -264,7 +278,11 @@ export const ChatAgentPopover = forwardRef<HTMLDivElement, Props>(
             <ChatsCircleIcon size={16} weight="duotone" />
             <StatusText>
               {agentStatus.inAnotherTab ? (
-                <RetryAgentButton />
+                <RetryAgentButton
+                  onBeforeRetry={
+                    permissionsDirty ? commitPermissions : undefined
+                  }
+                />
               ) : (
                 <AgentRestartInstructions agentInfo={agentInfo} />
               )}
