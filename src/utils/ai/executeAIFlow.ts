@@ -1554,6 +1554,14 @@ export async function executeAIFlow(
             agent?.state !== "ready" || agent.acceptsImages
               ? MAX_PROMPT_IMAGES - images.length
               : 0,
+          currentPrompt: {
+            content: userMsg.content,
+            displayUserMessage: userMsg.displayUserMessage,
+            displayType: userMsg.displayType,
+            sql: userMsg.sql,
+            images,
+            agentCommand: isAgentCommand,
+          },
         },
       )
       carried = prior

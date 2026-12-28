@@ -22,6 +22,16 @@ export type CanonicalSQLAccess = Pick<
 
 export type CanonicalSQL = string | ({ sql: string } & CanonicalSQLAccess)
 
+export type CurrentAgentPrompt = Pick<
+  ConversationMessage,
+  | "content"
+  | "displayUserMessage"
+  | "displayType"
+  | "sql"
+  | "images"
+  | "agentCommand"
+>
+
 // Same rule as canReplayMessage: unstamped legacy SQL does not prove a restriction.
 export const canReplayCurrentSQL = (
   sqlAccess: CanonicalSQLAccess | undefined,
@@ -276,6 +286,101 @@ const isUndelivered = (message: ConversationMessage): boolean => {
 const CONTEXT_PREFIX =
   /^(?:<(workspace|notebook_context|user_events)\b[^>]*>[\s\S]*?<\/\1>\s+)+/
 
+const normalizeCurrentPrompt = (
+  prompt: string | CurrentAgentPrompt | undefined,
+): CurrentAgentPrompt | null =>
+  prompt === undefined
+    ? null
+    : typeof prompt === "string"
+      ? { content: prompt }
+      : prompt
+
+const promptBody = (
+  message: Pick<
+    ConversationMessage,
+    "content" | "displayType" | "displayUserMessage"
+  >,
+): string => {
+  const raw =
+    message.displayType && message.displayType !== "ask_request"
+      ? (message.content ?? "")
+      : (message.displayUserMessage ?? message.content ?? "")
+  return raw.replace(CONTEXT_PREFIX, "").trim()
+}
+
+const isIgnorableTrailingMessage = (message: ConversationMessage): boolean => {
+  if (message.isCompacted) return true
+  if (message.role === "tool") return false
+  if (message.hideFromUI) return !isCompactionSummary(message)
+  if (message.role === "assistant") {
+    const content =
+      typeof message.content === "string"
+        ? withoutInlineImages(message.content).trim()
+        : ""
+    return (
+      !content &&
+      !message.sql?.trim() &&
+      !message.isRejected &&
+      !message.tool_calls?.length
+    )
+  }
+  return false
+}
+
+const isSamePrompt = (
+  message: ConversationMessage,
+  current: CurrentAgentPrompt,
+  canonicalSQL: string | undefined,
+): boolean => {
+  const currentBody = promptBody(current)
+  const currentImages = current.images ?? []
+  if (!currentBody && currentImages.length === 0) return false
+  if (
+    (message.displayType ?? "ask_request") !==
+    (current.displayType ?? "ask_request")
+  ) {
+    return false
+  }
+  if (Boolean(message.agentCommand) !== Boolean(current.agentCommand)) {
+    return false
+  }
+  if (promptBody(message) !== currentBody) return false
+  if (!isEqual(message.images ?? [], currentImages)) return false
+  const messageSQL = message.sql?.trim() ?? ""
+  const currentSQL = current.sql?.trim() ?? ""
+  if (messageSQL === currentSQL) return true
+  return (
+    Boolean(messageSQL) &&
+    !currentSQL &&
+    Boolean(canonicalSQL) &&
+    messageSQL === canonicalSQL
+  )
+}
+
+const trailingDuplicateIds = (
+  history: ConversationMessage[],
+  unseenIds: ReadonlySet<string>,
+  currentPrompt: CurrentAgentPrompt | null,
+  canonicalSQL: string | undefined,
+): Set<string> => {
+  const duplicates = new Set<string>()
+  if (!currentPrompt) return duplicates
+  for (let i = history.length - 1; i >= 0; i--) {
+    const message = history[i]
+    if (isIgnorableTrailingMessage(message)) continue
+    if (
+      message.role !== "user" ||
+      message.hideFromUI ||
+      !unseenIds.has(message.id) ||
+      !isSamePrompt(message, currentPrompt, canonicalSQL)
+    ) {
+      break
+    }
+    duplicates.add(message.id)
+  }
+  return duplicates
+}
+
 // The user's own words, unlike the history of another assistant: whole. A
 // quick action's words are its prompt.
 const undeliveredText = (
@@ -345,10 +450,12 @@ export const priorConversationFor = (
     recorded,
     promptChars = 0,
     maxImages = 0,
+    currentPrompt,
   }: {
     recorded?: ChatCoverage
     promptChars?: number
     maxImages?: number
+    currentPrompt?: string | CurrentAgentPrompt
   } = {},
 ): {
   text: string | null
@@ -358,17 +465,34 @@ export const priorConversationFor = (
   coverage: ChatCoverage
 } => {
   const { received, missing } = splitHistoryFor(history, sessionId, recorded)
-  const { texts, images } = handOverUndelivered(
-    missing.filter(isUndelivered),
-    access,
-    promptChars,
-    maxImages,
-  )
   const { messages: unseen, withheld } = projectHistory(
     restoreSession
       ? history.filter((message) => !message.isCompacted)
       : missing,
     access,
+  )
+  const rawSQL = typeof currentSQL === "string" ? currentSQL : currentSQL?.sql
+  const canonical = rawSQL?.trim()
+  const currentSQLAccess =
+    typeof currentSQL === "object" && currentSQL !== null
+      ? currentSQL
+      : undefined
+  const currentSQLWithheld =
+    Boolean(canonical) && !canReplayCurrentSQL(currentSQLAccess, access)
+  const unseenIds = new Set(unseen.map(({ id }) => id))
+  const deduplicatedIds = trailingDuplicateIds(
+    history,
+    unseenIds,
+    normalizeCurrentPrompt(currentPrompt),
+    currentSQLWithheld ? undefined : canonical || undefined,
+  )
+  const { texts, images } = handOverUndelivered(
+    missing.filter(
+      (message) => isUndelivered(message) && !deduplicatedIds.has(message.id),
+    ),
+    access,
+    promptChars,
+    maxImages,
   )
   const messageIds = unseen.flatMap(({ id }) =>
     texts.get(id) === null ? [] : id,
@@ -404,14 +528,6 @@ export const priorConversationFor = (
     summaryText === null ? null : `Summary of older turns: ${summaryText}`
   for (const older of summaries.slice(0, -1)) cover(older, false)
   if (summary && summaryText !== null) cover(summary, true)
-  const rawSQL = typeof currentSQL === "string" ? currentSQL : currentSQL?.sql
-  const canonical = rawSQL?.trim()
-  const currentSQLAccess =
-    typeof currentSQL === "object" && currentSQL !== null
-      ? currentSQL
-      : undefined
-  const currentSQLWithheld =
-    Boolean(canonical) && !canReplayCurrentSQL(currentSQLAccess, access)
   // Never cut: the agent rewrites from this copy, and no tool returns the
   // editor's text. A long query leaves less room for older messages.
   const current = currentSQLWithheld
@@ -429,6 +545,10 @@ export const priorConversationFor = (
   let previousSQLWithheld = false
   for (let i = unseen.length - 1; i >= 0; i--) {
     const message = unseen[i]
+    if (deduplicatedIds.has(message.id)) {
+      cover(message, true)
+      continue
+    }
     const ownText = texts.get(message.id)
     if (ownText) lines.unshift(`User: ${ownText}`)
     if (ownText !== undefined) {
@@ -472,6 +592,7 @@ export const priorConversationFor = (
             ? "Your earlier conversation in this chat, oldest first:"
             : unseen.every(
                   (message) =>
+                    deduplicatedIds.has(message.id) ||
                     message.hideFromUI ||
                     (message.addressedToLocalAgentSessionId === sessionId &&
                       !receiptsOf(message).includes(unknownReceipt(sessionId))),

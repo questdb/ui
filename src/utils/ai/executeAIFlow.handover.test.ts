@@ -730,6 +730,31 @@ it.each<{
   },
 )
 
+it("sends a re-typed prompt once after reloading before dispatch and records receipt for both", async () => {
+  // Given a prompt saved before dispatch and reloaded without its assistant anchor
+  let agent = connectAgent()
+  const chat = chatOf([])
+  await answered(
+    agent,
+    chat,
+    chatTurn(chat, "Analyze trades", {}),
+    STOPPED_BEFORE,
+  )
+  chat.messages.pop()
+  agent = reload(agent)
+
+  // When the user re-types the identical prompt
+  await answered(agent, chat, chatTurn(chat, "Analyze trades", {}), COMPLETED)
+
+  // Then the prompt is sent once without an earlier_conversation duplicate
+  expect(promptText(agent)).toBe("Analyze trades")
+  expect(chat.messages[0].receivedBy).toEqual([agent.channel.sessionId])
+
+  // And a subsequent turn does not replay the original undelivered message
+  await answered(agent, chat, chatTurn(chat, "Next", {}), COMPLETED)
+  expect(promptText(agent)).toBe("Next")
+})
+
 const grantedApiTurns = apiTurns.map((turn) => ({
   ...turn,
   readAccess: "granted" as const,

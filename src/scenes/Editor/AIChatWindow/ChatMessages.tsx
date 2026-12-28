@@ -38,6 +38,7 @@ import {
 } from "../Monaco/icons"
 import {
   ArrowDownIcon,
+  CircleDashedIcon,
   CodeIcon,
   KeyReturnIcon,
   ChatDotsIcon,
@@ -375,6 +376,31 @@ const ResponseMetadata = styled.div.attrs({ className: "response-metadata" })`
   text-align: start;
   color: ${color("contentMuted")};
   overflow-wrap: anywhere;
+`
+
+const UndeliveredRow = styled.div`
+  display: flex;
+  align-self: flex-start;
+  align-items: center;
+  gap: 0.8rem;
+  padding: 0.4rem;
+  text-align: left;
+`
+
+const UndeliveredIcon = styled.span`
+  width: 1.4rem;
+  height: 1.4rem;
+  flex-shrink: 0;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  color: ${color("contentMuted")};
+`
+
+const UndeliveredLabel = styled.span`
+  font-size: 1.4rem;
+  font-weight: 500;
+  color: ${color("contentSecondary")};
 `
 
 // A command to run takes the full width, with Retry below it.
@@ -1115,13 +1141,16 @@ export const ChatMessages: React.FC<ChatMessagesProps> = ({
 
   // A reload during an agent's answer keeps only the question. While another
   // tab still runs the answer, nothing saved says so.
-  const lostAnswerTo =
-    lastVisibleEntry?.type === "user" &&
-    !isOperationInProgress &&
-    !isOutdated &&
-    lastVisibleEntry.message.receivedBy?.length
-      ? lastVisibleEntry.message.id
+  const trailingUser =
+    lastVisibleEntry?.type === "user" && !isOperationInProgress && !isOutdated
+      ? lastVisibleEntry.message
       : null
+  const lostAnswerTo = trailingUser?.receivedBy?.length ? trailingUser.id : null
+  const undeliveredTo =
+    trailingUser?.receivedBy?.length === 0 ? trailingUser.id : null
+  const undeliveredNote = trailingUser?.agentCommand
+    ? "Not sent"
+    : "Not sent — will go with your next message"
 
   // Notes of console commands, like /model, after the message they follow.
   const notesAfter = (messageId: string | null) =>
@@ -1651,6 +1680,14 @@ export const ChatMessages: React.FC<ChatMessagesProps> = ({
               <React.Fragment key={`entry-${id}`}>
                 {renderEntry(entry)}
                 {id === lostAnswerTo && <InterruptedRow />}
+                {id === undeliveredTo && (
+                  <UndeliveredRow role="status" data-hook="message-not-sent">
+                    <UndeliveredIcon aria-hidden="true">
+                      <CircleDashedIcon size={16} />
+                    </UndeliveredIcon>
+                    <UndeliveredLabel>{undeliveredNote}</UndeliveredLabel>
+                  </UndeliveredRow>
+                )}
                 {notesAfter(id)}
               </React.Fragment>
             )

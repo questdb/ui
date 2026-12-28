@@ -254,6 +254,217 @@ describe("priorConversationFor", () => {
       "There is no current canonical SQL query.",
     )
   })
+
+  const unsent = (
+    content: string,
+    overrides: Partial<ConversationMessage> = {},
+  ) =>
+    message({
+      role: "user",
+      content,
+      addressedToLocalAgentSessionId: "session-a",
+      receivedBy: [],
+      ...overrides,
+    })
+
+  it.each<{
+    label: string
+    history: ConversationMessage[]
+    currentPrompt: NonNullable<
+      Parameters<typeof priorConversationFor>[5]
+    >["currentPrompt"]
+    access?: typeof fullAccess
+    currentSQL?: Parameters<typeof priorConversationFor>[3]
+    restoreSession?: boolean
+    expectedText: string | null
+    expectedImages?: number
+    coversLast?: boolean
+  }>([
+    {
+      label: "trailing undelivered prompt re-typed identically",
+      history: [
+        unsent("<workspace>tab</workspace>\n\nAnalyze trades", {
+          displayUserMessage: "Analyze trades",
+        }),
+      ],
+      currentPrompt: {
+        content: "<workspace>other</workspace>\n\nAnalyze trades",
+        displayUserMessage: "Analyze trades",
+      },
+      expectedText: null,
+    },
+    {
+      label: "trailing undelivered prompt after earlier API turns",
+      history: [
+        message({ role: "user", content: "Which tables hold trades?" }),
+        message({ role: "assistant", content: "The trades table." }),
+        unsent("Analyze trades"),
+      ],
+      currentPrompt: "Analyze trades",
+      expectedText: handOver(
+        "User: Which tables hold trades?",
+        "Assistant: The trades table.",
+      ),
+    },
+    {
+      label: "trailing undelivered prompt followed by an empty failed reply",
+      history: [
+        unsent("Analyze trades"),
+        message({
+          role: "assistant",
+          content: null,
+          error: "Agent could not start.",
+          addressedToLocalAgentSessionId: "session-a",
+          receivedBy: [],
+        }),
+      ],
+      currentPrompt: "Analyze trades",
+      expectedText: null,
+    },
+    {
+      label: "consecutive trailing undelivered identical prompts",
+      history: [unsent("Analyze trades"), unsent("Analyze trades ")],
+      currentPrompt: "Analyze trades",
+      expectedText: null,
+    },
+    {
+      label: "trailing undelivered ask_request with matching currentSQL",
+      history: [
+        unsent("Analyze this", {
+          displayType: "ask_request",
+          displayUserMessage: "Analyze this",
+          sql: "SELECT 1",
+        }),
+      ],
+      currentPrompt: {
+        content: "Analyze this",
+        displayUserMessage: "Analyze this",
+      },
+      currentSQL: "SELECT 1",
+      expectedText:
+        "Current canonical SQL (use this version, not historical SQL above):\nSELECT 1",
+    },
+    {
+      label: "trailing undelivered ask_request with different SQL is kept",
+      history: [
+        unsent("Analyze this", {
+          displayType: "ask_request",
+          displayUserMessage: "Analyze this",
+          sql: "SELECT 1",
+        }),
+      ],
+      currentPrompt: {
+        content: "Analyze this",
+        displayUserMessage: "Analyze this",
+        displayType: "ask_request",
+        sql: "SELECT 2",
+      },
+      expectedText: undelivered("User: Analyze this\nAttached SQL:\nSELECT 1"),
+    },
+    {
+      label: "identical image prompt is deduplicated without duplicate images",
+      history: [
+        unsent("Explain this", {
+          displayUserMessage: "Explain this",
+          images: [{ mimeType: "image/png", data: "chart" }],
+        }),
+      ],
+      currentPrompt: {
+        content: "Explain this",
+        displayUserMessage: "Explain this",
+        images: [{ mimeType: "image/png", data: "chart" }],
+      },
+      expectedText: null,
+    },
+    {
+      label: "image prompt re-typed without its image is kept",
+      history: [
+        unsent("Explain this", {
+          displayUserMessage: "Explain this",
+          images: [{ mimeType: "image/png", data: "chart" }],
+        }),
+      ],
+      currentPrompt: {
+        content: "Explain this",
+        displayUserMessage: "Explain this",
+        images: [],
+      },
+      expectedText: undelivered(
+        "User: [The user attached an image here: image 1 of this prompt.]\nExplain this",
+      ),
+      expectedImages: 1,
+    },
+    {
+      label: "withheld trailing undelivered prompt is not marked covered",
+      history: [
+        unsent("Analyze trades", {
+          readAccess: "granted",
+          schemaAccess: "granted",
+        }),
+      ],
+      currentPrompt: "Analyze trades",
+      access: schemaOnly,
+      expectedText: READ_CONTEXT_WITHHELD,
+      coversLast: false,
+    },
+    {
+      label: "trailing delivered prompt without a reply on session restore",
+      history: [
+        message({ role: "user", content: "Hello", receivedBy: ["session-a"] }),
+        message({
+          role: "assistant",
+          content: "Hi",
+          receivedBy: ["session-a"],
+        }),
+        unsent("Analyze trades", { receivedBy: ["session-a"] }),
+      ],
+      currentPrompt: "Analyze trades",
+      restoreSession: true,
+      expectedText: restoredHistory("User: Hello", "Assistant: Hi"),
+    },
+    {
+      label: "non-trailing identical prompt after an answered turn is kept",
+      history: [
+        message({ role: "user", content: "Continue" }),
+        message({ role: "assistant", content: "Step 1 done." }),
+      ],
+      currentPrompt: "Continue",
+      expectedText: handOver("User: Continue", "Assistant: Step 1 done."),
+    },
+  ])(
+    "deduplicates only a matching trailing unanswered prompt: $label",
+    ({
+      history,
+      currentPrompt,
+      access = fullAccess,
+      currentSQL,
+      restoreSession = false,
+      expectedText,
+      expectedImages = 0,
+      coversLast = true,
+    }) => {
+      // Given the chat history and the follow-up prompt being sent now
+      const trailingUser = history.findLast((m) => m.role === "user")!
+
+      // When building prior conversation context for the agent
+      const prior = priorConversationFor(
+        history,
+        "session-a",
+        access,
+        currentSQL,
+        restoreSession,
+        { maxImages: 4, currentPrompt },
+      )
+
+      // Then duplicate trailing prompts are omitted while receipts and coverage stay intact
+      expect(prior.text).toBe(expectedText)
+      expect(prior.images).toHaveLength(expectedImages)
+      expect(prior.messageIds.includes(trailingUser.id)).toBe(coversLast)
+      expect(prior.coverage.get(trailingUser.id)).toBe(
+        coversLast ? "whole" : undefined,
+      )
+    },
+  )
 })
 
 // Turns another model answered: the agent has not read them.
