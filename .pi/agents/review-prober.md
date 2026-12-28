@@ -27,4 +27,7 @@ inputs and the contract your answer follows.
   security reproduction. Use only benign fixtures for ordinary probes.
 - Back ordinary behavior claims with an executed probe and quote its
   output. Mark what you did not check as `unknown`.
+- Batch independent work in each turn: issue parallel file reads, searches,
+  and writes together, and chain related shell checks in one command so you
+  do not spend extra turns on sequential lookups.
 - Return exactly what your task's contract asks for.

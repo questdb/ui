@@ -2,7 +2,7 @@
 name: review-cycle
 description: Review a Web Console PR, fix what the review admits with parallel fixer agents that see the history of earlier findings and fixes, and review again until it converges; then confirm with a fresh review that sees no history. Use when the user selects $review-cycle or asks to review and fix a PR in a loop.
 metadata:
-  argument-hint: "[PR number or URL | --range=<base>..<head>] [--settled=<file>] [--max-fixers=N] [--limit=N]"
+  argument-hint: "[PR number or URL | --range=<base>..<head>] [--settled=<file>] [--max-fixers=N] [--limit=N] [--skip-throttle]"
 ---
 
 # Review cycle
@@ -38,9 +38,15 @@ summary. Fixers always see the history of the findings and fixes near theirs.
   choices). Every review gets it; answers the user gives during the cycle
   are added to it.
 - `--max-fixers=N`: positive integer; caps both simultaneous fixers and
-  pooled fixer worktrees. Default 4. Retain this cap on resume.
+  pooled fixer worktrees. Default 4. Retain this cap on resume. Unaffected by
+  `--skip-throttle`.
 - `--limit=N`: maximum cycle rounds (defined below). Omit for
   no limit. If supplied, require a positive integer before starting work.
+- `--skip-throttle`: optional boolean (default false); enabled only when
+  explicitly passed by the user. When passed, forward `--skip-throttle` to
+  every `review-pr-runner` (including `--fresh` L3) to remove the rolling pool
+  cap of 8 on `review-prober` and `risk-assessor`. Does not change
+  `--max-fixers`. Retain on resume.
 
 ## Setup
 
@@ -133,8 +139,10 @@ and only when the round has had fewer than five L2 passes. If the L2
 verdict is `approve with comments`, fix its Moderate findings once
 (Blocking too if any), then go to Step 5; do not start another L2 pass.
 
-Record the configured `--limit` (or unlimited), current cycle round, L2
-pass count in the round, and next pass in the checkpoint. Retain them on
+Record the configured `--limit` (or unlimited), `--skip-throttle` (on or off),
+current cycle round, L2 pass count in the round, next pass, and each
+repository's `last_reviewed_head` (the HEAD of the latest valid L2 or L3
+review) in the checkpoint. Retain them on
 retry, discussion and resume; change the limit only if the user explicitly
 asks. `--limit` caps cycle rounds only, not L2 passes within a round; the
 five-L2-pass cap above does that. The existing stuck and failure rules
@@ -147,11 +155,15 @@ Always pass `--range=<pinned base SHA>..<local HEAD SHA>`, even if a PR was
 given. Never review the PR's remote head in place of the local HEAD.
 
 Pass `--build-cache=<absolute BUILD_CACHE>` to every review attempt.
-Run one review at a time: its `review-pr-runner` is the sole build publisher.
-Before retrying or launching the next review, confirm the previous runner
-and its build commands are terminal. Fixers and review leaves never publish
-review artifacts or receive the writable cache as a task input. Fixers
-run validation builds in their own worktrees.
+Run at most one active review per repository at a time: its
+`review-pr-runner` is the sole build publisher for that repository. For tandem
+multi-repository cycles (for example, `ui` and `mcp-server-questdb`), run
+independent repositories' reviews and fixers in parallel using separate
+checkouts, output directories, and build caches. Before retrying or launching
+the next review in the same repository, confirm its previous runner and build
+commands are terminal. Fixers and review leaves never publish review artifacts
+or receive the writable cache as a task input. Fixers run validation builds in
+their own worktrees.
 
 Assign a new, empty output directory to each attempt, including retries.
 Before acting on any verdict, verify that its `report.md` records the pinned
@@ -170,13 +182,18 @@ in `settled.md` and rerun the same review before continuing.
 
 ### 1. Run a level-2 review
 
-- Launch `review-pr-runner` with the Review template: level 2 and
-  `--settled=$STATE/settled.md`. On later passes, pass `--prior` = only the
-  finding files (`<ID>.md`) for findings newly fixed since the previous
-  review (omit `--prior` if none were newly fixed). Verify each fix once:
-  never re-pass findings already confirmed fixed by an earlier pass, never
-  pass whole prior reports or Deferred, Adjacent or level-2 Minor findings
-  via `--prior`, and never add fixed findings to `settled.md`.
+- Launch `review-pr-runner` with the Review template: level 2,
+  `--settled=$STATE/settled.md`, and `--skip-throttle` only when the user
+  explicitly passed it. On Round 1 L2 pass 1, omit `--focus-since` so
+  discovery sweeps the full `BASE..HEAD` diff. On every later L2 pass
+  (including Round 2+ L2 pass 1 after a completed full L3 review), pass
+  `--focus-since=<last_reviewed_head>` so discovery focuses on the new fix
+  commits and their callers, and pass `--prior` = only the finding files
+  (`<ID>.md`) for findings newly fixed since that review (omit `--prior` if
+  none were newly fixed). Verify each fix once: never re-pass findings already
+  confirmed fixed by an earlier pass, never pass whole prior reports or
+  Deferred, Adjacent or level-2 Minor findings via `--prior`, and never add
+  fixed findings to `settled.md`.
 - Add every finding to the ledger. List Deferred and Adjacent findings, and
   list level-2 Minor findings as `listed` without dispatching them. Use
   Step 2 to attribute and group only Blocking and Moderate findings before
@@ -325,7 +342,8 @@ safe retirement. Quarantined lanes count toward the cap; if no lane can
 become available, checkpoint and report the blocker.
 Never force, reset, stash or clean away changes to free a lane.
 
-Launch fixers with the Fixer template as a rolling pool. Respect the
+Launch fixers with the Fixer template as a rolling pool bounded by
+`--max-fixers` (unaffected by `--skip-throttle`). Respect the
 runtime's capacity and completion rules in Setup. Refill a released lane
 without waiting for other groups or for Step 4. Every fixer gets:
 
@@ -404,7 +422,9 @@ the checkpoint rather than review an unverified state.
 
 Then launch `review-pr-runner` at level 3
 with the same pinned range rule and `--settled=$STATE/settled.md`, plus
-`--fresh` and **no `--prior`**. Give this fresh runner only those inputs,
+`--fresh` (and `--skip-throttle` only if the user explicitly passed it) and
+**no `--prior` or `--focus-since`** (so fresh L3 always reviews the full
+`BASE..HEAD` diff). Give this fresh runner only those inputs,
 the `--build-cache` path and an output directory
 outside cycle history. Do not pass the cache checkpoint file or any history files.
 Do not pass round or pass numbers, findings, fixes or review narratives. The
@@ -514,6 +534,8 @@ Run one review in <absolute repo path>. Read its
   --level=<2|3> --settled=<STATE>/settled.md
   --build-cache=<absolute BUILD_CACHE>
   [--prior=<comma-separated newly fixed finding files since the previous pass, level 2 only>]
+  [--focus-since=<previous reviewed HEAD SHA, level 2 pass 2+ only>]
+  [--skip-throttle, when configured]
   [--fresh, level 3 only]
 Use review-pr's discovery cap and role selection for the requested level;
 the cycle does not impose a separate discovery cap.

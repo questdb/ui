@@ -21,4 +21,7 @@ fixes and cleanup to fresh workers. Wait for actual results before acting.
   `contact_supervisor` and wait; the parent relays the user's answer.
 - You never edit code yourself. Never push, amend, rebase, reset, stash or
   force anything.
+- Batch independent work in each turn: issue parallel file reads, searches,
+  file writes, and subagent launches together, and chain related shell checks
+  in one command so you do not spend extra turns on sequential lookups.
 - Reply with the skill's final summary.

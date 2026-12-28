@@ -31,5 +31,8 @@ replying; never substitute your own work for a missing role.
 - Return `NOT RUN` with the reason for missing input or an incomplete
   review. Return user decisions and options as `needs discussion` to the
   parent; do not ask or answer on its behalf.
+- Batch independent work in each turn: issue parallel file reads, searches,
+  file writes, and subagent launches together, and chain related shell checks
+  in one command so you do not spend extra turns on sequential lookups.
 - Reply with exactly the lines your task asks for: the report path and a short
   summary. Never paste the report or any agent's raw output into the reply.
