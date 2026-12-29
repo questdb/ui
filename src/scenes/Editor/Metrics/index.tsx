@@ -105,7 +105,18 @@ const GlobalInfo = styled(Box).attrs({
   }
 `
 
-const MetricsUnavailable = () => {
+const MetricsUnavailable = ({
+  disabledCompletely,
+}: {
+  disabledCompletely: boolean
+}) => {
+  const configKey = disabledCompletely
+    ? "telemetry.disable.completely=false"
+    : "telemetry.enabled=true"
+  const envVar = disabledCompletely
+    ? "QDB_TELEMETRY_DISABLE_COMPLETELY=false"
+    : "QDB_TELEMETRY_ENABLED=true"
+
   return (
     <GlobalInfo>
       <Box gap="1.5rem" flexDirection="column">
@@ -114,12 +125,11 @@ const MetricsUnavailable = () => {
           Enable Telemetry to access WAL table metrics.
         </Text>
         <Text color="contentPrimary">
-          Set <code>telemetry.enabled=true</code> in your server.conf file and
-          restart the server.
+          Set <code>{configKey}</code> in your server.conf file and restart the
+          server.
         </Text>
         <Text color="contentPrimary">
-          Alternatively, set <code>QDB_TELEMETRY_ENABLED=true</code> ENV var for
-          the same effect.
+          Alternatively, set <code>{envVar}</code> ENV var for the same effect.
         </Text>
         <Link
           color="statusInfo"
@@ -146,6 +156,9 @@ export const Metrics = () => {
     null,
   )
   const telemetryConfig = useSelector(selectors.telemetry.getConfig)
+  const telemetryDisableReason = useSelector(
+    selectors.telemetry.getDisableReason,
+  )
   const telemetryEnabled = telemetryConfig && telemetryConfig.enabled
   const metricsFilteredRef = useRef<boolean>(false)
   const intervalRef = useRef<ReturnType<typeof setInterval>>(undefined)
@@ -386,7 +399,9 @@ export const Metrics = () => {
       className="metrics-root"
     >
       {!telemetryEnabled ? (
-        <MetricsUnavailable />
+        <MetricsUnavailable
+          disabledCompletely={telemetryDisableReason === "disabledCompletely"}
+        />
       ) : (
         <>
           <Toolbar>

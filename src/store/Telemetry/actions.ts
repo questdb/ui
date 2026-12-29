@@ -26,27 +26,35 @@ import {
   TelemetryAction,
   TelemetryAT,
   TelemetryConfigShape,
-  TelemetryRemoteConfigShape,
+  TelemetryDisableReason,
 } from "../../types"
 
 const start = (): TelemetryAction => ({
   type: TelemetryAT.START,
 })
 
-const setConfig = (payload: TelemetryConfigShape): TelemetryAction => ({
+const setConfig = (
+  payload: TelemetryConfigShape | undefined,
+  walTable?: string,
+  disableReason?: TelemetryDisableReason,
+): TelemetryAction => ({
   payload,
+  walTable,
+  ...(disableReason ? { disableReason } : {}),
   type: TelemetryAT.SET_CONFIG,
 })
 
-const setRemoteConfig = (
-  payload: Partial<TelemetryRemoteConfigShape>,
+const syncConfig = (
+  payload: TelemetryConfigShape | undefined,
+  disableReason?: TelemetryDisableReason,
 ): TelemetryAction => ({
   payload,
-  type: TelemetryAT.SET_REMOTE_CONFIG,
+  ...(disableReason ? { disableReason } : {}),
+  type: TelemetryAT.SYNC_CONFIG,
 })
 
 export default {
   start,
   setConfig,
-  setRemoteConfig,
+  syncConfig,
 }

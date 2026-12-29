@@ -1,5 +1,6 @@
 import { describe, it, expect, vi, beforeEach, afterEach } from "vitest"
 import type { MockInstance } from "vitest"
+import { parameterRows } from "../test/serverParameters"
 
 const { mockGetValue } = vi.hoisted(() => ({
   mockGetValue: vi.fn(),
@@ -17,6 +18,7 @@ vi.mock("./localStorage/types", () => ({
 
 vi.mock("../consts", () => ({
   API: "https://test.questdb.io",
+  TelemetryTable: { CONFIG: "telemetry_config" },
 }))
 
 import { sendServerInfoTelemetry } from "./telemetry"
@@ -50,11 +52,20 @@ describe("sendServerInfoTelemetry", () => {
     instance_desc: "",
   }
 
+  const quest = {
+    query: vi.fn().mockImplementation((sql: string) => {
+      const data = sql.includes("SHOW PARAMETERS")
+        ? parameterRows()
+        : [mockServerInfo]
+      return Promise.resolve({ type: "dql", data, count: data.length })
+    }),
+  }
+
   it("should not send telemetry when releaseType is not EE and telemetry is disabled", async () => {
     mockGetValue.mockReturnValue("OSS")
 
     const disabledServerInfo = { ...mockServerInfo, enabled: false }
-    const promise = sendServerInfoTelemetry(disabledServerInfo)
+    const promise = sendServerInfoTelemetry(disabledServerInfo, quest)
 
     await vi.runAllTimersAsync()
     await promise
@@ -66,7 +77,7 @@ describe("sendServerInfoTelemetry", () => {
     mockGetValue.mockReturnValue("EE")
     fetchSpy.mockResolvedValueOnce({ ok: true } as Response)
 
-    const promise = sendServerInfoTelemetry(mockServerInfo)
+    const promise = sendServerInfoTelemetry(mockServerInfo, quest)
 
     await vi.runAllTimersAsync()
     await promise
@@ -81,7 +92,7 @@ describe("sendServerInfoTelemetry", () => {
       .mockResolvedValueOnce({ ok: false, status: 503 } as Response)
       .mockResolvedValueOnce({ ok: true } as Response)
 
-    const promise = sendServerInfoTelemetry(mockServerInfo)
+    const promise = sendServerInfoTelemetry(mockServerInfo, quest)
 
     // First attempt returns non-ok
     await vi.advanceTimersByTimeAsync(0)
@@ -102,7 +113,7 @@ describe("sendServerInfoTelemetry", () => {
     mockGetValue.mockReturnValue("EE")
     fetchSpy.mockRejectedValue(new Error("Network error"))
 
-    const promise = sendServerInfoTelemetry(mockServerInfo)
+    const promise = sendServerInfoTelemetry(mockServerInfo, quest)
 
     // First attempt (attempt 0)
     await vi.advanceTimersByTimeAsync(0)

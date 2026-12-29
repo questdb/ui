@@ -3,6 +3,11 @@ import { authSessionState } from "../../../src/modules/OAuth2/authSessionState"
 import { clearLoginDataOnSessionEnd } from "../../../src/store/clearLoginDataOnSessionEnd"
 import queryReducer, { initialState } from "../../../src/store/Query/reducers"
 import queryActions from "../../../src/store/Query/actions"
+import telemetryReducer, {
+  initialState as telemetryInitialState,
+} from "../../../src/store/Telemetry/reducers"
+import telemetryActions from "../../../src/store/Telemetry/actions"
+import type { QueryAction, TelemetryAction } from "../../../src/types"
 import type {
   InformationSchemaColumn,
   QueryRawResult,
@@ -35,10 +40,21 @@ const salary: InformationSchemaColumn = {
   data_type: "INT",
 }
 
+const telemetryConfig = {
+  enabled: true,
+  id: "0x01",
+  version: "1.0.0",
+  os: "linux",
+  package: "docker",
+  instance_name: "",
+  instance_type: "",
+  instance_desc: "",
+}
+
 describe("clearLoginDataOnSessionEnd", () => {
-  it("clears the last query result and the schema when the session ends, but keeps the query log", () => {
-    // Given what a login read: a result, the schema, and the query's outcome
-    let state = [
+  it("clears the last query result, schema, and telemetry config when the session ends, but keeps the query log", () => {
+    // Given what a login read: a result, the schema, telemetry config, and the query's outcome
+    let queryState = [
       queryActions.setResult(lastResult),
       queryActions.recordQueryExecution(lastResult.query),
       queryActions.setTables([payroll]),
@@ -48,8 +64,16 @@ describe("clearLoginDataOnSessionEnd", () => {
         1,
       ),
     ].reduce(queryReducer, initialState)
-    const dispatch = vi.fn((action: Parameters<typeof queryReducer>[1]) => {
-      state = queryReducer(state, action)
+    let telemetryState = telemetryReducer(
+      telemetryInitialState,
+      telemetryActions.setConfig(telemetryConfig, "sys.telemetry_wal"),
+    )
+    const dispatch = vi.fn((action: QueryAction | TelemetryAction) => {
+      queryState = queryReducer(queryState, action as QueryAction)
+      telemetryState = telemetryReducer(
+        telemetryState,
+        action as TelemetryAction,
+      )
     })
     stop = clearLoginDataOnSessionEnd(dispatch)
     authSessionState.markNonSSOAuthenticated()
@@ -59,12 +83,14 @@ describe("clearLoginDataOnSessionEnd", () => {
     authSessionState.endSession()
 
     // Then whoever signs in next sees none of the data, as in a new console
-    expect(state.result).toBeUndefined()
-    expect(state.executionCounts).toBeUndefined()
-    expect(state.tables).toEqual(initialState.tables)
-    expect(state.columns).toEqual(initialState.columns)
+    expect(queryState.result).toBeUndefined()
+    expect(queryState.executionCounts).toBeUndefined()
+    expect(queryState.tables).toEqual(initialState.tables)
+    expect(queryState.columns).toEqual(initialState.columns)
+    expect(telemetryState.config).toBeUndefined()
+    expect(telemetryState.disableReason).toBeUndefined()
     // And the log still reports what the end of the session interrupted
-    expect(state.notifications).toHaveLength(1)
+    expect(queryState.notifications).toHaveLength(1)
   })
 
   it("leaves the store to the reload when logging out reloads the page", () => {
@@ -74,8 +100,8 @@ describe("clearLoginDataOnSessionEnd", () => {
       queryActions.setTables([payroll]),
       queryActions.setColumns([salary]),
     ].reduce(queryReducer, initialState)
-    const dispatch = vi.fn((action: Parameters<typeof queryReducer>[1]) => {
-      state = queryReducer(state, action)
+    const dispatch = vi.fn((action: QueryAction | TelemetryAction) => {
+      state = queryReducer(state, action as QueryAction)
     })
     stop = clearLoginDataOnSessionEnd(dispatch)
     authSessionState.markNonSSOAuthenticated()

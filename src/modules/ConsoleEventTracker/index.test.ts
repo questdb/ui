@@ -42,7 +42,7 @@ vi.mock("./sendPipeline", () => ({
   stopPipeline: mockStopPipeline,
 }))
 
-import { trackEvent, start, stop } from "./index"
+import { trackEvent, start, stop, disable } from "./index"
 
 const mockConfig = {
   id: "test-id",
@@ -132,6 +132,23 @@ describe("trackEvent", () => {
     import.meta.env.MODE = originalMode
   })
 
+  it("drops queued and subsequent events when disabled before a later start", async () => {
+    // Given an event recorded before telemetry config loaded
+    const originalMode = import.meta.env.MODE
+    import.meta.env.MODE = "production"
+    await trackEvent("before.disable")
+
+    // When the session marks telemetry disabled and more UI actions happen
+    disable()
+    await trackEvent("during.disable")
+
+    // Then starting telemetry later flushes zero opted-out events
+    await start(mockConfig)
+    expect(await db.events.toArray()).toEqual([])
+
+    import.meta.env.MODE = originalMode
+  })
+
   it("silently drops on IDB write error", async () => {
     const originalMode = import.meta.env.MODE
     import.meta.env.MODE = "production"
@@ -154,9 +171,62 @@ describe("start", () => {
     import.meta.env.MODE = "production"
 
     await start(mockConfig)
-    expect(mockStartPipeline).toHaveBeenCalledWith(mockConfig)
+    expect(mockStartPipeline).toHaveBeenCalledWith(
+      mockConfig,
+      expect.any(Function),
+    )
 
     import.meta.env.MODE = originalMode
+  })
+
+  it("stops recording events once the pipeline finds the consent withdrawn", async () => {
+    // Given a started tracker
+    const originalMode = import.meta.env.MODE
+    import.meta.env.MODE = "production"
+    const notifyDisabled = vi.fn()
+    await start(mockConfig, notifyDisabled)
+    const [, onDisabled] = mockStartPipeline.mock.calls[0] as [
+      unknown,
+      (result: {
+        config: undefined
+        walTable: undefined
+        disabledCompletely: true
+        telemetryEnabled: boolean
+      }) => void,
+    ]
+    const readResult = {
+      config: undefined,
+      walTable: undefined,
+      disabledCompletely: true as const,
+      telemetryEnabled: true,
+    }
+
+    // When the server reports telemetry disabled
+    onDisabled(readResult)
+    await trackEvent("query.exec")
+
+    // Then the pipeline stops, the callback receives the result, and no event is buffered or stored
+    expect(mockStopPipeline).toHaveBeenCalled()
+    expect(notifyDisabled).toHaveBeenCalledWith(readResult)
+    expect(await db.events.count()).toBe(0)
+    await start(mockConfig)
+    expect(await db.events.count()).toBe(0)
+
+    import.meta.env.MODE = originalMode
+  })
+
+  it("does not start an obsolete sender after the tracker restarts", async () => {
+    // Given an initial start that is still waiting on IndexedDB
+    const first = start(mockConfig)
+
+    // When the tracker restarts before the first start can finish
+    stop()
+    const next = { ...mockConfig, id: "new-instance" }
+    await Promise.all([first, start(next)])
+
+    // Then only the current sender owns a poll timer
+    expect(mockStartPipeline).toHaveBeenCalledTimes(1)
+    expect(mockStartPipeline).toHaveBeenCalledWith(next, expect.any(Function))
   })
 
   it("is idempotent", async () => {

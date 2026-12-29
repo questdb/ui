@@ -624,6 +624,9 @@ export class Client {
       ...queryOptions,
     }
 
+    // A best-effort delivery report must not change the Console's connection state.
+    const connectionEvents =
+      queryOptions.telemetry === "delivered" ? null : eventBus
     let response: Response
     let fetchStartedAt = 0
     let authorizationAtFetch: string | undefined
@@ -691,7 +694,10 @@ export class Client {
         })
       }
 
-      eventBus.publish(EventType.MSG_CONNECTION_ERROR, genericErrorPayload)
+      connectionEvents?.publish(
+        EventType.MSG_CONNECTION_ERROR,
+        genericErrorPayload,
+      )
 
       return Promise.reject(genericErrorPayload)
     }
@@ -740,7 +746,7 @@ export class Client {
             // A proxy can return a non-JSON error instead of a QuestDB response.
           }
 
-          eventBus.publish(EventType.MSG_CONNECTION_OK)
+          connectionEvents?.publish(EventType.MSG_CONNECTION_OK)
           ensureCurrentSession()
           return Promise.reject(
             toErrorResult(
@@ -761,11 +767,11 @@ export class Client {
           })
         }
 
-        eventBus.publish(EventType.MSG_CONNECTION_OK)
+        connectionEvents?.publish(EventType.MSG_CONNECTION_OK)
         ensureCurrentSession()
 
         if (response.status === 403) {
-          eventBus.publish(EventType.MSG_CONNECTION_FORBIDDEN, data)
+          connectionEvents?.publish(EventType.MSG_CONNECTION_FORBIDDEN, data)
         }
 
         if (data.ddl) {
@@ -817,7 +823,7 @@ export class Client {
         errorPayload.query = query
         errorPayload.type = Type.ERROR
         errorPayload.connectionError = true
-        eventBus.publish(EventType.MSG_CONNECTION_ERROR, errorPayload)
+        connectionEvents?.publish(EventType.MSG_CONNECTION_ERROR, errorPayload)
       }
 
       if (response.status === 401) {
@@ -829,7 +835,10 @@ export class Client {
           session.isCurrent() &&
           authorizationAtFetch === currentAuthorization
         ) {
-          eventBus.publish(EventType.MSG_CONNECTION_UNAUTHORIZED, errorPayload)
+          connectionEvents?.publish(
+            EventType.MSG_CONNECTION_UNAUTHORIZED,
+            errorPayload,
+          )
         }
       }
 
@@ -856,7 +865,10 @@ export class Client {
         } else {
           errorPayload.error = errorText
         }
-        eventBus.publish(EventType.MSG_CONNECTION_FORBIDDEN, errorPayload)
+        connectionEvents?.publish(
+          EventType.MSG_CONNECTION_FORBIDDEN,
+          errorPayload,
+        )
       }
 
       ensureCurrentSession()

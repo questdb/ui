@@ -17,6 +17,11 @@ type EditorValue = {
 const mocks = vi.hoisted(() => ({
   editor: undefined as unknown as EditorValue,
   scrolls: [] as { element: Element; options: unknown }[],
+  telemetryConfig: { enabled: true } as { enabled: boolean } | undefined,
+  telemetryDisableReason: undefined as
+    | "disabled"
+    | "disabledCompletely"
+    | undefined,
 }))
 
 vi.mock("../../../providers", async () => {
@@ -31,8 +36,13 @@ vi.mock("react-redux", async () => {
   const { selectors } =
     await vi.importActual<typeof import("../../../store")>("../../../store")
   return {
-    useSelector: (selector: unknown) =>
-      selector === selectors.telemetry.getConfig ? { enabled: true } : [],
+    useSelector: (selector: unknown) => {
+      if (selector === selectors.telemetry.getConfig)
+        return mocks.telemetryConfig
+      if (selector === selectors.telemetry.getDisableReason)
+        return mocks.telemetryDisableReason
+      return []
+    },
   }
 })
 vi.mock("../../../modules/ConsoleEventTracker", () => ({
@@ -80,6 +90,8 @@ const MetricsTab = ({ initialBuffer }: { initialBuffer: Buffer }) => {
 describe("Metrics", () => {
   beforeEach(() => {
     mocks.scrolls = []
+    mocks.telemetryConfig = { enabled: true }
+    mocks.telemetryDisableReason = undefined
     Element.prototype.scrollIntoView = function (
       this: Element,
       options?: boolean | ScrollIntoViewOptions,
@@ -137,5 +149,47 @@ describe("Metrics", () => {
       "[data-hook='table-selector-input']",
     )
     await waitFor(() => expect(document.activeElement).toBe(input))
+  })
+
+  it("suggests telemetry.enabled=true first when telemetry.enabled is false", () => {
+    // Given telemetry is disabled (including stage 1 when disable.completely is also true)
+    mocks.telemetryConfig = undefined
+    mocks.telemetryDisableReason = "disabled"
+
+    // When Metrics renders
+    renderComponent(
+      <MetricsTab
+        initialBuffer={metricsBuffer([MetricType.WAL_TRANSACTION_THROUGHPUT])}
+      />,
+    )
+
+    // Then it suggests enabling telemetry.enabled only
+    expect(screen.getByText("Metrics unavailable")).toBeVisible()
+    expect(screen.getByText("telemetry.enabled=true")).toBeVisible()
+    expect(screen.getByText("QDB_TELEMETRY_ENABLED=true")).toBeVisible()
+    expect(
+      screen.queryByText("telemetry.disable.completely=false"),
+    ).not.toBeInTheDocument()
+  })
+
+  it("suggests telemetry.disable.completely=false when telemetry.enabled is true and disable.completely is true", () => {
+    // Given telemetry.enabled is true and telemetry.disable.completely blocks telemetry
+    mocks.telemetryConfig = undefined
+    mocks.telemetryDisableReason = "disabledCompletely"
+
+    // When Metrics renders
+    renderComponent(
+      <MetricsTab
+        initialBuffer={metricsBuffer([MetricType.WAL_TRANSACTION_THROUGHPUT])}
+      />,
+    )
+
+    // Then it suggests clearing telemetry.disable.completely only
+    expect(screen.getByText("Metrics unavailable")).toBeVisible()
+    expect(screen.getByText("telemetry.disable.completely=false")).toBeVisible()
+    expect(
+      screen.getByText("QDB_TELEMETRY_DISABLE_COMPLETELY=false"),
+    ).toBeVisible()
+    expect(screen.queryByText("telemetry.enabled=true")).not.toBeInTheDocument()
   })
 })

@@ -58,6 +58,46 @@ describe("non-renewing background SQL", () => {
     expect(session.isCurrent()).toBe(true)
   })
 
+  it.each([
+    ["network error", 0, EventType.MSG_CONNECTION_ERROR],
+    ["unavailable", 503, EventType.MSG_CONNECTION_ERROR],
+    ["unauthorized", 401, EventType.MSG_CONNECTION_UNAUTHORIZED],
+    ["forbidden", 403, EventType.MSG_CONNECTION_FORBIDDEN],
+    ["SQL error", 400, EventType.MSG_CONNECTION_OK],
+    ["success", 200, EventType.MSG_CONNECTION_OK],
+  ] as const)(
+    "keeps a delivery report local on %s",
+    async (_, status, event) => {
+      // Given the same response to a delivery report and an ordinary read
+      authSessionState.markNonSSOAuthenticated()
+      const client = new Client()
+      const publish = vi.spyOn(eventBus, "publish")
+      vi.stubGlobal("fetch", () =>
+        status
+          ? Promise.resolve(Response.json({ dataset: [[1]] }, { status }))
+          : Promise.reject(new TypeError("Failed to fetch")),
+      )
+      const options = { background: true, refreshAuth: false }
+
+      // When sending the marker
+      const report = client.queryRaw("select 1", {
+        ...options,
+        telemetry: "delivered",
+      })
+      if (status === 200)
+        await expect(report).resolves.toMatchObject({ dataset: [[1]] })
+      else
+        await expect(report).rejects.toMatchObject(
+          status ? { status } : { connectionError: true },
+        )
+
+      // Then only an ordinary query publishes the connection status
+      expect(publish).not.toHaveBeenCalled()
+      await client.queryRaw("select 1", options).catch(() => {})
+      expect(publish.mock.calls.map(([type]) => type)).toEqual([event])
+    },
+  )
+
   it("uses the shared current bearer without serializing the local option", async () => {
     install(300_000)
     const fetchMock = vi.fn<[string, RequestInit], Promise<Response>>(() =>
