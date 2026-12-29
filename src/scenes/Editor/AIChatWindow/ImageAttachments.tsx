@@ -52,6 +52,10 @@ const Remove = styled(IconButton)`
   position: absolute;
   top: 0.2rem;
   right: 0.2rem;
+  width: 1.8rem;
+  min-width: 1.8rem;
+  height: 1.8rem;
+  border-radius: 0.4rem;
   opacity: 0;
   transition: opacity 120ms ease-out;
   background: ${({ theme }) => theme.color.surfaceRaised};
@@ -135,7 +139,7 @@ export const ImageAttachments = ({
               onClick={() => onRemove(index)}
               data-hook="chat-image-remove"
             >
-              <XIcon size={12} />
+              <XIcon size={10} weight="bold" />
             </Remove>
           </>
         ) : (

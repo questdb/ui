@@ -283,7 +283,6 @@ const AIChatWindow: React.FC = () => {
     highlightQuery,
     buffers,
     activeBuffer,
-    showBufferForAI,
   } = useEditor()
   const activeConversationMessages = useActiveConversationMessages()
   const {
@@ -1413,26 +1412,6 @@ const AIChatWindow: React.FC = () => {
     return null
   }
 
-  const notebookContext = (() => {
-    const boundId = conversation?.notebookBufferId
-    if (typeof boundId !== "number") return undefined
-    const buf = buffers.find((b) => b.id === boundId)
-    const isMissing = !buf
-    const isArchived = !!buf?.archived
-    const label = buf?.label ?? `#${boundId}`
-    const warn: "archived" | "deleted" | null = isMissing
-      ? "deleted"
-      : isArchived
-        ? "archived"
-        : null
-    const onClick = async () => {
-      if (warn) return
-      // No switch while a running script locks the tabs.
-      if (buf) await showBufferForAI(buf.id as number)
-    }
-    return { label, warn, onClick }
-  })()
-
   return (
     <>
       <Drawer
@@ -1597,7 +1576,6 @@ const AIChatWindow: React.FC = () => {
                 placeholder={getPlaceholder()}
                 contextSQL={queryInfo.queryText}
                 contextTableId={conversation?.tableId}
-                contextNotebook={notebookContext}
                 onContextClick={handleContextClick}
               />
             </ChatPanel>

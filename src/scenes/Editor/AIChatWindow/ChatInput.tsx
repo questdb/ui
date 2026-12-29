@@ -28,7 +28,6 @@ import {
   ArrowUpIcon,
   CodeBlockIcon,
   ImageIcon,
-  NotebookIcon,
   StopIcon,
   WarningIcon,
 } from "@phosphor-icons/react"
@@ -184,7 +183,6 @@ const InputWrapper = styled.div<{ $disabled?: boolean }>`
 `
 
 const StyledTextArea = styled(TextArea).attrs({ $tone: "accent" })<{
-  $paddingTop: string
   $paddingRight: string
   $hasHeader: boolean
 }>`
@@ -198,8 +196,7 @@ const StyledTextArea = styled(TextArea).attrs({ $tone: "accent" })<{
   border: 0;
   border-radius: 0;
   background: transparent;
-  padding: ${({ $paddingTop, $paddingRight }) =>
-    `${$paddingTop} ${$paddingRight} 1.2rem 1.2rem`};
+  padding: ${({ $paddingRight }) => `1.2rem ${$paddingRight} 1.2rem 1.2rem`};
   resize: none;
 
   &:focus,
@@ -468,9 +465,9 @@ const ContextBadgeContainer = styled.div`
   width: 100%;
 `
 
-const ContextBadge = styled(Button).attrs<{ $warn?: boolean }>((props) => ({
-  variant: props.$warn ? "dangerGhost" : "tertiary",
-}))<{ $warn?: boolean }>`
+const ContextBadge = styled(Button).attrs({
+  variant: "tertiary",
+})`
   display: flex;
   padding: 0.3rem 0.6rem;
   align-items: center;
@@ -482,23 +479,16 @@ const ContextBadge = styled(Button).attrs<{ $warn?: boolean }>((props) => ({
   height: unset;
 `
 
-const ContextBadgeIcon = styled.div<{ $warn?: boolean }>`
+const ContextBadgeIcon = styled.div`
   display: flex;
   align-items: center;
   color: ${color("contentSecondary")};
   flex-shrink: 0;
 
   svg {
-    color: ${({ $warn, theme }) =>
-      $warn ? theme.color.statusDanger : color("contentSecondary")};
+    color: ${color("contentSecondary")};
   }
 `
-
-export type NotebookContext = {
-  label: string
-  warn?: "archived" | "deleted" | null
-  onClick: () => void | Promise<void>
-}
 
 export type ChatInputProps = {
   conversationId: string | null
@@ -522,7 +512,6 @@ export type ChatInputProps = {
   placeholder?: string
   contextSQL?: string
   contextTableId?: number
-  contextNotebook?: NotebookContext
   onContextClick: () => void
 }
 
@@ -557,7 +546,6 @@ export const ChatInput = forwardRef<ChatInputHandle, ChatInputProps>(
       placeholder = "Ask a question or request a refinement...",
       contextSQL,
       contextTableId,
-      contextNotebook,
       onContextClick,
     },
     ref,
@@ -573,23 +561,12 @@ export const ChatInput = forwardRef<ChatInputHandle, ChatInputProps>(
       return tables.find((t) => t.id === contextTableId) ?? null
     }, [contextTableId, tables])
 
-    // Notebook context wins over table/SQL when the chat is bound; bound chats never carry SQL context.
-    const contextText = contextNotebook
-      ? truncateText(contextNotebook.label)
-      : tableData?.table_name
-        ? truncateText(tableData.table_name)
-        : contextSQL
-          ? truncateText(contextSQL)
-          : null
+    const contextText = tableData?.table_name
+      ? truncateText(tableData.table_name)
+      : contextSQL
+        ? truncateText(contextSQL)
+        : null
     const hasContext = Boolean(contextText)
-    const notebookWarn = contextNotebook?.warn
-    const notebookBadgeTitle = contextNotebook
-      ? notebookWarn === "archived"
-        ? `Notebook archived`
-        : notebookWarn === "deleted"
-          ? `Notebook deleted`
-          : `Attached: ${contextNotebook.label} — click to switch`
-      : undefined
 
     useImperativeHandle(ref, () => ({
       focus: () => {
@@ -1195,7 +1172,6 @@ export const ChatInput = forwardRef<ChatInputHandle, ChatInputProps>(
     )
 
     const hasHeader = hasContext || attachments.length > 0
-    const paddingTop = hasHeader ? "0.8rem" : "1.2rem"
     const paddingRight = `${4.5 + (acceptsImages ? 4 : 0) + (showBoth ? 4 : 0)}rem`
     useLayoutEffect(() => {
       // The same draft can need more room after an attachment or a context change.
@@ -1208,7 +1184,6 @@ export const ChatInput = forwardRef<ChatInputHandle, ChatInputProps>(
       isAIInProgress,
       hasContext,
       attachments.length,
-      paddingTop,
       paddingRight,
       question,
     ])
@@ -1354,20 +1329,12 @@ export const ChatInput = forwardRef<ChatInputHandle, ChatInputProps>(
                   <ContextBadgeContainer>
                     <ContextBadge
                       type="button"
-                      $warn={Boolean(notebookWarn)}
-                      onClick={
-                        contextNotebook
-                          ? () => void contextNotebook.onClick()
-                          : onContextClick
-                      }
-                      title={notebookBadgeTitle}
+                      onClick={onContextClick}
                       aria-label={`Chat context: ${contextText}`}
                       data-hook="chat-context-badge"
                     >
-                      <ContextBadgeIcon $warn={Boolean(notebookWarn)}>
-                        {contextNotebook ? (
-                          <NotebookIcon size={14} weight="regular" />
-                        ) : tableData ? (
+                      <ContextBadgeIcon>
+                        {tableData ? (
                           <TableIcon
                             kind={getTableKind(tableData)}
                             partitionBy={tableData.partitionBy}
@@ -1378,11 +1345,7 @@ export const ChatInput = forwardRef<ChatInputHandle, ChatInputProps>(
                           <CodeBlockIcon size={14} weight="regular" />
                         )}
                       </ContextBadgeIcon>
-                      {notebookWarn === "archived"
-                        ? `Archived: ${contextText}`
-                        : notebookWarn === "deleted"
-                          ? `Deleted: ${contextText}`
-                          : contextText}
+                      {contextText}
                     </ContextBadge>
                   </ContextBadgeContainer>
                 )}
@@ -1438,7 +1401,6 @@ export const ChatInput = forwardRef<ChatInputHandle, ChatInputProps>(
                   disabled={disabled}
                   rows={1}
                   $hasHeader={hasHeader}
-                  $paddingTop={paddingTop}
                   $paddingRight={paddingRight}
                   data-drawer-owns-escape={hasAttachmentDraft ? "" : undefined}
                   data-hook="chat-input-textarea"

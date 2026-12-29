@@ -24,20 +24,6 @@ const Marker = styled(ArrowBendDownRightIcon)`
   color: ${({ theme }) => theme.color.contentMuted};
 `
 
-const Copy = styled.span`
-  display: flex;
-  align-items: baseline;
-  gap: 0.8rem;
-  flex: 1;
-  min-width: 8rem;
-`
-
-const Label = styled.span`
-  flex-shrink: 0;
-  font-size: 1.2rem;
-  color: ${({ theme }) => theme.color.contentMuted};
-`
-
 const Shortcut = styled.span`
   margin-left: 0.6rem;
   font-weight: 400;
@@ -45,15 +31,18 @@ const Shortcut = styled.span`
 `
 
 const Text = styled.span`
-  min-width: 0;
+  flex: 1;
+  min-width: 8rem;
   overflow: hidden;
   text-overflow: ellipsis;
   white-space: nowrap;
   color: ${({ theme }) => theme.color.contentPrimary};
 `
 
-const BlockedReason = styled(Label)`
+const BlockedReason = styled.span`
   flex-basis: 100%;
+  font-size: 1.2rem;
+  color: ${({ theme }) => theme.color.contentMuted};
 `
 
 type QueuedMessageProps = {
@@ -87,19 +76,20 @@ export const QueuedMessage = ({
   onEdit,
   onRemove,
 }: QueuedMessageProps) => (
-  <Root role="status" data-hook="chat-queued-message">
+  <Root
+    role="status"
+    aria-label="Queued message"
+    data-hook="chat-queued-message"
+  >
     <Marker size={14} aria-hidden="true" />
-    <Copy>
-      <Label>Queued</Label>
-      <Text title={text} data-hook="chat-queued-message-text">
-        {[
-          text,
-          imageCount > 0 && `${imageCount} image${imageCount === 1 ? "" : "s"}`,
-        ]
-          .filter(Boolean)
-          .join(" · ")}
-      </Text>
-    </Copy>
+    <Text title={text} data-hook="chat-queued-message-text">
+      {[
+        text,
+        imageCount > 0 && `${imageCount} image${imageCount === 1 ? "" : "s"}`,
+      ]
+        .filter(Boolean)
+        .join(" · ")}
+    </Text>
     {!removeOnly && onSendNow && (
       <TextButton
         onClick={onSendNow}

@@ -66,7 +66,7 @@ const QUERY = {
   other: "select 'other'",
   closed: "select 'closed'",
 }
-type Tabs = { script: number; other: number; closed: number; notebook: number }
+type Tabs = { script: number; other: number; closed: number }
 const tabOf = (text: string) =>
   text === TEXT.script
     ? "script"
@@ -88,11 +88,6 @@ const seedTabs = async (previewOpen: boolean): Promise<Tabs> => {
   const tabs = {
     script: await add({ label: "Script", value: TEXT.script, position: 0 }),
     other: await add({ label: "Other", value: TEXT.other, position: 1 }),
-    notebook: await add({
-      label: "Notebook",
-      notebookViewState: { cells: [] },
-      position: 2,
-    }),
     closed: await add({
       label: "Closed",
       value: TEXT.closed,
@@ -114,12 +109,7 @@ const seedTabs = async (previewOpen: boolean): Promise<Tabs> => {
 }
 
 // The tab the chat is about.
-type Binding =
-  | "the running tab"
-  | "another tab"
-  | "a closed tab"
-  | "no tab"
-  | "a notebook"
+type Binding = "the running tab" | "another tab" | "a closed tab" | "no tab"
 const bindingOf = (binding: Binding, tabs: Tabs): Partial<AIConversation> => {
   const query = (tab: keyof typeof QUERY) => ({
     bufferId: tabs[tab],
@@ -133,8 +123,6 @@ const bindingOf = (binding: Binding, tabs: Tabs): Partial<AIConversation> => {
       return query("other")
     case "a closed tab":
       return query("closed")
-    case "a notebook":
-      return { notebookBufferId: tabs.notebook }
     case "no tab":
       return {}
   }
@@ -144,7 +132,6 @@ const CHAT_TAB: Record<Binding, string> = {
   "another tab": "other",
   "a closed tab": "closed",
   "no tab": "none",
-  "a notebook": "none",
 }
 
 type Chat =
@@ -492,7 +479,6 @@ const showsChatQuery = {
 type ChatAction =
   | Extract<keyof ChatMessagesProps, `on${string}`>
   | Extract<keyof ChatInputProps, `on${string}`>
-  | "contextNotebook.onClick"
   | "initial query box onOpenInEditor"
   // Send: the composer queues the message, and the chat sends it from there.
   | "setQueue"
@@ -589,17 +575,6 @@ const ACTIONS: Record<ChatAction, Case[] | { noTabEffect: string }> = {
       chat: "a suggestion",
       act: () => click("chat-context-badge"),
       ...showsChatQuery,
-    },
-  ],
-  "contextNotebook.onClick": [
-    {
-      name: "the context badge of a notebook's chat",
-      binding: "a notebook",
-      chat: "a suggestion",
-      act: () => click("chat-context-badge"),
-      locked: {},
-      free: { shown: "notebook" },
-      repeatsAfterScript: true,
     },
   ],
   onRunQuery: [
