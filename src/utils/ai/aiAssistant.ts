@@ -511,16 +511,16 @@ export const continueConversation = async ({
     initial.grantSchemaAccess
   // If the caller built a privileged prompt and a grant changed while it was
   // preparing the turn, discard the prompt before any provider request.
-  if (canRead === true && !turnRead) {
-    return {
-      type: "aborted",
-      message: abortReasonFor(READ_OFF, settings.provider),
-    }
-  }
   if (canAccessSchema && !turnSchema) {
     return {
       type: "aborted",
       message: abortReasonFor(SCHEMA_ACCESS_OFF, settings.provider),
+    }
+  }
+  if (canRead === true && !turnRead) {
+    return {
+      type: "aborted",
+      message: abortReasonFor(READ_OFF, settings.provider),
     }
   }
   const aborter = new AbortController()

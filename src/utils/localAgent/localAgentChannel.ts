@@ -36,6 +36,9 @@ const connectionLost = (agentLabel: string): ConnectionLostResult => ({
   connectionLost: true,
 })
 
+export const LOCAL_SCHEMA_ACCESS_CHANGED =
+  "Schema access changed. Check your permissions and retry."
+
 const TURN_IN_PROGRESS: AgentTurnResult = {
   outcome: "failed",
   error: "The agent is still answering the previous message.",
@@ -315,17 +318,17 @@ export class LocalAgentChannel {
     canRead: boolean,
     canAccessSchema: boolean,
   ): AgentTurnResult | undefined {
+    if (canAccessSchema && !this.canAccessSchema) {
+      return {
+        outcome: "failed",
+        error: LOCAL_SCHEMA_ACCESS_CHANGED,
+      }
+    }
     if (canRead && !this.canRead) {
       return {
         outcome: "failed",
         error:
           "Read permission changed. Retry to send without the earlier context.",
-      }
-    }
-    if (canAccessSchema && !this.canAccessSchema) {
-      return {
-        outcome: "failed",
-        error: "Schema access changed. Check your permissions and retry.",
       }
     }
     return undefined

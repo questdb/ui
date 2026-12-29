@@ -111,7 +111,6 @@ const commandMatchRank = (command: SlashCommand, typed: string): number => {
   if (aliases.includes(typed)) return 2
   if (name.includes(typed)) return 3
   if (aliases.some((alias) => alias.startsWith(typed))) return 4
-  if (aliases.some((alias) => alias.includes(typed))) return 5
   return -1
 }
 

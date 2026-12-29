@@ -59,6 +59,7 @@ import { providerForModel, getUtilityModel, getAllModelOptions } from "./index"
 import type { AiAssistantSettings } from "../../providers/LocalStorageProvider/types"
 import { trackEvent } from "../../modules/ConsoleEventTracker"
 import {
+  LOCAL_SCHEMA_ACCESS_CHANGED,
   getLocalAgentChannel,
   isCurrentLocalAgentChannel,
   type LocalAgentChannel,
@@ -1675,14 +1676,20 @@ export async function executeAIFlow(
       userMsg.displayType === "schema_explain_request" ||
       userMsg.displayType === "health_issue_request"
     const normalizedResult =
-      isSchemaRequiredRequest &&
-      isAiAssistantError(result) &&
-      result.message === SCHEMA_ACCESS_OFF
-        ? {
-            ...result,
-            message:
-              "Schema access was turned off. Enable schema access to retry.",
-          }
+      isSchemaRequiredRequest && isAiAssistantError(result)
+        ? result.message === SCHEMA_ACCESS_OFF
+          ? {
+              ...result,
+              message:
+                "Schema access was turned off. Enable schema access to retry.",
+            }
+          : result.message === LOCAL_SCHEMA_ACCESS_CHANGED
+            ? {
+                ...result,
+                message:
+                  "Schema access changed. Enable schema access to retry.",
+              }
+            : result
         : result
 
     const flowResult =

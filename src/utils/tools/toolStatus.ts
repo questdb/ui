@@ -105,12 +105,16 @@ const permissionDenialForUser = (detail: string): string => {
     : base.includes("Read permission")
       ? "Read"
       : null
-  const reason = label
+  if (nextTurnMatch) {
+    const nextLabel = PERMISSION_LABELS[nextTurnMatch[1]]
+    if (label && label !== nextLabel) {
+      return `Not allowed in this turn: ${label} permission is off. ${nextLabel} permission starts with your next message.`
+    }
+    return `Not allowed in this turn: ${nextLabel} permission starts with your next message.`
+  }
+  return label
     ? `Not allowed: ${label} permission is off.`
     : "Not allowed: missing required permission."
-  if (!nextTurnMatch) return reason
-  const nextLabel = PERMISSION_LABELS[nextTurnMatch[1]]
-  return `${reason} ${nextLabel} permission starts with your next message.`
 }
 
 const forUser = (detail: string): string => {

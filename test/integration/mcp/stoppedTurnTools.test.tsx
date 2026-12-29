@@ -1056,7 +1056,7 @@ it.each([
         ),
         steps: calls.map(
           ({ userLabel }) =>
-            `Not allowed: ${userLabel} permission is off. ${userLabel} permission starts with your next message.`,
+            `Not allowed in this turn: ${userLabel} permission starts with your next message.`,
         ),
       })
       expect(query).not.toHaveBeenCalled()

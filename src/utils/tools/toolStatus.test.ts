@@ -68,7 +68,7 @@ describe("toolErrorDetail", () => {
     [
       "a schema denial whose grant starts next turn",
       "PERMISSION_DENIED: tool 'get_tables' requires the 'grantSchemaAccess' permission. The 'grantSchemaAccess' permission is granted, but it starts with the user's next message.",
-      "Not allowed: Schema access permission is off. Schema access permission starts with your next message.",
+      "Not allowed in this turn: Schema access permission starts with your next message.",
     ],
     [
       "a read SQL permission denial",

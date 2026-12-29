@@ -1475,7 +1475,44 @@ it("rechecks schema access after preparing a schema explanation without Read", a
   // Then the prepared prompt is refused, with an error the user can retry
   expect(result.success).toBe(false)
   expect(agent.sent).toEqual([])
-  expect(chat.messages.at(-1)?.error).toContain("Schema access changed")
+  expect(chat.messages.at(-1)?.error).toBe(
+    "Schema access changed. Enable schema access to retry.",
+  )
+})
+
+it("blames schema access when Read and Schema access are both revoked on a schema explanation", async () => {
+  // Given a local agent with both Read and Schema access preparing a schema explanation
+  const agent = connectAgent(true)
+  const chat = chatOf([])
+  const config = createSchemaExplainFlowConfig({
+    conversationId: CONVERSATION_ID,
+    settings: { model: LOCAL_AGENT_MODEL, apiKey: "" },
+    localAgentChannel: channel,
+    questClient: {} as never,
+    hasSchemaAccess: true,
+    tableName: "trades",
+    schema: "CREATE TABLE trades (price DOUBLE)",
+    kindLabel: "table",
+    schemaDisplayData: { tableName: "trades", kind: "table" },
+    useLastMessage: true,
+  })
+
+  // When the user lowers permissions from Read to None before the prompt is dispatched
+  const result = await executeAIFlow(config, {
+    ...chat.callbacks,
+    getLastRoundMessages: () => {
+      agent.bridge.read = false
+      agent.bridge.schema = false
+      return Promise.resolve({})
+    },
+  })
+
+  // Then the failure tells the user to re-enable schema access instead of blaming Read
+  expect(result.success).toBe(false)
+  expect(agent.sent).toEqual([])
+  expect(chat.messages.at(-1)?.error).toBe(
+    "Schema access changed. Enable schema access to retry.",
+  )
 })
 
 // The quick actions whose prompt carries what only Read shows: the error of a

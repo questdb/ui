@@ -263,6 +263,28 @@ describe("the command being typed", () => {
     ])
   })
 
+  it("does not match interior substrings of hidden /effort aliases", () => {
+    // Given an agent with effort option reasoning_effort (hidden aliases: reasoning_effort, thinking)
+    const config: AgentConfig = {
+      model: null,
+      effort: setting("reasoning_effort", ["low", "high"]),
+    }
+    const commands = availableCommands(
+      [{ name: "status", description: "Show status", hint: null }],
+      true,
+      config,
+    )
+
+    // When the user types interior substrings of hidden aliases
+    // Then /effort does not appear for those substrings
+    expect(matchingCommands(commands, "s").map((c) => c.name)).toEqual([
+      "status",
+    ])
+    for (const query of ["hi", "in", "as", "so", "ng", "k"]) {
+      expect(matchingCommands(commands, query).map((c) => c.name)).toEqual([])
+    }
+  })
+
   it("runs only as a known command, so a path is still a message", () => {
     const commands = availableCommands(agentCommands, true, null)
     expect(parseCommand("/model gpt-5 mini", commands)).toMatchObject({
