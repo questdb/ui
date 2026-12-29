@@ -172,11 +172,21 @@ describe("consumePendingPairFromUrl", () => {
     })
   })
 
-  it("treats a link with only one agent parameter as an agent bridge", () => {
-    // When
+  it("treats a link with only one agent parameter as an agent bridge and distinguishes omitted from explicit Agent", () => {
+    // When mcp-agent is omitted
     consumeAgent({ "mcp-agent-cwd": "/tmp" })
 
-    // Then
+    // Then the agent is marked with labelOmitted while falling back to "Agent" for display
+    expect(readPendingPair()?.agent).toEqual({
+      label: "Agent",
+      cwd: "/tmp",
+      labelOmitted: true,
+    })
+
+    // When mcp-agent is explicitly set to "Agent"
+    consumeAgent({ "mcp-agent": "Agent", "mcp-agent-cwd": "/tmp" })
+
+    // Then labelOmitted is absent so consent recognizes the explicit name
     expect(readPendingPair()?.agent).toEqual({
       label: "Agent",
       cwd: "/tmp",

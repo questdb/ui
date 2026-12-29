@@ -556,7 +556,6 @@ export const ChatInput = forwardRef<ChatInputHandle, ChatInputProps>(
   ) => {
     const [input, setInput] = useState("")
     const inputContainerRef = useRef<HTMLDivElement>(null)
-    const inputWrapperRef = useRef<HTMLDivElement>(null)
     const textareaRef = useRef<HTMLTextAreaElement>(null)
     const restoreFocusAfterAnswer = useRef(false)
     const tables = useSelector(selectors.query.getTables)
@@ -1178,7 +1177,8 @@ export const ChatInput = forwardRef<ChatInputHandle, ChatInputProps>(
 
     const hasHeader = hasContext || attachments.length > 0
     const hasUnsentDraft = input.length > 0 || attachments.length > 0
-    useDrawerEscape(inputWrapperRef, () => {
+    const hasQuestionCard = Boolean(question && localAgent)
+    useDrawerEscape(inputContainerRef, () => {
       textareaRef.current?.focus()
     })
     const paddingRight = `${4.5 + (acceptsImages ? 4 : 0) + (showBoth ? 4 : 0)}rem`
@@ -1230,6 +1230,7 @@ export const ChatInput = forwardRef<ChatInputHandle, ChatInputProps>(
     return (
       <InputContainer
         ref={inputContainerRef}
+        {...escapeClaimOf(hasUnsentDraft && !hasQuestionCard)}
         onKeyDown={(event) => {
           // Keep Enter handled by the composer, its questions or a portalled
           // picker out of the editor's window shortcuts.
@@ -1333,11 +1334,7 @@ export const ChatInput = forwardRef<ChatInputHandle, ChatInputProps>(
               {!menuOpen && awaitedArgument && (
                 <CommandArgumentHint command={awaitedArgument} />
               )}
-              <InputWrapper
-                ref={inputWrapperRef}
-                $disabled={disabled}
-                {...escapeClaimOf(hasUnsentDraft)}
-              >
+              <InputWrapper $disabled={disabled}>
                 {hasContext && (
                   <ContextBadgeContainer>
                     <ContextBadge

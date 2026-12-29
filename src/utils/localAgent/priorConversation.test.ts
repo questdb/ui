@@ -266,6 +266,104 @@ describe("priorConversationFor", () => {
     )
   })
 
+  it("prioritizes live canonical SQL over stale history near the 1M wire limit and signals when SQL cannot fit", () => {
+    // Given unseen history with stale SQL and a live canonical SQL query
+    const history = [
+      message({ role: "user", content: "Count?" }),
+      message({
+        role: "assistant",
+        content: "Here is a query.",
+        sql: "SELECT 1;",
+        readAccess: "restricted",
+        schemaAccess: "restricted",
+      }),
+    ]
+    const canonicalSQL = `SELECT '${"x".repeat(190)}';`
+
+    // When canonical SQL fits standalone but not inside the conversation wrapper
+    const standalonePromptChars = 999_473
+    const standalone = priorConversationFor(
+      history,
+      "session-a",
+      schemaOnly,
+      {
+        sql: canonicalSQL,
+        readAccess: "restricted",
+        schemaAccess: "restricted",
+      },
+      false,
+      { promptChars: standalonePromptChars },
+    )
+
+    // Then live canonical SQL is kept, stale history is omitted and left uncovered
+    expect(standalone.text).toContain(canonicalSQL)
+    expect(standalone.text).not.toContain("SELECT 1;")
+    expect(standalone.currentSQLOmitted).toBe(false)
+    expect(standalone.messageIds).toEqual([])
+    expect(standalone.coverage.size).toBe(0)
+    expect(
+      standalone.text!.length + 2 + standalonePromptChars,
+    ).toBeLessThanOrEqual(MAX_PROMPT_CHARS)
+
+    // When canonical SQL is too large to fit in the remaining wire budget at all
+    const hugeSQL = `SELECT '${"y".repeat(2_000)}';`
+    const tightPromptChars = 999_000
+    const omitted = priorConversationFor(
+      history,
+      "session-a",
+      fullAccess,
+      hugeSQL,
+      false,
+      { promptChars: tightPromptChars },
+    )
+
+    // Then stale history is not emitted, the agent receives an explicit omission note, and currentSQLOmitted is set
+    expect(omitted.text).not.toContain("SELECT 1;")
+    expect(omitted.text).toContain("Current canonical SQL was omitted")
+    expect(omitted.currentSQLOmitted).toBe(true)
+    expect(omitted.messageIds).toEqual([])
+    expect(omitted.text!.length + 2 + tightPromptChars).toBeLessThanOrEqual(
+      MAX_PROMPT_CHARS,
+    )
+  })
+
+  it("still includes recent answered turns when an oversized compaction summary overflows", () => {
+    // Given an oversized unseen compaction summary followed by short recent answered turns
+    const summaryMsg = message({
+      role: "user",
+      hideFromUI: true,
+      content: buildContinuationPrompt("s".repeat(20_000)),
+    })
+    const recentUser = message({ role: "user", content: "Recent question?" })
+    const recentAssistant = message({
+      role: "assistant",
+      content: "Recent answer.",
+    })
+    const promptChars = 985_000
+
+    // When building prior context with ~15k chars of room (too small for 20k summary, plenty for recent turns)
+    const prior = priorConversationFor(
+      [summaryMsg, recentUser, recentAssistant],
+      "session-a",
+      fullAccess,
+      undefined,
+      false,
+      { promptChars },
+    )
+
+    // Then the summary is counted as omitted while recent answered turns remain intact and whole
+    expect(prior.text).toBeTruthy()
+    expect(prior.text!.length + 2 + promptChars).toBeLessThanOrEqual(
+      MAX_PROMPT_CHARS,
+    )
+    expect(prior.text).toContain("1 earlier message is not included.")
+    expect(prior.text).toContain("User: Recent question?")
+    expect(prior.text).toContain("Assistant: Recent answer.")
+    expect(prior.coverage.get(summaryMsg.id)).toBe("part")
+    expect(prior.coverage.get(recentUser.id)).toBe("whole")
+    expect(prior.coverage.get(recentAssistant.id)).toBe("whole")
+  })
+
   it("makes the live query authoritative over accepted and rejected historical SQL", () => {
     const history = [
       message({ role: "assistant", sql: "SELECT 22;", isAccepted: true }),

@@ -203,9 +203,22 @@ describe("evaluateHelloAck consent contract", () => {
     },
     {
       name: "requires re-consent when chat link omits agent label",
-      contract: contractFromAgent({ label: "Agent", cwd: "/tmp/work" }),
+      contract: contractFromAgent({
+        label: "Agent",
+        cwd: "/tmp/work",
+        labelOmitted: true,
+      }),
       ackAgent: claude,
       expected: { kind: "require_reconsent", agent: claude },
+    },
+    {
+      name: "accepts custom agent explicitly named Agent without duplicate consent",
+      contract: contractFromAgent({ label: "Agent", cwd: "/tmp/work" }),
+      ackAgent: { id: "custom-1", label: "Agent", cwd: "/tmp/work" },
+      expected: {
+        kind: "accept_chat",
+        nextContract: { mode: "chat", id: "custom-1", cwd: "/tmp/work" },
+      },
     },
     {
       name: "requires re-consent when chat link omits cwd",

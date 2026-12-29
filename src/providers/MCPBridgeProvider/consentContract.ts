@@ -1,10 +1,7 @@
 import type { AgentInfo } from "../../utils/localAgent/protocol"
 import type { MCPBridgeClientStatus } from "../../utils/mcp/MCPBridgeClient"
 import type { PendingPairAgent } from "../../utils/mcp/mcpBridgeStorage"
-import {
-  DEFAULT_AGENT_LABEL,
-  normalizeAgentInfo,
-} from "../../utils/mcp/pairValidation"
+import { normalizeAgentInfo } from "../../utils/mcp/pairValidation"
 import type { HelloAckMessage } from "../../utils/mcp/types"
 
 // The answer to a tool call arriving while awaiting explicit re-consent.
@@ -115,8 +112,7 @@ export const contractFromAgent = (
       cwd: agent.cwd,
     }
   }
-  const label =
-    agent.label && agent.label !== DEFAULT_AGENT_LABEL ? agent.label : null
+  const label = !agent.labelOmitted && agent.label ? agent.label : null
   return {
     mode: "chat",
     id: null,

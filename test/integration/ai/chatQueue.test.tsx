@@ -641,3 +641,36 @@ it("preserves suggest_query SQL on Turn 1 when steering an API model during Roun
     "SELECT * FROM trades LIMIT 5",
   )
 })
+
+it("clears suggestedSQL from a failed attempt before retrying an API turn", async () => {
+  // Given Attempt 1 calls suggest_query in Round 1, Round 2 fails with a retryable stream error, and Attempt 2 replies with plain text
+  const server = chatServer("openai", [
+    fixtures.createToolCallResponse("openai", "suggest_query", {
+      query: "SELECT * FROM stale_attempt_1 LIMIT 5;",
+    }),
+    () =>
+      Promise.resolve({
+        body: new ReadableStream({
+          start(controller) {
+            controller.error(new Error("stream interrupted"))
+          },
+        }),
+        headers: { "Content-Type": "text/event-stream" },
+      }),
+    fixtures.createFinalResponse("openai", "Plain text answer without SQL."),
+  ])
+  renderChat()
+  await openChat()
+
+  // When the user sends a prompt that retries automatically after Round 2 fails
+  await sendMessage("Explain trades.")
+  await screen.findByText(
+    "Plain text answer without SQL.",
+    {},
+    { timeout: 5000 },
+  )
+
+  // Then Attempt 1's stale SQL does not leak onto Attempt 2's text-only reply
+  expect(server.requests).toHaveLength(3)
+  expect(queryByHook("inline-diff-container")).not.toBeInTheDocument()
+})

@@ -1455,19 +1455,41 @@ export async function executeAIFlow(
 
   // The answer starts with what its model lacks of the chat. The prompt that
   // restores a lost session takes along other messages than the one before it.
-  const tellLeftOut = (coverage: ChatCoverage) => {
+  const tellLeftOut = (coverage: ChatCoverage, currentSQLOmitted = false) => {
     const first = transcriptBlocks[0]?.entry.transcriptBlock
     const isTold = first?.kind === "notice" && first.notice.leftOut
     if (isTold) transcriptBlocks.shift()
-    const notice = leftOutNotice(
+    const name = localAgentChannel?.info.label ?? modelLabel
+    const baseNotice = leftOutNotice(
       config.conversationHistory ?? [],
       coverage,
       access,
       {
-        name: localAgentChannel?.info.label ?? modelLabel,
+        name,
         agentSessionId: localAgentSessionId,
       },
     )
+    const notice = baseNotice
+      ? currentSQLOmitted && !baseNotice.description?.includes("too long")
+        ? {
+            ...baseNotice,
+            description: [
+              baseNotice.description,
+              "The current editor query was also omitted because this prompt is too long.",
+            ]
+              .filter(Boolean)
+              .join(" "),
+          }
+        : baseNotice
+      : currentSQLOmitted
+        ? {
+            severity: "info" as const,
+            title: `${name} can't see your current SQL query`,
+            description:
+              "This prompt is too long to include the current editor query. Repeat what matters in a shorter message.",
+            leftOut: [],
+          }
+        : null
     if (notice) {
       transcriptBlocks.unshift({
         after: 0,
@@ -1568,7 +1590,7 @@ export async function executeAIFlow(
         },
       )
       carried = prior
-      tellLeftOut(prior.coverage)
+      tellLeftOut(prior.coverage, prior.currentSQLOmitted)
       return {
         userMessage: prior.text
           ? `${prior.text}\n\n${userMsg.content}`

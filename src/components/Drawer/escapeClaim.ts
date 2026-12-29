@@ -15,12 +15,14 @@ export const useDrawerEscape = (
   onEscape: () => void,
 ) => {
   const handler = useRef(onEscape)
-  handler.current = onEscape
+  useEffect(() => {
+    handler.current = onEscape
+  }, [onEscape])
   useEffect(() => {
     const node = ref.current
     if (!node) return
     const listener = () => handler.current()
     node.addEventListener(DRAWER_ESCAPE_EVENT, listener)
     return () => node.removeEventListener(DRAWER_ESCAPE_EVENT, listener)
-  }, [])
+  }, [ref])
 }

@@ -27,6 +27,7 @@ import type { PendingPairAgent } from "../../utils/mcp/mcpBridgeStorage"
 const offlineBridge = vi.hoisted(() => ({
   pairedAgent: null as PendingPairAgent | null,
   status: null as MCPBridgeClientStatus | null,
+  retryAttempt: 0,
   lastError: null as string | null,
   mcpClient: null as McpClient | null,
 }))
@@ -42,6 +43,7 @@ vi.mock("../../providers/MCPBridgeProvider", async (importOriginal) => {
         ...outside,
         url: "ws://127.0.0.1:1",
         token: "key",
+        retryAttempt: offlineBridge.retryAttempt,
         lastError: offlineBridge.lastError,
         mcpClient: offlineBridge.mcpClient,
         ...(offlineBridge.status ? { status: offlineBridge.status } : {}),
@@ -59,6 +61,7 @@ vi.mock("../../providers/MCPBridgeProvider", async (importOriginal) => {
 beforeEach(() => {
   offlineBridge.pairedAgent = null
   offlineBridge.status = null
+  offlineBridge.retryAttempt = 0
   offlineBridge.lastError = null
   offlineBridge.mcpClient = null
 })
@@ -249,7 +252,7 @@ describe("connecting a coding agent", () => {
     )
   })
 
-  it("asks for no command while the chat agent connects again", () => {
+  it("asks for no command while the chat agent connects again and avoids duplicating chatLede", () => {
     // Given "Try again" is connecting
     offlineBridge.status = "connecting"
     offlineBridge.pairedAgent = {
@@ -258,20 +261,39 @@ describe("connecting a coding agent", () => {
       cwd: "/tmp",
     }
 
-    // When
-    renderComponent(
+    // When rendered while connecting
+    const { rerender } = renderComponent(
       <ConnectCodingAgentDialog open onOpenChange={vi.fn()} chatAgent={null} />,
     )
 
-    // Then
+    // Then chatLede appears once in the hero while the status row shows concise progress
     const dialog = screen.getByRole("alertdialog")
     expect(dialog).toHaveAccessibleName("Claude Code connecting…")
     expect(dialog).toHaveAccessibleDescription(
       "Connecting to Claude Code on your computer.",
     )
+    expect(
+      within(dialog).getAllByText(
+        "Connecting to Claude Code on your computer.",
+      ),
+    ).toHaveLength(1)
     expect(within(dialog).queryByRole("code")).not.toBeInTheDocument()
-    expect(getByHook("connect-agent-connecting")).toBeVisible()
+    expect(getByHook("connect-agent-connecting")).toHaveTextContent(
+      "Connecting…",
+    )
     expect(getByHook("connect-agent-disconnect")).toBeVisible()
+
+    // When reconnecting on retry 2
+    offlineBridge.status = "reconnecting"
+    offlineBridge.retryAttempt = 2
+    rerender(
+      <ConnectCodingAgentDialog open onOpenChange={vi.fn()} chatAgent={null} />,
+    )
+
+    // Then the status row shows the retry count
+    expect(getByHook("connect-agent-connecting")).toHaveTextContent(
+      "Retry 2 of 5",
+    )
   })
 
   it("hides the ModelPicker connect invite while a paired chat agent is reconnecting", async () => {

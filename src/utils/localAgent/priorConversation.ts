@@ -47,6 +47,8 @@ export const MAX_HISTORY_CHARS = 100_000
 export const MAX_PROMPT_IMAGES = 4
 export const MAX_PROMPT_CHARS = 1_000_000
 const PRIOR_PROMPT_SEPARATOR_CHARS = 2
+const CURRENT_SQL_OMITTED_NOTE =
+  "Current canonical SQL was omitted due to prompt size. Do not assume earlier SQL is current."
 const SUMMARY_PREFIX = "## PREVIOUS CONVERSATION SUMMARY:\n\n"
 const SUMMARY_SUFFIX =
   "\n\n\n**Continue helping the user from where we left off.**"
@@ -464,6 +466,7 @@ export const priorConversationFor = (
   messageIds: string[]
   partialIds: string[]
   coverage: ChatCoverage
+  currentSQLOmitted: boolean
 } => {
   const { received, missing } = splitHistoryFor(history, sessionId, recorded)
   const { messages: unseen, withheld } = projectHistory(
@@ -494,9 +497,20 @@ export const priorConversationFor = (
           MAX_PROMPT_CHARS - promptChars - PRIOR_PROMPT_SEPARATOR_CHARS,
         )
       : MAX_PROMPT_CHARS
+  const anyPreviousSQLWithheld =
+    !withheld &&
+    !currentSQLWithheld &&
+    (!access.canRead || !access.canAccessSchema) &&
+    unseen.some(
+      (message) =>
+        !deduplicatedIds.has(message.id) &&
+        !isCompactionSummary(message) &&
+        !isUndelivered(message) &&
+        visibleText(message, access).withheld,
+    )
   const reservedWithheld =
     withheld ??
-    (!access.canRead || !access.canAccessSchema
+    (currentSQLWithheld || anyPreviousSQLWithheld
       ? withheldContextNotice(access)
       : null)
   const withheldSeparatorChars = reservedWithheld
@@ -551,14 +565,15 @@ export const priorConversationFor = (
   }
 
   let innerRoom = budgetForPrior - wrapperChars
-  const canEmitConversation = innerRoom >= omittedLineReserve
   const includedCurrent =
     current &&
-    canEmitConversation &&
+    innerRoom >= omittedLineReserve &&
     1 + current.length <= innerRoom - omittedLineReserve
       ? current
       : null
   if (includedCurrent) innerRoom -= 1 + includedCurrent.length
+  const canEmitConversation =
+    innerRoom >= omittedLineReserve && (!current || includedCurrent !== null)
 
   // Compaction already keeps the old turns out of the live context. Carry
   // their summary separately so a busy recent tail cannot crowd it out.
@@ -573,7 +588,7 @@ export const priorConversationFor = (
   const carriedSummary =
     summaryText === null ? null : `Summary of older turns: ${summaryText}`
   let includedSummary: string | null = null
-  let omitted = 0
+  let summaryOmitted = 0
   if (canEmitConversation) {
     for (const older of summaries.slice(0, -1)) cover(older, false)
     if (summary && carriedSummary !== null) {
@@ -582,7 +597,7 @@ export const priorConversationFor = (
         innerRoom -= 1 + carriedSummary.length
         cover(summary, true)
       } else {
-        omitted++
+        summaryOmitted++
         cover(summary, false)
       }
     }
@@ -631,6 +646,7 @@ export const priorConversationFor = (
   // The newest messages that fit; the older ones are only counted. The limit
   // is for what an assistant already answered.
   let isNewest = true
+  let omitted = 0
   let previousSQLWithheld = false
   const coveredUnseenIds = new Set<string>()
   for (let i = unseen.length - 1; i >= 0; i--) {
@@ -683,6 +699,7 @@ export const priorConversationFor = (
   )
   const left = canEmitConversation
     ? omitted +
+      summaryOmitted +
       Array.from(texts.values()).filter((text) => text === null).length
     : 0
   if (left > 0)
@@ -690,8 +707,23 @@ export const priorConversationFor = (
       `${left} earlier ${left === 1 ? "message is" : "messages are"} not included.`,
     )
   if (includedSummary) lines.unshift(includedSummary)
-  const standaloneCurrent =
-    current && current.length <= budgetForPrior ? current : null
+  const standaloneBudget = Math.max(
+    0,
+    maxPriorChars -
+      (withheld ? withheld.length + PRIOR_PROMPT_SEPARATOR_CHARS : 0),
+  )
+  const standaloneCurrent = !current
+    ? null
+    : current.length <= standaloneBudget
+      ? current
+      : CURRENT_SQL_OMITTED_NOTE.length <= standaloneBudget
+        ? CURRENT_SQL_OMITTED_NOTE
+        : null
+  const currentSQLOmitted =
+    Boolean(current) &&
+    (lines.length === 0
+      ? standaloneCurrent !== current
+      : includedCurrent === null)
   const prior =
     lines.length === 0
       ? standaloneCurrent
@@ -717,7 +749,7 @@ export const priorConversationFor = (
       : null
   const text = [effectiveWithheld, prior].filter(Boolean).join("\n\n") || null
   const partialIds = messageIds.filter((id) => coverage.get(id) === "part")
-  return { text, images, messageIds, partialIds, coverage }
+  return { text, images, messageIds, partialIds, coverage, currentSQLOmitted }
 }
 
 const MAX_TITLE_LENGTH = 48

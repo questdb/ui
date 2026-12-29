@@ -324,6 +324,51 @@ it("keeps unsent drafts on Escape after removing one of two images or closing Mo
   expect(getByHook("chat-input-textarea")).toHaveFocus()
 })
 
+it("keeps Escape textarea refocus working after a question card mounts and clears", async () => {
+  // Given a local agent chat where the agent asks a question during a turn
+  const { first } = await openNotebookChat()
+  await sendMessage("Check the schema.")
+  await waitFor(() => expect(first.prompts()).toHaveLength(1))
+  const [turn] = first.prompts()
+  act(() =>
+    first.receive({
+      v,
+      type: "agent_question",
+      conversationId: turn.conversationId,
+      requestId: "q-escape-refocus",
+      message: "Which table?",
+      fields: [
+        {
+          id: "table",
+          kind: "text",
+          title: null,
+          prompt: "Which table?",
+          required: true,
+        },
+      ],
+    }),
+  )
+  const questionInput = await screen.findByRole("textbox", {
+    name: "Which table?",
+  })
+
+  // When the user answers the question, remounting the composer, and types a draft
+  await userEvent.type(questionInput, "trades{Enter}")
+  act(() => answer(first, "Done."))
+  await screen.findByText("Done.")
+  await userEvent.type(getByHook("chat-input-textarea"), "Unsent follow-up")
+
+  // And opens ModelPicker and presses Escape twice
+  await userEvent.click(getByHook("chat-model-picker"))
+  await userEvent.keyboard("{Escape}")
+  await userEvent.keyboard("{Escape}")
+
+  // Then the drawer stays open, preserves the draft, and refocuses the textarea
+  expect(getByHook("ai-chat-window")).toBeVisible()
+  expect(getByHook("chat-input-textarea")).toHaveValue("Unsent follow-up")
+  expect(getByHook("chat-input-textarea")).toHaveFocus()
+})
+
 it("settles a pending turn after disconnect, and says what Retry needs without an API model", async () => {
   // Given a running turn, and no API model
   const { first } = await openLocalChat({ withApiModel: false })

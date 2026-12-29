@@ -89,6 +89,9 @@ export const consumePendingPairFromUrl = (
         ? {
             label: agentLabelForDisplay(agentLabel ?? ""),
             cwd: agentCwdForDisplay(agentCwd ?? ""),
+            ...((agentLabel === null || agentLabel.trim() === "") && {
+              labelOmitted: true as const,
+            }),
           }
         : undefined
 

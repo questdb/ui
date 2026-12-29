@@ -22,6 +22,8 @@ export type PendingPairAgent = {
   id?: string
   label: string
   cwd: string
+  // True when a deep link omitted mcp-agent (falling back to the generic label).
+  labelOmitted?: true
 }
 
 export type StoredPendingPair = {
@@ -41,7 +43,7 @@ const normalizeStoredAgent = (raw: unknown): PendingPairAgent | undefined => {
   if (typeof raw !== "object" || raw === null || Array.isArray(raw)) {
     return undefined
   }
-  const { id, label, cwd } = raw as Record<string, unknown>
+  const { id, label, cwd, labelOmitted } = raw as Record<string, unknown>
   if (
     (id !== undefined && (typeof id !== "string" || id.trim() === "")) ||
     typeof label !== "string" ||
@@ -53,6 +55,7 @@ const normalizeStoredAgent = (raw: unknown): PendingPairAgent | undefined => {
     ...(id !== undefined && { id }),
     label: agentLabelForDisplay(label),
     cwd: agentCwdForDisplay(cwd),
+    ...(labelOmitted === true && { labelOmitted: true }),
   }
 }
 

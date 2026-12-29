@@ -585,6 +585,7 @@ export const continueConversation = async ({
 
     const answer = await tryWithRetries(
       async () => {
+        flowToolContext.suggestedSQL = undefined
         const aiPerms = resolvePermissions()
         const grantSchemaAccess =
           aiPerms.grantSchemaAccess && !!modelToolsClient.getTables

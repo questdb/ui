@@ -38,6 +38,7 @@ import {
 } from "../../utils/localAgent/chatAgents"
 import { useLocalAgent } from "../../utils/localAgent/LocalAgentContext"
 import { useMCPBridge } from "../../providers/MCPBridgeProvider"
+import { MAX_RECONNECT_ATTEMPTS } from "../../utils/mcp/MCPBridgeClient"
 import { trackEvent } from "../../modules/ConsoleEventTracker"
 import { ConsoleEvent } from "../../modules/ConsoleEventTracker/events"
 import { AGENT_VALUE } from "./copy"
@@ -108,12 +109,18 @@ export const ConnectCodingAgentDialog = ({
   // and workspace, as the footer and the settings do, whichever button
   // opened this dialog — unless the user chooses to connect a different one.
   const bridge = useMCPBridge()
-  const { pairedAgent, status, disconnect } = bridge
+  const { pairedAgent, status, retryAttempt, disconnect } = bridge
   const localAgent = useLocalAgent()
   const { label, chatLede, chatAction, inAnotherTab } = agentStatusOf(
     bridge,
     localAgent,
   )
+  const connectingStatus =
+    status === "reconnecting" && retryAttempt > 0
+      ? `Retry ${retryAttempt} of ${MAX_RECONNECT_ATTEMPTS}`
+      : status === "connected"
+        ? "Starting…"
+        : "Connecting…"
   const offlineAgent =
     chatAction === "restart" || chatAction === "retry" ? pairedAgent : null
   const connectsAnother = connectAnother && offlineAgent !== null
@@ -176,7 +183,7 @@ export const ConnectCodingAgentDialog = ({
             <Body>
               <ConnectingRow data-hook="connect-agent-connecting" role="status">
                 <LoadingSpinner size="16px" />
-                <span>{chatLede}</span>
+                <span>{connectingStatus}</span>
               </ConnectingRow>
               {pairedAgent && (
                 <DisclosureToggle
