@@ -286,9 +286,42 @@ it("keeps a focused image-only draft on Escape until the attachment is removed",
   expect(getByHook("chat-send-button")).toBeEnabled()
   expect(first.prompts()).toHaveLength(0)
   await userEvent.click(screen.getByRole("button", { name: "Remove image 1" }))
-  await userEvent.click(getByHook("chat-input-textarea"))
+  expect(getByHook("chat-input-textarea")).toHaveFocus()
   await userEvent.keyboard("{Escape}")
   await waitFor(() => expect(queryByHook("ai-chat-window")).toBeNull())
+})
+
+it("keeps unsent drafts on Escape after removing one of two images or closing ModelPicker", async () => {
+  // Given two images and draft text in the chat composer
+  const { first } = await openNotebookChat()
+  act(() => reportReady(first, { acceptsImages: true }))
+  await userEvent.upload(getByHook("chat-attach-image-input"), [
+    new File(["chart-1"], "chart1.png", { type: "image/png" }),
+    new File(["chart-2"], "chart2.png", { type: "image/png" }),
+  ])
+  await screen.findByRole("img", { name: "Attachment 2" })
+  await userEvent.type(getByHook("chat-input-textarea"), "Compare these charts")
+
+  // When removing the first image and pressing Escape
+  await userEvent.click(screen.getByRole("button", { name: "Remove image 1" }))
+  expect(getByHook("chat-input-textarea")).toHaveFocus()
+  await userEvent.keyboard("{Escape}")
+
+  // Then the drawer stays open with the remaining image and draft text
+  expect(getByHook("ai-chat-window")).toBeVisible()
+  expect(screen.getByRole("img", { name: "Attachment 1" })).toBeVisible()
+  expect(getByHook("chat-input-textarea")).toHaveValue("Compare these charts")
+
+  // When opening ModelPicker and pressing Escape twice
+  await userEvent.click(getByHook("chat-model-picker"))
+  await userEvent.keyboard("{Escape}")
+  await userEvent.keyboard("{Escape}")
+
+  // Then the drawer stays open, preserves the draft, and returns focus to the textarea
+  expect(getByHook("ai-chat-window")).toBeVisible()
+  expect(screen.getByRole("img", { name: "Attachment 1" })).toBeVisible()
+  expect(getByHook("chat-input-textarea")).toHaveValue("Compare these charts")
+  expect(getByHook("chat-input-textarea")).toHaveFocus()
 })
 
 it("settles a pending turn after disconnect, and says what Retry needs without an API model", async () => {

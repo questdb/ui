@@ -373,7 +373,7 @@ describe("post-handshake agent consent contract", () => {
       screen.queryByRole("heading", { name: /starting…/ }),
     ).not.toBeInTheDocument()
     const error = await findHook("mcp-pair-consent-error")
-    expect(error).toHaveTextContent("did not confirm chat-agent mode")
+    expect(error).toHaveTextContent("did not confirm a coding agent")
     expect(wordingOf(error)).not.toMatch(NEVER_SAID)
     expect(getHook("mcp-status-pill")).toHaveTextContent("Agent disconnected")
 

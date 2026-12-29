@@ -160,7 +160,7 @@ export const McpAgentPopover = forwardRef<HTMLDivElement, Props>(
 
     const isConnecting = status === "connecting" || status === "reconnecting"
 
-    const showConnecting = !succeeded && isConnecting && retryAttempt > 1
+    const showConnecting = !succeeded && isConnecting
     const showValidationError = !succeeded && validationError !== null
     const showMajorMismatch = !succeeded && versionMismatch === "major"
     const showMinorMismatch =
@@ -388,12 +388,11 @@ export const McpAgentPopover = forwardRef<HTMLDivElement, Props>(
             aria-live="polite"
           >
             <LoadingSpinner size="16px" />
-            {/* The title already says it is connecting; the row only counts
-                retries. -1 on both sides so it shows retries-allowed, not
-                total attempts (the first attempt isn't a retry). */}
             <StatusText>
               <StatusDetail data-hook="mcp-pair-retries">
-                Retry {retryAttempt - 1} of {MAX_RECONNECT_ATTEMPTS - 1}
+                {retryAttempt > 0
+                  ? `Retry ${retryAttempt} of ${MAX_RECONNECT_ATTEMPTS}`
+                  : "Connecting…"}
               </StatusDetail>
             </StatusText>
           </StatusRow>
@@ -434,7 +433,7 @@ export const McpAgentPopover = forwardRef<HTMLDivElement, Props>(
         <AgentChangesNotice agentChanges={agentChanges} onClose={onClose} />
 
         {/* A fallback for connecting: hidden while an agent is connected. */}
-        {!succeeded && (!isPaired || inErrorState) && (
+        {!succeeded && (!isPaired || isConnecting || inErrorState) && (
           <ManualBody>
             <DisclosureToggle
               type="button"

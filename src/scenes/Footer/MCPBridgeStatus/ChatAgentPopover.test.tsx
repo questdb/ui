@@ -13,6 +13,7 @@ import * as localAgent from "../../../utils/localAgent/LocalAgentContext"
 const bridge = vi.hoisted(() => ({
   status: "connected",
   versionMismatch: null as "minor" | "major" | null,
+  lastError: null as string | null,
   permissions: { grantSchemaAccess: true, read: true, write: false },
   setPermissions: vi.fn(),
   disconnect: vi.fn(),
@@ -23,6 +24,7 @@ vi.mock("../../../providers/MCPBridgeProvider", () => ({
   useMCPBridge: () => ({
     status: bridge.status,
     versionMismatch: bridge.versionMismatch,
+    lastError: bridge.lastError,
     url: "ws://127.0.0.1:52253",
     token: "pairing-token",
     disconnect: bridge.disconnect,
@@ -240,5 +242,45 @@ describe("ChatAgentPopover", () => {
       [{ grantSchemaAccess: true, read: true, write: false }],
     ])
     expect(onClose).toHaveBeenCalledOnce()
+  })
+
+  it("shows only the reconnect row on ordinary disconnect without lastError, and adds the error row for distinct lastError", () => {
+    // Given an ordinary disconnect with no distinct error message
+    bridge.status = "disconnected"
+    bridge.versionMismatch = null
+    bridge.lastError = null
+
+    // When rendered
+    const { rerender } = renderComponent(
+      <ChatAgentPopover
+        open
+        onClose={vi.fn()}
+        agentChanges={noAgentChanges}
+        agentInfo={{ label: "Codex", id: "codex", cwd: "/tmp/agent workspace" }}
+      />,
+    )
+
+    // Then the reconnect row renders without a duplicate danger banner
+    expect(getHook("agent-popover-reconnect")).toBeVisible()
+    expect(
+      screen.queryByText("Could not connect to Codex"),
+    ).not.toBeInTheDocument()
+
+    // When a distinct connection error exists
+    bridge.lastError = "Authentication rejected."
+    rerender(
+      <ChatAgentPopover
+        open
+        onClose={vi.fn()}
+        agentChanges={noAgentChanges}
+        agentInfo={{ label: "Codex", id: "codex", cwd: "/tmp/agent workspace" }}
+      />,
+    )
+
+    // Then the distinct error banner is shown alongside reconnect guidance
+    expect(getHook("agent-popover-connection-error")).toHaveTextContent(
+      "Authentication rejected.",
+    )
+    bridge.lastError = null
   })
 })

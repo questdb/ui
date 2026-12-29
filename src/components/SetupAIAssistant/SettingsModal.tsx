@@ -48,6 +48,8 @@ import type {
   CustomProviderDefinition,
 } from "../../providers/LocalStorageProvider/types"
 import { PermissionsSection } from "../../scenes/Footer/MCPBridgeStatus/PermissionsSection"
+import { AgentUpgradeNotice } from "../../scenes/Footer/MCPBridgeStatus/AgentUpgradeNotice"
+import { StatusRow } from "../../scenes/Footer/MCPBridgeStatus/popoverParts"
 import {
   agentStatusOf,
   REMOVE_FROM_TAB,
@@ -220,43 +222,58 @@ const ProviderTabName = styled(Text)<{ $active: boolean }>`
   text-align: left;
 `
 
-const StatusChip = styled.span<{ $enabled: boolean }>`
+type ChipTone = "neutral" | "success" | "warning" | "danger"
+
+const SettingsStatusRow = styled(StatusRow)`
+  border-radius: 0.6rem;
+`
+
+const StatusChip = styled.span<{ $tone: ChipTone }>`
   display: inline-flex;
   align-items: center;
   gap: 0.4rem;
   padding: 0.3rem;
   border-radius: 0.2rem;
-  background: ${({ $enabled, theme }) => {
-    if (theme.mode === "light" && $enabled) {
-      return theme.color.statusSuccessSurface
-    }
+  background: ${({ $tone, theme }) => {
     if (theme.mode === "light") {
+      if ($tone === "success") return theme.color.statusSuccessSurface
+      if ($tone === "warning") return theme.color.statusWarningSurface
+      if ($tone === "danger") return theme.color.statusDangerSurface
       return theme.color.surfaceValue
     }
     return theme.color.interactionNeutral
   }};
-  border: ${({ $enabled, theme }) =>
-    theme.mode === "light"
-      ? `1px solid ${
-          $enabled ? theme.color.statusSuccessBorder : theme.color.borderDefault
-        }`
-      : 0};
+  border: ${({ $tone, theme }) => {
+    if (theme.mode !== "light") return 0
+    if ($tone === "success")
+      return `1px solid ${theme.color.statusSuccessBorder}`
+    if ($tone === "danger") return `1px solid ${theme.color.statusDangerBorder}`
+    return `1px solid ${theme.color.borderDefault}`
+  }};
 `
 
-const StatusMark = styled.svg<{ $enabled: boolean }>`
+const chipToneColor = (
+  tone: ChipTone,
+  theme: { color: Record<string, string> },
+) => {
+  if (tone === "success") return theme.color.statusSuccess
+  if (tone === "warning") return theme.color.statusWarning
+  if (tone === "danger") return theme.color.statusDanger
+  return theme.color.contentSecondary
+}
+
+const StatusMark = styled.svg<{ $tone: ChipTone }>`
   width: 0.8rem;
   height: 0.8rem;
   flex-shrink: 0;
-  color: ${({ $enabled, theme }) =>
-    $enabled ? theme.color.statusSuccess : theme.color.contentSecondary};
+  color: ${({ $tone, theme }) => chipToneColor($tone, theme)};
 `
 
-const StatusText = styled(Text)<{ $enabled: boolean }>`
+const StatusText = styled(Text)<{ $tone: ChipTone }>`
   font-size: 1rem;
   font-weight: 400;
   line-height: 1;
-  color: ${({ $enabled, theme }) =>
-    $enabled ? theme.color.statusSuccess : theme.color.contentSecondary};
+  color: ${({ $tone, theme }) => chipToneColor($tone, theme)};
 `
 
 const VerticalSeparator = styled.div`
@@ -538,15 +555,15 @@ const getProvidersWithApiKeys = (
 }
 
 const ProviderStatusChip = ({
-  enabled,
+  tone,
   label,
 }: {
-  enabled: boolean
+  tone: ChipTone
   label: string
 }) => (
-  <StatusChip $enabled={enabled}>
+  <StatusChip $tone={tone}>
     <StatusMark
-      $enabled={enabled}
+      $tone={tone}
       viewBox="0 0 1 1"
       fill="currentColor"
       preserveAspectRatio="none"
@@ -572,7 +589,7 @@ const ProviderStatusChip = ({
         fill="none"
       />
     </StatusMark>
-    <StatusText data-hook="ai-settings-provider-status" $enabled={enabled}>
+    <StatusText data-hook="ai-settings-provider-status" $tone={tone}>
       {label}
     </StatusText>
   </StatusChip>
@@ -584,6 +601,8 @@ export const SettingsModal = ({ open, onOpenChange }: SettingsModalProps) => {
   const { canUse } = useAIStatus()
   const bridge = useMCPBridge()
   const {
+    status: agentBridgeStatus,
+    versionMismatch,
     disconnect,
     pairedAgent,
     mcpClient,
@@ -844,14 +863,22 @@ export const SettingsModal = ({ open, onOpenChange }: SettingsModalProps) => {
     editProvider(selectedProvider, { permissions: next })
   }
 
-  const handleSave = useCallback(() => {
-    if (localAgent && draftAgentPermissions) {
-      const level = permissionLevelOf(draftAgentPermissions)
-      if (level !== permissionLevelOf(agentPermissions)) {
-        setAgentPermissions(draftAgentPermissions)
-        void trackEvent(ConsoleEvent.MCP_PERMISSIONS_CHANGE, { level })
-      }
+  const commitAgentPermissions = useCallback(() => {
+    if (!draftAgentPermissions) return
+    const level = permissionLevelOf(draftAgentPermissions)
+    if (level !== permissionLevelOf(agentPermissions)) {
+      setAgentPermissions(draftAgentPermissions)
+      void trackEvent(ConsoleEvent.MCP_PERMISSIONS_CHANGE, { level })
     }
+  }, [draftAgentPermissions, agentPermissions, setAgentPermissions])
+
+  const handleBeforeAgentRetry = useCallback(() => {
+    commitAgentPermissions()
+    setDraftAgentPermissions(null)
+  }, [commitAgentPermissions])
+
+  const handleSave = useCallback(() => {
+    commitAgentPermissions()
     const agentConnected = localAgent !== null
     updateAiAssistantSettings((current) => {
       const edits = Object.entries(providerEdits)
@@ -915,9 +942,7 @@ export const SettingsModal = ({ open, onOpenChange }: SettingsModalProps) => {
     apiKeys,
     validatedApiKeys,
     localAgent,
-    agentPermissions,
-    draftAgentPermissions,
-    setAgentPermissions,
+    commitAgentPermissions,
     updateAiAssistantSettings,
     onOpenChange,
   ])
@@ -1257,7 +1282,9 @@ export const SettingsModal = ({ open, onOpenChange }: SettingsModalProps) => {
                             </ProviderTabName>
                           </ProviderTabTitle>
                           <ProviderStatusChip
-                            enabled={!!validatedApiKeys[provider]}
+                            tone={
+                              validatedApiKeys[provider] ? "success" : "neutral"
+                            }
                             label={
                               validatedApiKeys[provider]
                                 ? "Enabled"
@@ -1291,7 +1318,17 @@ export const SettingsModal = ({ open, onOpenChange }: SettingsModalProps) => {
                         </ProviderTabName>
                       </ProviderTabTitle>
                       <ProviderStatusChip
-                        enabled={agentState === "ready"}
+                        tone={
+                          versionMismatch === "major"
+                            ? "danger"
+                            : (agentState === "ready" &&
+                                  versionMismatch === "minor") ||
+                                agentState === "error"
+                              ? "warning"
+                              : agentState === "ready"
+                                ? "success"
+                                : "neutral"
+                        }
                         label={agentStatus.chatStatus}
                       />
                     </ProviderTab>
@@ -1313,7 +1350,21 @@ export const SettingsModal = ({ open, onOpenChange }: SettingsModalProps) => {
                       <ConnectAgentSettingsPanel
                         pairedAgent={pairedAgent}
                         agentStatus={agentStatus}
+                        onBeforeRetry={handleBeforeAgentRetry}
                       />
+                      {pairedAgent && (
+                        <ContentSection>
+                          <PermissionsSection
+                            value={draftAgentPermissions ?? agentPermissions}
+                            onChange={setDraftAgentPermissions}
+                            disabled={
+                              agentBridgeStatus === "connecting" ||
+                              agentBridgeStatus === "reconnecting"
+                            }
+                            variant="rich"
+                          />
+                        </ContentSection>
+                      )}
                       {pairedAgent && (
                         <ContentSection style={{ alignItems: "flex-start" }}>
                           <ProviderRemovalButton
@@ -1340,6 +1391,22 @@ export const SettingsModal = ({ open, onOpenChange }: SettingsModalProps) => {
                             : undefined
                         }
                       />
+                      {versionMismatch && (
+                        <SettingsStatusRow
+                          $tone={
+                            versionMismatch === "major" ? "danger" : "warning"
+                          }
+                          data-hook="ai-settings-version-mismatch"
+                          role="alert"
+                        >
+                          <AgentUpgradeNotice
+                            severity={versionMismatch}
+                            agentLabel={localAgent.info.label}
+                            agentId={localAgent.info.id}
+                            workspace={localAgent.info.cwd}
+                          />
+                        </SettingsStatusRow>
+                      )}
                       <ContentSection>
                         <PermissionsSection
                           value={draftAgentPermissions ?? agentPermissions}

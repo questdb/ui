@@ -607,3 +607,37 @@ it("holds a queued follow-up when the active API turn fails so Turn 1 stays retr
   expect(lastRequestText(server)).toContain("Now group those results by 1h.")
   expect(queryByHook("chat-queued-message")).not.toBeInTheDocument()
 })
+
+it("preserves suggest_query SQL on Turn 1 when steering an API model during Round 2", async () => {
+  // Given an OpenAI turn that registers suggest_query in Round 1 and streams Round 2 until steered
+  const secondTurn = gate()
+  const server: ReturnType<typeof chatServer> = chatServer("openai", [
+    fixtures.createToolCallResponse("openai", "suggest_query", {
+      query: "SELECT * FROM trades LIMIT 5;",
+    }),
+    () =>
+      Promise.resolve(streamUntilAborted(server.requests[1].request.signal)),
+    async () => {
+      await secondTurn.promise
+      return fixtures.createFinalResponse("openai", "Steered follow-up.")
+    },
+  ])
+  renderChat()
+  await openChat()
+  await sendMessage("Show 5 trades.")
+  await waitFor(() => expect(server.requests).toHaveLength(2))
+  await sendMessage("Limit to BTC-USD instead.")
+
+  // When the user steers immediately with Send now during Round 2
+  vi.setSystemTime(Date.now() + 3000)
+  await userEvent.click(screen.getByRole("button", { name: "Send now" }))
+  await waitFor(() => expect(server.requests).toHaveLength(3))
+  await secondTurn.release()
+  await screen.findByText("Steered follow-up.")
+
+  // Then Turn 1 preserves its suggested SQL and renders the diff card
+  expect(getAllByHook("inline-diff-container")).toHaveLength(1)
+  expect(getAllByHook("inline-diff-container")[0]).toHaveTextContent(
+    "SELECT * FROM trades LIMIT 5",
+  )
+})

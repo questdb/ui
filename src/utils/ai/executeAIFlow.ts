@@ -1157,6 +1157,7 @@ export async function executeAIFlow(
       accumulatedText = ""
       streamedTextEnd = 0
       contentTimestamp = 0
+      suggestedSQL = undefined
 
       // Clear any partial content flushed to the anchor during the failed attempt
       callbacks.updateMessage(conversationId, anchorMessageId, {
@@ -1551,7 +1552,7 @@ export async function executeAIFlow(
         restoreSession,
         {
           recorded,
-          promptChars: userMsg.content.length + (chat?.currentSQL?.length ?? 0),
+          promptChars: userMsg.content.length,
           maxImages:
             agent?.state !== "ready" || agent.acceptsImages
               ? MAX_PROMPT_IMAGES - images.length

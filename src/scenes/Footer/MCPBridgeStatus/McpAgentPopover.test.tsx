@@ -19,6 +19,7 @@ import type { AgentChanges } from "./useAgentChanges"
 const bridge = vi.hoisted(() => ({
   status: "connected",
   paired: true,
+  retryAttempt: 0,
   mcpClient: null as McpClient | null,
 }))
 
@@ -27,7 +28,7 @@ vi.mock("../../../providers/MCPBridgeProvider", () => ({
   useMCPBridge: () => ({
     status: bridge.status,
     lastError: null,
-    retryAttempt: 0,
+    retryAttempt: bridge.retryAttempt,
     versionMismatch: null,
     url: bridge.paired ? "ws://127.0.0.1:52253" : null,
     token: bridge.paired ? "pairing-token" : null,
@@ -63,6 +64,7 @@ const renderPopover = (onClose = vi.fn()) => {
 const connectedTo = (client: McpClient | null) => {
   bridge.status = "connected"
   bridge.paired = true
+  bridge.retryAttempt = 0
   bridge.mcpClient = client
 }
 
@@ -161,5 +163,39 @@ describe("the coding agent popover in MCP mode", () => {
       "Claude Code disconnected",
     )
     expect(queryHook("mcp-pair-chat-invite")).not.toBeInTheDocument()
+  })
+
+  it("keeps manual inputs mounted while connecting and reports 1-indexed retry counts", async () => {
+    // Given an unreachable manual connection starting at attempt 0
+    bridge.status = "connecting"
+    bridge.paired = true
+    bridge.retryAttempt = 0
+    bridge.mcpClient = null
+
+    // When the user opens the manual section
+    const { rerender } = renderComponent(
+      <ConnectCodingAgentProvider>
+        <McpAgentPopover open onClose={vi.fn()} agentChanges={noAgentChanges} />
+      </ConnectCodingAgentProvider>,
+    )
+    await userEvent.click(getHook("mcp-pair-manual-toggle"))
+
+    // Then inputs stay mounted disabled and the connecting spinner shows immediately
+    expect(getHook("mcp-pair-url-input")).toBeDisabled()
+    expect(getHook("mcp-pair-connecting")).toBeVisible()
+    expect(getHook("mcp-pair-retries")).toHaveTextContent("Connecting…")
+
+    // When reconnect enters retry 1 of 5
+    bridge.status = "reconnecting"
+    bridge.retryAttempt = 1
+    rerender(
+      <ConnectCodingAgentProvider>
+        <McpAgentPopover open onClose={vi.fn()} agentChanges={noAgentChanges} />
+      </ConnectCodingAgentProvider>,
+    )
+
+    // Then inputs remain mounted and the retry counter displays Retry 1 of 5
+    expect(getHook("mcp-pair-url-input")).toBeDisabled()
+    expect(getHook("mcp-pair-retries")).toHaveTextContent("Retry 1 of 5")
   })
 })

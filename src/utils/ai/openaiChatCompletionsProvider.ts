@@ -31,6 +31,7 @@ import {
   type ToolExecutionContext,
 } from "./shared"
 import { dispatchTool } from "../tools/dispatch"
+import { normalizeSql } from "../formatSql"
 import {
   classifyOpenAIError,
   countTokensFromNativePayload,
@@ -476,6 +477,14 @@ export function createOpenAIChatCompletionsProvider(
               type: "aborted",
               message: "Operation was cancelled",
             } as AiAssistantAPIError
+          }
+          if (
+            tc.name === "suggest_query" &&
+            !exec.is_error &&
+            toolContext.suggestedSQL
+          ) {
+            const normalized = normalizeSql(toolContext.suggestedSQL)
+            if (normalized) streaming?.onSuggestedQuery?.(normalized)
           }
           streaming?.onToolResult?.({
             tool_call_id: tc.id,

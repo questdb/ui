@@ -134,7 +134,7 @@ export const chatAgentStatusOf = ({
         ? status(
             "warning",
             "connected",
-            "Connected",
+            "Outdated",
             `${names.subject} is connected, but runs a different version than this console expects.`,
           )
         : status(

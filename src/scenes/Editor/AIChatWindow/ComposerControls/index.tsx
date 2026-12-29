@@ -65,7 +65,10 @@ export const ComposerControls = ({
   const model = useComposerModel()
   const openConnectCodingAgent = useOpenConnectCodingAgent()
   // A terminal-mode agent is the one to suggest for the AI Assistant.
-  const { mcpClient } = useMCPBridge()
+  const { mcpClient, pairedAgent, status } = useMCPBridge()
+  const isReconnectingPairedAgent =
+    pairedAgent !== null &&
+    (status === "connecting" || status === "reconnecting")
 
   const dismissInvite = () => {
     void trackEvent(ConsoleEvent.LOCAL_AGENT_INVITE_DISMISS)
@@ -88,7 +91,7 @@ export const ComposerControls = ({
           triggerProvider={model.triggerProvider}
           agent={model.agent}
           agentInvite={
-            model.agent || inviteDismissed
+            model.agent || isReconnectingPairedAgent || inviteDismissed
               ? null
               : {
                   onConnect: () =>

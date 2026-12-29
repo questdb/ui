@@ -135,7 +135,6 @@ export const ChatAgentPopover = forwardRef<HTMLDivElement, Props>(
       status,
       versionMismatch,
       lastError,
-      retryAttempt,
       url,
       token,
       disconnect,
@@ -245,7 +244,7 @@ export const ChatAgentPopover = forwardRef<HTMLDivElement, Props>(
           status !== "reconnecting" &&
           versionMismatch !== "major" &&
           !agentStatus.inAnotherTab &&
-          (lastError || (status === "disconnected" && retryAttempt > 0)) && (
+          Boolean(lastError) && (
             <StatusRow
               $tone="danger"
               role="alert"
@@ -254,10 +253,7 @@ export const ChatAgentPopover = forwardRef<HTMLDivElement, Props>(
               <WarningIcon size={16} weight="duotone" />
               <StatusText>
                 <strong>Could not connect to {agentLabel}</strong>
-                <span>
-                  {lastError ??
-                    "It stopped responding. Run the connect command again in your terminal."}
-                </span>
+                <span>{lastError}</span>
               </StatusText>
             </StatusRow>
           )}

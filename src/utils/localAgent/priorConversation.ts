@@ -45,9 +45,8 @@ export const canReplayCurrentSQL = (
 export const MAX_HISTORY_CHARS = 100_000
 // The bridge refuses a prompt over either limit.
 export const MAX_PROMPT_IMAGES = 4
-const MAX_PROMPT_CHARS = 1_000_000
-// The headings and notes around the history in a prompt.
-const MAX_HEADING_CHARS = 10_000
+export const MAX_PROMPT_CHARS = 1_000_000
+const PRIOR_PROMPT_SEPARATOR_CHARS = 2
 const SUMMARY_PREFIX = "## PREVIOUS CONVERSATION SUMMARY:\n\n"
 const SUMMARY_SUFFIX =
   "\n\n\n**Continue helping the user from where we left off.**"
@@ -405,18 +404,18 @@ const undeliveredText = (
 }
 
 // What the next prompt carries of the undelivered messages: the newest that
-// fit beside its own `promptChars`, with up to `maxImages` of their images.
+// fit inside `maxChars`, with up to `maxImages` of their images.
 const handOverUndelivered = (
   undelivered: ConversationMessage[],
   access: HistoryAccess,
-  promptChars: number,
+  maxChars: number,
   maxImages: number,
 ) => {
   // By message ID; null for a message that has to wait for a later prompt.
   const texts = new Map<string, string | null>()
   const images: AgentPromptImage[] = []
-  let room =
-    MAX_PROMPT_CHARS - MAX_HISTORY_CHARS - MAX_HEADING_CHARS - promptChars
+  let room = Math.max(0, maxChars)
+  let usedChars = 0
   for (const message of [...undelivered].reverse()) {
     if (!canReplayMessage(message, access)) continue
     const first = images.length
@@ -425,13 +424,15 @@ const handOverUndelivered = (
       message,
       attached.map((_, index) => first + index + 1),
     )
-    const fits = text.length <= room
+    const lineChars = 1 + "User: ".length + text.length
+    const fits = lineChars <= room
     texts.set(message.id, fits ? text : null)
     if (!fits) continue
-    room -= text.length
+    room -= lineChars
+    usedChars += lineChars
     images.push(...attached)
   }
-  return { texts, images }
+  return { texts, images, usedChars }
 }
 
 // The history a prompt takes along, and the IDs of the messages it covers.
@@ -486,17 +487,52 @@ export const priorConversationFor = (
     normalizeCurrentPrompt(currentPrompt),
     currentSQLWithheld ? undefined : canonical || undefined,
   )
-  const { texts, images } = handOverUndelivered(
-    missing.filter(
-      (message) => isUndelivered(message) && !deduplicatedIds.has(message.id),
-    ),
-    access,
-    promptChars,
-    maxImages,
-  )
-  const messageIds = unseen.flatMap(({ id }) =>
-    texts.get(id) === null ? [] : id,
-  )
+  const maxPriorChars =
+    promptChars > 0
+      ? Math.max(
+          0,
+          MAX_PROMPT_CHARS - promptChars - PRIOR_PROMPT_SEPARATOR_CHARS,
+        )
+      : MAX_PROMPT_CHARS
+  const reservedWithheld =
+    withheld ??
+    (!access.canRead || !access.canAccessSchema
+      ? withheldContextNotice(access)
+      : null)
+  const withheldSeparatorChars = reservedWithheld
+    ? reservedWithheld.length + PRIOR_PROMPT_SEPARATOR_CHARS
+    : 0
+  const budgetForPrior = Math.max(0, maxPriorChars - withheldSeparatorChars)
+
+  const intro = restoreSession
+    ? "Your earlier conversation in this chat, oldest first:"
+    : unseen.every(
+          (message) =>
+            deduplicatedIds.has(message.id) ||
+            message.hideFromUI ||
+            (message.addressedToLocalAgentSessionId === sessionId &&
+              !receiptsOf(message).includes(unknownReceipt(sessionId))),
+        )
+      ? "Earlier messages in this chat that did not reach you, oldest first:"
+      : "The user talked to another assistant in this chat before switching to you. Earlier messages, oldest first:"
+  const wrapperChars =
+    "<earlier_conversation>\n".length +
+    intro.length +
+    "\n</earlier_conversation>".length
+  const maxCount = Math.max(unseen.length, missing.length)
+  const omittedLineReserve =
+    maxCount > 0
+      ? 1 + `${maxCount} earlier messages are not included.`.length
+      : 0
+
+  const current = currentSQLWithheld
+    ? null
+    : canonical
+      ? `Current canonical SQL (use this version, not historical SQL above):\n${canonical}`
+      : canonical === ""
+        ? "There is no current canonical SQL query."
+        : null
+
   const coverage = new Map<string, "whole" | "part">()
   if (!restoreSession) {
     for (const { id, receivedBy } of received) {
@@ -513,7 +549,17 @@ export const priorConversationFor = (
     if (isWhole) coverage.set(id, "whole")
     else if (!coverage.has(id)) coverage.set(id, "part")
   }
-  const lines: string[] = []
+
+  let innerRoom = budgetForPrior - wrapperChars
+  const canEmitConversation = innerRoom >= omittedLineReserve
+  const includedCurrent =
+    current &&
+    canEmitConversation &&
+    1 + current.length <= innerRoom - omittedLineReserve
+      ? current
+      : null
+  if (includedCurrent) innerRoom -= 1 + includedCurrent.length
+
   // Compaction already keeps the old turns out of the live context. Carry
   // their summary separately so a busy recent tail cannot crowd it out.
   const summaries = unseen.filter(isCompactionSummary)
@@ -526,88 +572,149 @@ export const priorConversationFor = (
       : null
   const carriedSummary =
     summaryText === null ? null : `Summary of older turns: ${summaryText}`
-  for (const older of summaries.slice(0, -1)) cover(older, false)
-  if (summary && summaryText !== null) cover(summary, true)
-  // Never cut: the agent rewrites from this copy, and no tool returns the
-  // editor's text. A long query leaves less room for older messages.
-  const current = currentSQLWithheld
-    ? null
-    : canonical
-      ? `Current canonical SQL (use this version, not historical SQL above):\n${canonical}`
-      : canonical === ""
-        ? "There is no current canonical SQL query."
-        : null
-  let total = (carriedSummary?.length ?? 0) + (current?.length ?? 0)
+  let includedSummary: string | null = null
+  let omitted = 0
+  if (canEmitConversation) {
+    for (const older of summaries.slice(0, -1)) cover(older, false)
+    if (summary && carriedSummary !== null) {
+      if (1 + carriedSummary.length <= innerRoom - omittedLineReserve) {
+        includedSummary = carriedSummary
+        innerRoom -= 1 + carriedSummary.length
+        cover(summary, true)
+      } else {
+        omitted++
+        cover(summary, false)
+      }
+    }
+  }
+
+  const undeliveredCandidates = missing.filter(
+    (message) => isUndelivered(message) && !deduplicatedIds.has(message.id),
+  )
+  const hasAnsweredUnseen = unseen.some(
+    (message) =>
+      !deduplicatedIds.has(message.id) &&
+      !isCompactionSummary(message) &&
+      !undeliveredCandidates.some((candidate) => candidate.id === message.id),
+  )
+  const usableInnerRoom = canEmitConversation
+    ? Math.max(0, innerRoom - omittedLineReserve)
+    : 0
+  const undeliveredBudget = !canEmitConversation
+    ? 0
+    : hasAnsweredUnseen && usableInnerRoom > MAX_HISTORY_CHARS
+      ? usableInnerRoom - MAX_HISTORY_CHARS
+      : usableInnerRoom
+  const {
+    texts,
+    images,
+    usedChars: undeliveredChars,
+  } = handOverUndelivered(
+    undeliveredCandidates,
+    access,
+    undeliveredBudget,
+    maxImages,
+  )
+  innerRoom -= undeliveredChars
+
+  const lines: string[] = []
+  const wireAnsweredBudget = canEmitConversation
+    ? Math.max(0, innerRoom - omittedLineReserve)
+    : 0
+  const historyCapBudget = Math.max(
+    0,
+    MAX_HISTORY_CHARS -
+      (includedSummary?.length ?? 0) -
+      (includedCurrent?.length ?? 0),
+  )
+  let answeredRoom = Math.min(historyCapBudget, wireAnsweredBudget)
   // The newest messages that fit; the older ones are only counted. The limit
   // is for what an assistant already answered.
   let isNewest = true
-  let omitted = 0
   let previousSQLWithheld = false
+  const coveredUnseenIds = new Set<string>()
   for (let i = unseen.length - 1; i >= 0; i--) {
     const message = unseen[i]
     if (deduplicatedIds.has(message.id)) {
       cover(message, true)
+      coveredUnseenIds.add(message.id)
+      continue
+    }
+    if (!canEmitConversation) continue
+    if (isCompactionSummary(message)) {
+      coveredUnseenIds.add(message.id)
       continue
     }
     const ownText = texts.get(message.id)
     if (ownText) lines.unshift(`User: ${ownText}`)
     if (ownText !== undefined) {
-      if (ownText !== null) cover(message, true)
+      if (ownText !== null) {
+        cover(message, true)
+        coveredUnseenIds.add(message.id)
+      }
       continue
     }
+    coveredUnseenIds.add(message.id)
     const visible = visibleText(message, access)
     if (visible.withheld) previousSQLWithheld = true
     const text = withoutInlineImages(visible.text ?? "").trim()
     if (!text) continue
     const note = isIncompleteReply(message) ? `\n${INCOMPLETE_REPLY_NOTE}` : ""
     const speaker = message.role === "user" ? "User: " : "Assistant: "
-    const room = MAX_HISTORY_CHARS - total - speaker.length - note.length
-    const fits = text.length <= room
+    const lineOverhead = 1 + speaker.length + note.length
+    const availableText = answeredRoom - lineOverhead
+    const fits = text.length <= availableText
+    const maxCutText = availableText - 1
     // The newest message is what the user goes on from: cut rather than missing.
-    if (omitted > 0 || (!fits && !(isNewest && room > 0))) {
+    if (omitted > 0 || (!fits && !(isNewest && maxCutText > 0))) {
       omitted++
       cover(message, false)
       continue
     }
-    const line = `${speaker}${fits ? text : `${text.slice(0, room)}…`}${note}`
+    const body = fits ? text : `${text.slice(0, maxCutText)}…`
+    const line = `${speaker}${body}${note}`
     lines.unshift(line)
     cover(message, fits)
     isNewest = false
-    total += line.length
+    answeredRoom -= 1 + line.length
   }
-  const left =
-    omitted + Array.from(texts.values()).filter((text) => text === null).length
+  const messageIds = unseen.flatMap(({ id }) =>
+    coveredUnseenIds.has(id) ? id : [],
+  )
+  const left = canEmitConversation
+    ? omitted +
+      Array.from(texts.values()).filter((text) => text === null).length
+    : 0
   if (left > 0)
     lines.unshift(
       `${left} earlier ${left === 1 ? "message is" : "messages are"} not included.`,
     )
-  if (carriedSummary) lines.unshift(carriedSummary)
+  if (includedSummary) lines.unshift(includedSummary)
+  const standaloneCurrent =
+    current && current.length <= budgetForPrior ? current : null
   const prior =
     lines.length === 0
-      ? current
+      ? standaloneCurrent
       : [
           "<earlier_conversation>",
-          // A restored session reads back its own turns, not another's.
-          restoreSession
-            ? "Your earlier conversation in this chat, oldest first:"
-            : unseen.every(
-                  (message) =>
-                    deduplicatedIds.has(message.id) ||
-                    message.hideFromUI ||
-                    (message.addressedToLocalAgentSessionId === sessionId &&
-                      !receiptsOf(message).includes(unknownReceipt(sessionId))),
-                )
-              ? "Earlier messages in this chat that did not reach you, oldest first:"
-              : "The user talked to another assistant in this chat before switching to you. Earlier messages, oldest first:",
+          intro,
           ...lines,
-          ...(current ? [current] : []),
+          ...(includedCurrent ? [includedCurrent] : []),
           "</earlier_conversation>",
         ].join("\n")
-  const effectiveWithheld =
+  const rawWithheld =
     withheld ??
     (currentSQLWithheld || previousSQLWithheld
       ? withheldContextNotice(access)
       : null)
+  const effectiveWithheld =
+    rawWithheld &&
+    (prior
+      ? rawWithheld.length + PRIOR_PROMPT_SEPARATOR_CHARS + prior.length <=
+        maxPriorChars
+      : rawWithheld.length <= maxPriorChars)
+      ? rawWithheld
+      : null
   const text = [effectiveWithheld, prior].filter(Boolean).join("\n\n") || null
   const partialIds = messageIds.filter((id) => coverage.get(id) === "part")
   return { text, images, messageIds, partialIds, coverage }

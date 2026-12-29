@@ -12,29 +12,19 @@ export const MCP_RELEASES_URL =
 
 export type CommandChannel = "npx" | "standalone"
 
-const percentEscapesOf = (char: string): string =>
-  Array.from(
-    new TextEncoder().encode(char),
-    (byte) => `%${byte.toString(16).toUpperCase().padStart(2, "0")}`,
-  ).join("")
+const SAFE_PATHNAME = /^[A-Za-z0-9/._-]*$/
 
 // The console's own address: a console can be served under a path. The
-// path comes from the link the user opened, and the command is pasted
-// into a shell, so the path keeps only letters, digits, `/ . _ -` and the
-// `%` of the escapes the browser made; every other character (a
-// surrogate pair is one) is written as the escapes of its UTF-8 bytes.
-// The same page opens, and no shell reads the address as more than one
-// plain word.
+// command is pasted into POSIX shells, PowerShell and Windows cmd.exe (where
+// any two `%` characters expand variables even inside quotes), so only a
+// strict allowlisted path is kept; any other path falls back to the origin.
 export const consoleUrlOf = ({
   origin,
   pathname,
-}: Pick<Location, "origin" | "pathname">): string =>
-  `${origin}${pathname
-    .replace(/\/(index\.html)?$/, "")
-    .replace(
-      /[\uD800-\uDBFF][\uDC00-\uDFFF]|%(?![0-9A-Fa-f]{2})|[^A-Za-z0-9/._%-]/g,
-      percentEscapesOf,
-    )}`
+}: Pick<Location, "origin" | "pathname">): string => {
+  const trimmed = pathname.replace(/\/(index\.html)?$/, "")
+  return SAFE_PATHNAME.test(trimmed) ? `${origin}${trimmed}` : origin
+}
 
 // `agentId` names the agent to run, when the console knows it. Without it,
 // `connect` asks in the terminal. Ids `connect` does not know (a custom

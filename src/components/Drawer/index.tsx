@@ -204,6 +204,10 @@ export const Drawer = ({
     priority: EscapePriority.sidePanel,
     scope: () => sideContentRef.current,
     onEscape: (event) => {
+      const ownsEscape =
+        event.target instanceof HTMLElement &&
+        event.target.hasAttribute("data-drawer-owns-escape")
+      if (ownsEscape) return true
       if (sendEscapeToClaim(sideContentRef.current, event.target)) return true
       if (!closeOnEscape || !onDismiss) return false
       onDismiss()

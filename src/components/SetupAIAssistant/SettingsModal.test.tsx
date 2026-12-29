@@ -7,7 +7,7 @@ import {
   renderAISettings,
   storedSettings,
 } from "./test/setupHarness"
-import { fireEvent, screen, waitFor, within } from "@testing-library/react"
+import { act, fireEvent, screen, waitFor, within } from "@testing-library/react"
 import userEvent from "@testing-library/user-event"
 import React, { useEffect, useState } from "react"
 import { beforeEach, describe, expect, it, vi } from "vitest"
@@ -19,7 +19,10 @@ import type {
 import { LOCAL_AGENT_MODEL } from "../../utils/localAgent/localAgentModel"
 import { Button } from "../Button"
 import { SettingsModal } from "./SettingsModal"
-import { EXPECTED_MCP_VERSION } from "../../utils/mcp/protocolVersion"
+import {
+  EXPECTED_MCP_VERSION,
+  type BridgeVersionMismatch,
+} from "../../utils/mcp/protocolVersion"
 import {
   CONNECTED_ELSEWHERE_ERROR,
   type MCPBridgeClientStatus,
@@ -34,10 +37,12 @@ const agentBridge = vi.hoisted(() => ({
   permissions: null as Permissions | null,
   pairedAgent: null as PendingPairAgent | null,
   status: null as MCPBridgeClientStatus | null,
+  versionMismatch: null as BridgeVersionMismatch | null,
   mcpClient: null as McpClient | null,
   lastError: null as string | null,
   setPermissions: vi.fn(),
   disconnect: vi.fn(),
+  retry: vi.fn(),
 }))
 vi.mock("../../providers/MCPBridgeProvider", async (importOriginal) => {
   const actual =
@@ -49,9 +54,11 @@ vi.mock("../../providers/MCPBridgeProvider", async (importOriginal) => {
       return {
         ...outside,
         disconnect: agentBridge.disconnect,
+        retry: agentBridge.retry,
         ...(agentBridge.status
           ? {
               status: agentBridge.status,
+              versionMismatch: agentBridge.versionMismatch,
               url: "ws://127.0.0.1:1",
               token: "key",
               mcpClient: agentBridge.mcpClient,
@@ -76,10 +83,12 @@ beforeEach(() => {
   agentBridge.permissions = null
   agentBridge.pairedAgent = null
   agentBridge.status = null
+  agentBridge.versionMismatch = null
   agentBridge.mcpClient = null
   agentBridge.lastError = null
   agentBridge.setPermissions.mockReset()
   agentBridge.disconnect.mockReset()
+  agentBridge.retry.mockReset()
 })
 
 const pairedAgent: LocalAgentSnapshot = {
@@ -517,5 +526,143 @@ describe("the coding agent tab", () => {
     expect(
       screen.getByRole("heading", { name: "Codex disconnected" }),
     ).toBeVisible()
+  })
+
+  it("persists edited agent permissions on Save Settings even if the agent disconnects before Save", async () => {
+    // Given a connected agent with Write permissions whose tab is open
+    modelServer().reply = () => Response.json({ data: [] })
+    agentBridge.status = "connected"
+    agentBridge.pairedAgent = {
+      id: "fixture",
+      label: "Test local agent",
+      cwd: "/tmp",
+    }
+    agentBridge.permissions = {
+      grantSchemaAccess: true,
+      read: true,
+      write: true,
+    }
+    let dropBridge = () => undefined as void
+    const DroppingAgentSettings = () => {
+      const [connected, setConnected] = useState(true)
+      dropBridge = () => {
+        agentBridge.status = "disconnected"
+        setConnected(false)
+      }
+      return (
+        <LocalAgentContext.Provider value={connected ? channel : null}>
+          <SettingsModal open onOpenChange={() => undefined} />
+        </LocalAgentContext.Provider>
+      )
+    }
+    renderAISettings(<DroppingAgentSettings />, {
+      ...configuredOpenAI,
+      selectedModel: LOCAL_AGENT_MODEL,
+    })
+
+    // When the user lowers permissions to Read and the agent drops before Save Settings
+    await selectPermission("read")
+    act(() => {
+      dropBridge()
+    })
+    await userEvent.click(getByHook("ai-settings-save"))
+
+    // Then the lowered permissions are saved rather than silently dropped
+    expect(agentBridge.setPermissions).toHaveBeenCalledWith({
+      grantSchemaAccess: true,
+      read: true,
+      write: false,
+    })
+  })
+
+  it("shows permissions for an offline paired agent and commits edits before Try again", async () => {
+    // Given a paired chat agent connected in another tab with Write permissions
+    modelServer().reply = () => Response.json({ data: [] })
+    agentBridge.pairedAgent = { id: "codex", label: "Codex", cwd: "/tmp/work" }
+    agentBridge.status = "disconnected"
+    agentBridge.lastError = CONNECTED_ELSEWHERE_ERROR
+    agentBridge.permissions = {
+      grantSchemaAccess: true,
+      read: true,
+      write: true,
+    }
+    renderAISettings(<SettingsModal open onOpenChange={() => undefined} />, {
+      ...configuredOpenAI,
+      selectedModel: LOCAL_AGENT_MODEL,
+    })
+
+    // When the user lowers permissions to Read and clicks Try again
+    expect(getByHook("permissions-trigger")).toHaveTextContent("Write")
+    await selectPermission("read")
+    await userEvent.click(screen.getByRole("button", { name: "Try again" }))
+
+    // Then the permission change is committed before reconnecting
+    expect(agentBridge.setPermissions).toHaveBeenCalledWith({
+      grantSchemaAccess: true,
+      read: true,
+      write: false,
+    })
+    expect(agentBridge.retry).toHaveBeenCalledOnce()
+  })
+
+  it("shows the upgrade notice and Outdated status for a minor version mismatch", () => {
+    // Given a connected agent with a minor version mismatch
+    modelServer().reply = () => Response.json({ data: [] })
+    agentBridge.status = "connected"
+    agentBridge.versionMismatch = "minor"
+    agentBridge.pairedAgent = { id: "codex", label: "Codex", cwd: "/tmp/work" }
+    const codexSnapshot: LocalAgentSnapshot = {
+      ...pairedAgent,
+      info: { id: "codex", label: "Codex", cwd: "/tmp/work" },
+    }
+    const codexChannel = {
+      ...channel,
+      getSnapshot: () => codexSnapshot,
+    } as unknown as LocalAgentChannel
+
+    // When SettingsModal renders the Agent tab
+    renderAISettings(
+      <LocalAgentContext.Provider value={codexChannel}>
+        <SettingsModal open onOpenChange={() => undefined} />
+      </LocalAgentContext.Provider>,
+      { ...configuredOpenAI, selectedModel: LOCAL_AGENT_MODEL },
+    )
+
+    // Then the sidebar chip shows Outdated and the panel renders the shared warning notice
+    expect(getByHook("ai-settings-provider-local-agent")).toHaveTextContent(
+      "CodexOutdated",
+    )
+    const notice = getByHook("ai-settings-version-mismatch")
+    expect(notice).toHaveTextContent("Update recommended")
+    expect(notice).toHaveTextContent(EXPECTED_MCP_VERSION)
+    expect(notice).toHaveTextContent("stop the process")
+  })
+
+  it("shows the shared danger upgrade notice for a major version mismatch including custom agents", () => {
+    // Given a custom agent rejected with a major version mismatch
+    modelServer().reply = () => Response.json({ data: [] })
+    agentBridge.status = "disconnected"
+    agentBridge.versionMismatch = "major"
+    agentBridge.pairedAgent = {
+      id: "custom-123",
+      label: "Custom Agent",
+      cwd: "/tmp/work",
+    }
+
+    // When SettingsModal renders the Agent tab
+    renderAISettings(<SettingsModal open onOpenChange={() => undefined} />, {
+      ...configuredOpenAI,
+      selectedModel: LOCAL_AGENT_MODEL,
+    })
+
+    // Then the panel renders the shared danger upgrade notice with expected version and stop guidance
+    expect(getByHook("ai-settings-provider-local-agent")).toHaveTextContent(
+      "Custom AgentNeeds an update",
+    )
+    const notice = getByHook("ai-settings-version-mismatch")
+    expect(notice).toHaveTextContent("Update required")
+    expect(notice).toHaveTextContent(EXPECTED_MCP_VERSION)
+    expect(notice).toHaveTextContent("Stop the process")
+    expect(notice).toHaveTextContent("previous flags")
   })
 })

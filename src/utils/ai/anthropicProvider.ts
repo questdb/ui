@@ -32,6 +32,7 @@ import {
   type ToolExecutionContext,
 } from "./shared"
 import { dispatchTool } from "../tools/dispatch"
+import { normalizeSql } from "../formatSql"
 import {
   createHeaderFilteredFetch,
   ANTHROPIC_ALLOWED_HEADERS,
@@ -338,6 +339,14 @@ async function handleToolCalls(
           type: "aborted",
           message: "Operation was cancelled",
         } as AiAssistantAPIError
+      }
+      if (
+        toolUse.name === "suggest_query" &&
+        !exec.is_error &&
+        toolContext?.suggestedSQL
+      ) {
+        const normalized = normalizeSql(toolContext.suggestedSQL)
+        if (normalized) streaming?.onSuggestedQuery?.(normalized)
       }
       streaming?.onToolResult?.({
         tool_call_id: toolUse.id,

@@ -1,7 +1,10 @@
 import type { AgentInfo } from "../../utils/localAgent/protocol"
 import type { MCPBridgeClientStatus } from "../../utils/mcp/MCPBridgeClient"
 import type { PendingPairAgent } from "../../utils/mcp/mcpBridgeStorage"
-import { normalizeAgentInfo } from "../../utils/mcp/pairValidation"
+import {
+  DEFAULT_AGENT_LABEL,
+  normalizeAgentInfo,
+} from "../../utils/mcp/pairValidation"
 import type { HelloAckMessage } from "../../utils/mcp/types"
 
 // The answer to a tool call arriving while awaiting explicit re-consent.
@@ -14,20 +17,23 @@ export const HANDSHAKE_NOT_READY_CALL_RESULT =
 
 // User-facing error shown when a chat-mode connection gets an empty hello_ack.
 export const CHAT_MODE_NOT_CONFIRMED_ERROR =
-  "The server did not confirm chat-agent mode. Run the connect command again in your terminal."
+  "The connection did not confirm a coding agent. Run the connect command again in your terminal."
+
+export type ConfirmedChatContract = { mode: "chat"; id: string; cwd: string }
 
 export type ConsentContract =
   | { mode: "mcp" }
+  | ConfirmedChatContract
   | {
       mode: "chat"
       // Null for a deep-link before the first hello_ack confirms an agent id.
-      id: string | null
+      id: null
+      // Null when a deep-link omitted mcp-agent (falling back to generic label).
+      label: string | null
       // Null when a deep-link omitted the workspace path so WorkspaceField was
-      // never shown. Once confirmed, holds the exact consented cwd string.
+      // never shown.
       cwd: string | null
     }
-
-export type ConfirmedChatContract = { mode: "chat"; id: string; cwd: string }
 
 type HelloAckDecision =
   | { kind: "accept_mcp" }
@@ -102,10 +108,20 @@ export const contractFromAgent = (
   agent: PendingPairAgent | undefined,
 ): ConsentContract => {
   if (!agent) return { mode: "mcp" }
+  if (agent.id !== undefined) {
+    return {
+      mode: "chat",
+      id: agent.id,
+      cwd: agent.cwd,
+    }
+  }
+  const label =
+    agent.label && agent.label !== DEFAULT_AGENT_LABEL ? agent.label : null
   return {
     mode: "chat",
-    id: agent.id ?? null,
-    cwd: agent.id !== undefined ? agent.cwd : agent.cwd || null,
+    id: null,
+    label,
+    cwd: agent.cwd || null,
   }
 }
 
@@ -124,7 +140,11 @@ export const evaluateHelloAck = (
   if (contract.cwd === null || contract.cwd !== ackAgent.cwd) {
     return { kind: "require_reconsent", agent: ackAgent }
   }
-  if (contract.id !== null && contract.id !== ackAgent.id) {
+  if (contract.id === null) {
+    if (contract.label === null || contract.label !== ackAgent.label) {
+      return { kind: "require_reconsent", agent: ackAgent }
+    }
+  } else if (contract.id !== ackAgent.id) {
     return { kind: "require_reconsent", agent: ackAgent }
   }
   return {

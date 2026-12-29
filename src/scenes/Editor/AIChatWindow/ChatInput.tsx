@@ -43,6 +43,10 @@ import {
   useLocalAgent,
   useLocalAgentChannel,
 } from "../../../utils/localAgent/LocalAgentContext"
+import {
+  escapeClaimOf,
+  useDrawerEscape,
+} from "../../../components/Drawer/escapeClaim"
 import { QuestionCard, type QuestionDrafts } from "./QuestionCard"
 import { LinkRequestCard } from "./LinkRequestCard"
 import {
@@ -552,6 +556,7 @@ export const ChatInput = forwardRef<ChatInputHandle, ChatInputProps>(
   ) => {
     const [input, setInput] = useState("")
     const inputContainerRef = useRef<HTMLDivElement>(null)
+    const inputWrapperRef = useRef<HTMLDivElement>(null)
     const textareaRef = useRef<HTMLTextAreaElement>(null)
     const restoreFocusAfterAnswer = useRef(false)
     const tables = useSelector(selectors.query.getTables)
@@ -1172,6 +1177,10 @@ export const ChatInput = forwardRef<ChatInputHandle, ChatInputProps>(
     )
 
     const hasHeader = hasContext || attachments.length > 0
+    const hasUnsentDraft = input.length > 0 || attachments.length > 0
+    useDrawerEscape(inputWrapperRef, () => {
+      textareaRef.current?.focus()
+    })
     const paddingRight = `${4.5 + (acceptsImages ? 4 : 0) + (showBoth ? 4 : 0)}rem`
     useLayoutEffect(() => {
       // The same draft can need more room after an attachment or a context change.
@@ -1324,7 +1333,11 @@ export const ChatInput = forwardRef<ChatInputHandle, ChatInputProps>(
               {!menuOpen && awaitedArgument && (
                 <CommandArgumentHint command={awaitedArgument} />
               )}
-              <InputWrapper $disabled={disabled}>
+              <InputWrapper
+                ref={inputWrapperRef}
+                $disabled={disabled}
+                {...escapeClaimOf(hasUnsentDraft)}
+              >
                 {hasContext && (
                   <ContextBadgeContainer>
                     <ContextBadge
@@ -1354,11 +1367,12 @@ export const ChatInput = forwardRef<ChatInputHandle, ChatInputProps>(
                     <ImageAttachments
                       images={attachments}
                       size={ATTACHMENT_SIZE}
-                      onRemove={(index) =>
+                      onRemove={(index) => {
                         setAttachments((current) =>
                           current.filter((_, i) => i !== index),
                         )
-                      }
+                        textareaRef.current?.focus()
+                      }}
                     />
                   </ComposerAttachments>
                 )}

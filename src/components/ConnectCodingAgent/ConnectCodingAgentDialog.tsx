@@ -5,6 +5,7 @@ import { ChatsCircleIcon } from "@phosphor-icons/react"
 import { AlertDialog } from "../AlertDialog"
 import { Overlay } from "../Overlay"
 import { Button } from "../Button"
+import { LoadingSpinner } from "../LoadingSpinner"
 import {
   Actions,
   Body,
@@ -41,6 +42,14 @@ import { trackEvent } from "../../modules/ConsoleEventTracker"
 import { ConsoleEvent } from "../../modules/ConsoleEventTracker/events"
 import { AGENT_VALUE } from "./copy"
 import { CommandChannelSwitch } from "./parts"
+
+const ConnectingRow = styled.div`
+  display: flex;
+  align-items: center;
+  gap: 0.8rem;
+  font-size: 1.3rem;
+  color: ${({ theme }) => theme.color.contentSecondary};
+`
 
 const Field = styled.div`
   display: flex;
@@ -99,7 +108,7 @@ export const ConnectCodingAgentDialog = ({
   // and workspace, as the footer and the settings do, whichever button
   // opened this dialog — unless the user chooses to connect a different one.
   const bridge = useMCPBridge()
-  const { pairedAgent, status } = bridge
+  const { pairedAgent, status, disconnect } = bridge
   const localAgent = useLocalAgent()
   const { label, chatLede, chatAction, inAnotherTab } = agentStatusOf(
     bridge,
@@ -163,7 +172,26 @@ export const ConnectCodingAgentDialog = ({
             </Description>
           </Hero>
 
-          {pairedAction !== null && (
+          {pairedAction === null ? (
+            <Body>
+              <ConnectingRow data-hook="connect-agent-connecting" role="status">
+                <LoadingSpinner size="16px" />
+                <span>{chatLede}</span>
+              </ConnectingRow>
+              {pairedAgent && (
+                <DisclosureToggle
+                  type="button"
+                  onClick={() => {
+                    disconnect()
+                    onOpenChange(false)
+                  }}
+                  data-hook="connect-agent-disconnect"
+                >
+                  Disconnect agent
+                </DisclosureToggle>
+              )}
+            </Body>
+          ) : (
             <Body>
               <Field>
                 {pairedAction === "retry" ? (

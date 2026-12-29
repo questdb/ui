@@ -4,6 +4,8 @@ import {
   AgentRestartInstructions,
   RetryAgentButton,
 } from "../../scenes/Footer/MCPBridgeStatus/ChatAgentPopover"
+import { AgentUpgradeNotice } from "../../scenes/Footer/MCPBridgeStatus/AgentUpgradeNotice"
+import { StatusRow } from "../../scenes/Footer/MCPBridgeStatus/popoverParts"
 import {
   backToAgentLabel,
   type AgentStatus,
@@ -65,6 +67,10 @@ const FieldLabel = styled.span`
   color: ${({ theme }) => theme.color.contentSecondary};
 `
 
+const UpgradeStatusRow = styled(StatusRow)`
+  border-radius: 0.6rem;
+`
+
 const SwitchAgentButton = styled(TextButton)`
   align-self: flex-start;
   font-size: 1.3rem;
@@ -77,13 +83,15 @@ const trackCopy = () =>
 type ConnectAgentSettingsPanelProps = {
   pairedAgent: PendingPairAgent | null
   agentStatus: AgentStatus
+  onBeforeRetry?: () => void
 }
 
 export const ConnectAgentSettingsPanel = ({
   pairedAgent,
   agentStatus,
+  onBeforeRetry,
 }: ConnectAgentSettingsPanelProps) => {
-  const { mcpClient } = useMCPBridge()
+  const { mcpClient, versionMismatch } = useMCPBridge()
   const [connectAnother, setConnectAnother] = useState(false)
   const { label, chatLede, chatAction, inAnotherTab } = agentStatus
 
@@ -100,8 +108,21 @@ export const ConnectAgentSettingsPanel = ({
         </Intro>
         {chatAction !== null && pairedAgent && (
           <>
-            {chatAction === "retry" ? (
-              <RetryAgentButton />
+            {versionMismatch === "major" ? (
+              <UpgradeStatusRow
+                $tone="danger"
+                data-hook="ai-settings-version-mismatch"
+                role="alert"
+              >
+                <AgentUpgradeNotice
+                  severity="major"
+                  agentLabel={pairedAgent.label}
+                  agentId={pairedAgent.id ?? null}
+                  workspace={pairedAgent.cwd}
+                />
+              </UpgradeStatusRow>
+            ) : chatAction === "retry" ? (
+              <RetryAgentButton onBeforeRetry={onBeforeRetry} />
             ) : (
               <Field>
                 <AgentRestartInstructions

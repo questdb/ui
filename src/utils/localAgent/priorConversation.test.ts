@@ -11,6 +11,7 @@ import { READ_CONTEXT_WITHHELD } from "../tools/agentReadPolicy"
 import {
   INCOMPLETE_REPLY_NOTE,
   MAX_HISTORY_CHARS,
+  MAX_PROMPT_CHARS,
   priorConversationFor,
   titleFromMessage,
   withReceipt,
@@ -144,6 +145,125 @@ describe("priorConversationFor", () => {
       INCOMPLETE_REPLY_NOTE,
     ])
     expect(lines[3].length).toBeGreaterThan(MAX_HISTORY_CHARS - 100)
+  })
+
+  it("clamps answered history and restore prompts within the 1M wire limit", () => {
+    // Given unseen answered history and a large prompt near the 1M wire cap
+    const history = Array.from({ length: 10 }, (_, i) =>
+      message({
+        role: i % 2 === 0 ? "user" : "assistant",
+        content: `turn-${i}-${"a".repeat(12_000)}`,
+      }),
+    )
+    const promptChars = 950_000
+
+    // When building handover and restored-session priors
+    const handover = priorConversationFor(
+      history,
+      "session-a",
+      fullAccess,
+      "SELECT 1;",
+      false,
+      { promptChars },
+    )
+    const restored = priorConversationFor(
+      receivedBy("session-a", history),
+      "session-a",
+      fullAccess,
+      "SELECT 1;",
+      true,
+      { promptChars },
+    )
+
+    // Then the combined wire payload never exceeds MAX_PROMPT_CHARS
+    expect(handover.text).toBeTruthy()
+    expect(handover.text!.length + 2 + promptChars).toBeLessThanOrEqual(
+      MAX_PROMPT_CHARS,
+    )
+    expect(handover.text).toContain("earlier messages are not included.")
+    expect(restored.text).toBeTruthy()
+    expect(restored.text!.length + 2 + promptChars).toBeLessThanOrEqual(
+      MAX_PROMPT_CHARS,
+    )
+  })
+
+  it("defers unseen history without marking it covered when a prompt leaves no wrapper room", () => {
+    // Given unseen history and a prompt that consumes almost the entire 1M wire limit
+    const history = [
+      message({ role: "user", content: "Older question" }),
+      message({ role: "assistant", content: "Older answer" }),
+    ]
+    const promptChars = MAX_PROMPT_CHARS - 10
+
+    // When building prior context
+    const prior = priorConversationFor(
+      history,
+      "session-a",
+      fullAccess,
+      undefined,
+      false,
+      { promptChars },
+    )
+
+    // Then no prefix overflows the wire limit and unseen messages remain uncovered
+    expect(prior.text).toBeNull()
+    expect(prior.messageIds).toEqual([])
+    expect(prior.coverage.size).toBe(0)
+  })
+
+  it("keeps mixed summary, SQL, undelivered, answered, and withheld text under the 1M wire cap", () => {
+    // Given every section present alongside a large prompt
+    const summary = "s".repeat(20_000)
+    const history = [
+      message({
+        role: "user",
+        hideFromUI: true,
+        content: buildContinuationPrompt(summary),
+        readAccess: "restricted",
+        schemaAccess: "restricted",
+      }),
+      message({
+        role: "assistant",
+        content: "r".repeat(40_000),
+        readAccess: "restricted",
+        schemaAccess: "restricted",
+      }),
+      message({
+        role: "user",
+        content: "u".repeat(30_000),
+        addressedToLocalAgentSessionId: "session-a",
+        receivedBy: [],
+        readAccess: "restricted",
+        schemaAccess: "restricted",
+      }),
+      message({
+        role: "assistant",
+        content: "secret",
+        readAccess: "granted",
+        schemaAccess: "granted",
+      }),
+    ]
+    const promptChars = 945_000
+
+    // When building prior context without Read permission
+    const prior = priorConversationFor(
+      history,
+      "session-a",
+      schemaOnly,
+      {
+        sql: "SELECT 1;",
+        readAccess: "restricted",
+        schemaAccess: "restricted",
+      },
+      false,
+      { promptChars },
+    )
+
+    // Then total wire length stays within MAX_PROMPT_CHARS
+    expect(prior.text).toBeTruthy()
+    expect(prior.text!.length + 2 + promptChars).toBeLessThanOrEqual(
+      MAX_PROMPT_CHARS,
+    )
   })
 
   it("makes the live query authoritative over accepted and rejected historical SQL", () => {

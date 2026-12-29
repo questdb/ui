@@ -270,6 +270,28 @@ describe("connecting a coding agent", () => {
       "Connecting to Claude Code on your computer.",
     )
     expect(within(dialog).queryByRole("code")).not.toBeInTheDocument()
+    expect(getByHook("connect-agent-connecting")).toBeVisible()
+    expect(getByHook("connect-agent-disconnect")).toBeVisible()
+  })
+
+  it("hides the ModelPicker connect invite while a paired chat agent is reconnecting", async () => {
+    // Given an API model configured alongside a reconnecting paired chat agent
+    modelServer()
+    offlineBridge.status = "reconnecting"
+    offlineBridge.pairedAgent = {
+      id: "claude",
+      label: "Claude Code",
+      cwd: "/tmp/work",
+    }
+    renderAISettings(undefined, configuredOpenAI)
+
+    // When opening the model picker
+    await userEvent.click(getByHook("chat-model-picker"))
+
+    // Then the connect invite is hidden so users cannot open a dead-end dialog
+    expect(
+      queryByHook("chat-model-picker-agent-invite"),
+    ).not.toBeInTheDocument()
   })
 
   it("auto-closes when the bridge transitions to connected while open", () => {
