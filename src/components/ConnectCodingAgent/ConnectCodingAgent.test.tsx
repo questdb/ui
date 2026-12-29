@@ -386,4 +386,27 @@ describe("connecting a coding agent", () => {
       expect(notice).toHaveTextContent(expectedText)
     },
   )
+
+  it("lets preset major-mismatch users switch to the standalone node command from Having trouble", async () => {
+    // Given a paired preset chat agent rejected with a major version mismatch
+    offlineBridge.status = "disconnected"
+    offlineBridge.versionMismatch = "major"
+    offlineBridge.pairedAgent = {
+      id: "claude",
+      label: "Claude Code",
+      cwd: "/tmp/work",
+    }
+    renderComponent(
+      <ConnectCodingAgentDialog open onOpenChange={vi.fn()} chatAgent={null} />,
+    )
+
+    // When opening Having trouble and toggling to the standalone node command
+    await userEvent.click(getByHook("connect-agent-troubles-toggle"))
+    await userEvent.click(getByHook("connect-agent-channel-switch"))
+
+    // Then the upgrade notice switches to the standalone node command with agent and workspace preserved
+    expect(getByHook("connect-agent-version-mismatch")).toHaveTextContent(
+      `node mcp-server-questdb-${EXPECTED_MCP_VERSION}.mjs connect ${thisConsole()} --agent claude --workspace "/tmp/work"`,
+    )
+  })
 })

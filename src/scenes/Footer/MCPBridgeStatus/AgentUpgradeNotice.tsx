@@ -9,6 +9,7 @@ import {
 import {
   restartCommandOf,
   consoleUrlOf,
+  type CommandChannel,
 } from "../../../components/ConnectCodingAgent/connectCommand"
 import { CopyableCommand } from "./CopyableCommand"
 import { chatAgentOf } from "../../../utils/localAgent/chatAgents"
@@ -41,11 +42,13 @@ export const AgentUpgradeNotice = ({
   agentLabel,
   agentId = null,
   workspace,
+  channel = "npx",
 }: {
   severity: BridgeVersionMismatch
   agentLabel: string
   agentId?: string | null
   workspace: string | null
+  channel?: CommandChannel
 }) => {
   // A custom agent (--agent-command) has no preset: no command runs it.
   const preset = chatAgentOf({ id: agentId ?? undefined, label: agentLabel })
@@ -53,6 +56,7 @@ export const AgentUpgradeNotice = ({
     consoleUrlOf(window.location),
     preset,
     workspace,
+    channel,
   )
   return (
     <>
