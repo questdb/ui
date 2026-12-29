@@ -1063,6 +1063,13 @@ const AIChatWindow: React.FC = () => {
 
   const getRetryDisabledReason = (request: ConversationMessage) => {
     if (unavailableReason) return unavailableReason
+    if (
+      (request.displayType === "schema_explain_request" ||
+        request.displayType === "health_issue_request") &&
+      !hasSchemaAccess
+    ) {
+      return "Enable schema access before retrying."
+    }
     const usesLocalAgent = currentModel === LOCAL_AGENT_MODEL
     if (usesLocalAgent && !localAgentTransportReady)
       return "Waiting for your agent"

@@ -333,7 +333,8 @@ export const dispatchApplyNotebookState = async (
   validateSql: (sql: string) => Promise<ValidateQueryResult>,
   signal: AbortSignal | undefined,
   toolContext: ToolExecutionContext | undefined,
-  resolvePermissions = () => perms,
+  resolvePermissions: () => Permissions,
+  onCommitted: (bufferId: number) => void,
 ): Promise<{ content: string; is_error?: boolean }> => {
   const {
     buffer_id,
@@ -746,6 +747,7 @@ export const dispatchApplyNotebookState = async (
         }),
       signal,
     )
+    onCommitted(buffer_id)
     if (request.notebookMode && request.notebookMode !== modeBefore) {
       void trackEvent(ConsoleEvent.NOTEBOOK_MODE_CHANGE, {
         notebookId: buffer_id,

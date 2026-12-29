@@ -88,10 +88,40 @@ const REFUSALS_FOR_USER: [code: string, text: string][] = [
   ["STATE_NOT_FETCHED:", "Not done: the notebook had not been read first."],
 ]
 const RE_SYNC_INSTRUCTION = /\s*Call get_\w+ (?:to|first) [\s\S]*$/
+const PERMISSION_LABELS: Record<string, string> = {
+  grantSchemaAccess: "Schema access",
+  read: "Read",
+  write: "Write",
+}
+const NEXT_TURN_GRANT_RE =
+  /\s*The '(grantSchemaAccess|read|write)' permission is granted, but it starts with the user's next message\.?$/
 
-const forUser = (detail: string): string =>
-  REFUSALS_FOR_USER.find(([code]) => detail.startsWith(code))?.[1] ??
-  detail.replace(RE_SYNC_INSTRUCTION, "")
+const permissionDenialForUser = (detail: string): string => {
+  const nextTurnMatch = NEXT_TURN_GRANT_RE.exec(detail)
+  const base = nextTurnMatch ? detail.slice(0, nextTurnMatch.index) : detail
+  const permissionMatch = /'(grantSchemaAccess|read|write)'/.exec(base)
+  const label = permissionMatch
+    ? PERMISSION_LABELS[permissionMatch[1]]
+    : base.includes("Read permission")
+      ? "Read"
+      : null
+  const reason = label
+    ? `Not allowed: ${label} permission is off.`
+    : "Not allowed: missing required permission."
+  if (!nextTurnMatch) return reason
+  const nextLabel = PERMISSION_LABELS[nextTurnMatch[1]]
+  return `${reason} ${nextLabel} permission starts with your next message.`
+}
+
+const forUser = (detail: string): string => {
+  if (detail.startsWith("PERMISSION_DENIED:")) {
+    return permissionDenialForUser(detail)
+  }
+  return (
+    REFUSALS_FOR_USER.find(([code]) => detail.startsWith(code))?.[1] ??
+    detail.replace(RE_SYNC_INSTRUCTION, "")
+  )
+}
 
 // The short reason a failed tool result gives, for the user. Tools return
 // either plain text or JSON with a message.

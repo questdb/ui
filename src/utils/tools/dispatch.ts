@@ -1729,6 +1729,7 @@ const dispatchToolInner = async (
           signal,
           toolContext,
           resolvePermissions,
+          onCommitted,
         )
       }
 
@@ -1894,10 +1895,8 @@ export const dispatchTool = async (
   // only reads its source; it doesn't change that buffer.
   const signalsEdit =
     requiresFreshNotebookRead(toolName) && !createsNotebook(toolName)
-  let signaled = false
   const onCommitted = (bufferId: number) => {
     if (!signalsEdit) return
-    signaled = true
     signalNotebookMutation(bufferId, localConversationId)
   }
   let result: ToolOutcome
@@ -1915,11 +1914,6 @@ export const dispatchTool = async (
     )
   } finally {
     signal?.removeEventListener("abort", closeCutOffStep)
-  }
-  // apply_notebook_state commits outside the transitions above.
-  if (signalsEdit && !signaled && !result.is_error) {
-    const bufferId = notebookBufferIdOf(input)
-    if (bufferId !== null) signalNotebookMutation(bufferId, localConversationId)
   }
   const { missing, ...out }: ToolOutcome =
     initial.read && !effective().read ? readDenied() : result

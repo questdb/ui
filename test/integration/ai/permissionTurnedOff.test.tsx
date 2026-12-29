@@ -7,6 +7,7 @@ import {
   openChat,
   queryByHook,
   renderChat,
+  seedChat,
   sendMessage,
   settingsWithRead,
 } from "./support/chatHarness"
@@ -160,3 +161,47 @@ it.each([
     )
   },
 )
+
+it("disables Retry for schema-required requests while Schema access is off", async () => {
+  // Given a failed Explain Schema turn with Schema access turned off
+  await seedChat("Explain trades", {
+    messages: [
+      {
+        id: "u-schema",
+        role: "user",
+        content: "Explain schema of trades",
+        displayType: "schema_explain_request",
+        displaySchemaData: {
+          tableName: "trades",
+          kind: "table",
+        },
+        timestamp: 1,
+      },
+      {
+        id: "a-schema",
+        role: "assistant",
+        content: "",
+        error: "Schema access was turned off. Enable schema access to retry.",
+        timestamp: 2,
+      },
+    ],
+  })
+  const settings = settingsWithRead()
+  settings.providers.openai!.grantSchemaAccess = false
+  settings.providers.openai!.read = false
+  renderChat("openai", undefined, settings)
+
+  // When the user opens the chat
+  await openChat()
+
+  // Then Retry is disabled with schema-access guidance until Schema access is turned back on
+  const retry = await waitFor(() => getByHook("retry-button"))
+  expect(retry).toBeDisabled()
+  expect(retry).toHaveAttribute(
+    "title",
+    "Enable schema access before retrying.",
+  )
+
+  await savePermissions({ grantSchemaAccess: true, read: false })
+  await waitFor(() => expect(getByHook("retry-button")).toBeEnabled())
+})

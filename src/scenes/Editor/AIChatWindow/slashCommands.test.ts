@@ -178,6 +178,27 @@ describe("the command being typed", () => {
     ])
   })
 
+  it("matches aliased setting commands like /thinking and /reasoning_effort in autocomplete", () => {
+    // Given an agent whose effort option uses an alias and Pi's /thinking command
+    const config: AgentConfig = {
+      model: null,
+      effort: setting("reasoning_effort", ["low", "high"]),
+    }
+    const commands = availableCommands(piCommands, true, config)
+
+    // When the user types a prefix of /thinking or /reasoning_effort
+    // Then /effort appears in autocomplete
+    expect(matchingCommands(commands, "thi").map((c) => c.name)).toEqual([
+      "effort",
+    ])
+    expect(matchingCommands(commands, "reas").map((c) => c.name)).toEqual([
+      "effort",
+    ])
+    expect(matchingCommands(commands, "THINK").map((c) => c.name)).toEqual([
+      "effort",
+    ])
+  })
+
   it("runs only as a known command, so a path is still a message", () => {
     const commands = availableCommands(agentCommands, true, null)
     expect(parseCommand("/model gpt-5 mini", commands)).toMatchObject({

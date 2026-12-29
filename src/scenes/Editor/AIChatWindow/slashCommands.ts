@@ -94,18 +94,23 @@ export const availableCommands = (
 export const typedCommandQuery = (input: string): string | null =>
   /^\/([\w:.-]*)$/.exec(input.trimStart())?.[1] ?? null
 
+const commandTerms = (command: SlashCommand): string[] => [
+  command.name.toLowerCase(),
+  ...(command.aliases ?? []),
+]
+
 export const matchingCommands = (
   commands: SlashCommand[],
   query: string,
 ): SlashCommand[] => {
   const typed = query.toLowerCase()
   const starts = commands.filter((command) =>
-    command.name.toLowerCase().startsWith(typed),
+    commandTerms(command).some((term) => term.startsWith(typed)),
   )
   const contains = commands.filter(
     (command) =>
-      !command.name.toLowerCase().startsWith(typed) &&
-      command.name.toLowerCase().includes(typed),
+      !commandTerms(command).some((term) => term.startsWith(typed)) &&
+      commandTerms(command).some((term) => term.includes(typed)),
   )
   return [...starts, ...contains]
 }

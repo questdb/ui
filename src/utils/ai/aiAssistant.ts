@@ -456,7 +456,8 @@ export type AIOperation =
   | "health_issue"
 
 // Why an answer ends when the user takes back what its prompt used.
-const SCHEMA_ACCESS_OFF = "Schema access was turned off. Retry the request."
+export const SCHEMA_ACCESS_OFF =
+  "Schema access was turned off. Retry the request."
 const READ_OFF = "Read permission was turned off. Retry the request."
 
 // Removed settings, or a removed provider, are not a permission turned off.

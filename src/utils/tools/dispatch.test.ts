@@ -396,7 +396,7 @@ describe("agent Read projection", () => {
     expect(setStatus).toHaveBeenLastCalledWith(
       AIOperationStatus.ValidatingQuery,
       expect.objectContaining({
-        failed: `PERMISSION_DENIED: ${READ_DETAILS_WITHHELD}`,
+        failed: "Not allowed: Read permission is off.",
       }),
     )
   })

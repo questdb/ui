@@ -44,6 +44,7 @@ import {
 } from "../notebooks/notebookFreshness"
 import type { ToolCall } from "./index"
 import {
+  SCHEMA_ACCESS_OFF,
   continueConversation,
   createModelToolsClient,
   isAiAssistantError,
@@ -1670,11 +1671,25 @@ export async function executeAIFlow(
             abortSignal,
           })
 
+    const isSchemaRequiredRequest =
+      userMsg.displayType === "schema_explain_request" ||
+      userMsg.displayType === "health_issue_request"
+    const normalizedResult =
+      isSchemaRequiredRequest &&
+      isAiAssistantError(result) &&
+      result.message === SCHEMA_ACCESS_OFF
+        ? {
+            ...result,
+            message:
+              "Schema access was turned off. Enable schema access to retry.",
+          }
+        : result
+
     const flowResult =
       cancellationResult ??
       processResult({
         type: config.type,
-        response: result,
+        response: normalizedResult,
         conversationId,
         anchorMessageId,
         streamingAssistantMessageId,

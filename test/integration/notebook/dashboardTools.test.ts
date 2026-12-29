@@ -2695,4 +2695,89 @@ describe("dispatchTool — dashboard tools", () => {
       clearRenderReport(1, "w")
     }
   })
+
+  it("signals notebook freshness immediately after apply_notebook_state commits even if post-commit read fails", async () => {
+    // Given an unmounted background notebook read by two distinct conversations
+    await db.buffers.put({
+      id: 2,
+      label: "Background NB",
+      value: "",
+      position: 1,
+      notebookViewState: {
+        cells: [cell("c1", "SELECT 1")],
+      },
+    })
+    const convA = createNotebookFreshness(undefined, "conv-a")
+    const convB = createNotebookFreshness(undefined, "conv-b")
+    await dispatchTool(
+      "get_notebook_state",
+      { buffer_id: 2 },
+      makeClient(),
+      noopStatus,
+      ALL_GRANTED,
+      dqlValidator,
+      undefined,
+      { notebookFreshness: convA },
+      "conv-a",
+    )
+    await dispatchTool(
+      "get_notebook_state",
+      { buffer_id: 2 },
+      makeClient(),
+      noopStatus,
+      ALL_GRANTED,
+      dqlValidator,
+      undefined,
+      { notebookFreshness: convB },
+      "conv-b",
+    )
+    expect(convA.assertFresh(2)).toBe("fresh")
+
+    // When convB commits apply_notebook_state and the post-commit readBasics() fails transiently
+    let committed = false
+    const origUpdate = db.buffers.update.bind(db.buffers)
+    const origGet = db.buffers.get.bind(db.buffers)
+    const updateSpy = vi
+      .spyOn(db.buffers, "update")
+      .mockImplementation((...args) =>
+        origUpdate(...args).then((res) => {
+          committed = true
+          return res
+        }),
+      )
+    const getSpy = vi.spyOn(db.buffers, "get").mockImplementation((...args) => {
+      if (committed) {
+        getSpy.mockRestore()
+        return origGet(...args).then(() => {
+          throw new Error("transient post-commit read error")
+        })
+      }
+      return origGet(...args)
+    })
+
+    try {
+      const outcome = await dispatchTool(
+        "apply_notebook_state",
+        {
+          buffer_id: 2,
+          cells: [{ id: "c1", value: "SELECT 2" }],
+        },
+        makeClient(),
+        noopStatus,
+        ALL_GRANTED,
+        dqlValidator,
+        undefined,
+        { notebookFreshness: convB },
+        "conv-b",
+      )
+
+      // Then the post-commit error is reported, yet convA's freshness is invalidated while convB stays fresh
+      expect(outcome.is_error).toBe(true)
+      expect(convA.assertFresh(2)).toBe("not_fetched")
+      expect(convB.assertFresh(2)).toBe("fresh")
+    } finally {
+      updateSpy.mockRestore()
+      getSpy.mockRestore()
+    }
+  })
 })
