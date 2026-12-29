@@ -176,9 +176,11 @@ describe("Hourly usage telemetry", () => {
       expect(checks).toBe(4)
       expect(new Set(parameterReads)).toEqual(
         new Set([
-          "SELECT property_path, value FROM (SHOW PARAMETERS) WHERE property_path IN ('cairo.sql.copy.root', 'cairo.system.table.prefix', 'telemetry.disable.completely')",
+          "SELECT property_path, value FROM (SHOW PARAMETERS) WHERE property_path IN ('cairo.sql.copy.root', 'cairo.system.table.prefix', 'telemetry.disable.completely', 'telemetry.enabled')",
         ]),
       )
+      expect(store.getState().telemetry.config?.enabled).toBe(false)
+      expect(store.getState().telemetry.disableReason).toBe("disabled")
       expect(reports).toBe(5)
       expect(store.getState().telemetry).not.toHaveProperty("remoteConfig")
       expect(windows).toHaveLength(4)

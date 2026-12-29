@@ -21,6 +21,7 @@ import { darkTheme } from "../../../src/theme"
 import { parameterResponse } from "../../../src/test/serverParameters"
 import rootReducer from "../../../src/store/reducers"
 import rootEpic from "../../../src/store/epics"
+import actions from "../../../src/store/actions"
 import selectors from "../../../src/store/selectors"
 import { SettingsProvider } from "../../../src/providers/SettingsProvider"
 import { QuestProvider } from "../../../src/providers/QuestProvider"
@@ -112,7 +113,7 @@ describe("Authenticated telemetry startup", () => {
             const sql = url.searchParams.get("query")
             if (sql === "SELECT 1") await authentication
             if (sql?.includes("SHOW PARAMETERS"))
-              return parameterResponse(completelyOff)
+              return parameterResponse(completelyOff, "sys.", enabled)
             if (sql === "telemetry_config limit -1")
               return Response.json({
                 columns: ["id", "enabled", "version", "os", "package"].map(
@@ -205,6 +206,9 @@ describe("Authenticated telemetry startup", () => {
         ).toEqual([])
         expect(parameterReads()).toHaveLength(1)
         expect(store.getState().telemetry.config).toBeUndefined()
+        expect(store.getState().telemetry.disableReason).toBe(
+          enabled ? "disabledCompletely" : "disabled",
+        )
         return
       }
       await vi.waitFor(() =>
@@ -267,4 +271,76 @@ describe("Authenticated telemetry startup", () => {
       }
     })
   }
+
+  it("does not run ConsoleEventTracker SQL before authCheckFinished when QuestProvider remounts with cached telemetry config", async () => {
+    // Given a Redux store that still holds an enabled telemetry config while SELECT 1 is pending
+    const sqlQueries: string[] = []
+    let finishAuth!: () => void
+    const authGate = new Promise<void>((resolve) => {
+      finishAuth = resolve
+    })
+    vi.stubGlobal(
+      "fetch",
+      vi.fn(async (input: string) => {
+        const url = new URL(input, location.href)
+        if (url.pathname === "/settings") {
+          return Response.json({
+            config: {
+              "release.type": "OSS",
+              "acl.enabled": true,
+              "acl.basic.auth.realm.enabled": false,
+            },
+          })
+        }
+        if (url.pathname === "/warnings") return Response.json([])
+        if (url.pathname === "/assets/console-configuration.json")
+          return Response.json({})
+        if (url.pathname === "/exec") {
+          const sql = url.searchParams.get("query") ?? ""
+          sqlQueries.push(sql)
+          if (sql === "SELECT 1") await authGate
+          if (sql.includes("SHOW PARAMETERS")) return parameterResponse()
+          return Response.json({
+            columns: [{ name: "x", type: "LONG" }],
+            dataset: [[1]],
+            count: 1,
+          })
+        }
+        return Response.json({})
+      }),
+    )
+
+    const store = createStore(rootReducer)
+    store.dispatch(
+      actions.telemetry.setConfig({
+        id: "stale-id",
+        enabled: true,
+        version: "1.0.0",
+        os: "linux",
+        package: "docker",
+        instance_name: "",
+        instance_type: "",
+        instance_desc: "",
+      }),
+    )
+
+    // When QuestProvider mounts while SELECT 1 has not resolved yet
+    render(
+      <ThemeProvider theme={darkTheme}>
+        <Provider store={store}>
+          <SettingsProvider>
+            <QuestProvider>
+              <ConfigConsumer />
+            </QuestProvider>
+          </SettingsProvider>
+        </Provider>
+      </ThemeProvider>,
+    )
+
+    await vi.waitFor(() => expect(sqlQueries).toContain("SELECT 1"))
+
+    // Then ConsoleEventTracker has not fired telemetry_config or SHOW PARAMETERS yet
+    expect(sqlQueries).toEqual(["SELECT 1"])
+    act(() => finishAuth())
+  })
 })

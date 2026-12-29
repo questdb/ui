@@ -1,8 +1,35 @@
 import { TelemetryTable } from "../consts"
-import type { TelemetryConfigShape } from "../store/Telemetry/types"
+import type {
+  TelemetryConfigShape,
+  TelemetryDisableReason,
+} from "../store/Telemetry/types"
 import { Type, type Options } from "./questdb/types"
 import { getServerParameters } from "./questdb/serverParameters"
 import type { Client } from "./questdb/client"
+
+export type TelemetryConfigReadResult =
+  | {
+      config: TelemetryConfigShape
+      walTable?: string
+      disabledCompletely: false
+      telemetryEnabled: boolean
+    }
+  | {
+      config: undefined
+      walTable: undefined
+      disabledCompletely: true
+      telemetryEnabled: boolean
+    }
+
+export const getTelemetryDisableReason = (
+  result: TelemetryConfigReadResult,
+): TelemetryDisableReason | undefined => {
+  if (result.config?.enabled) return undefined
+  if (result.disabledCompletely && result.telemetryEnabled) {
+    return "disabledCompletely"
+  }
+  return "disabled"
+}
 
 // Housekeeping must not renew an idle login or count as user execution.
 export const TELEMETRY_QUERY_OPTIONS = {
@@ -36,18 +63,33 @@ export const reportTelemetryDelivered = (quest: Pick<Client, "queryRaw">) => {
 export const readTelemetryConfig = async (
   quest: Pick<Client, "query">,
   options: Options = TELEMETRY_QUERY_OPTIONS,
-) => {
-  const [result, parameters] = await Promise.all([
+): Promise<TelemetryConfigReadResult> => {
+  const [configResult, parametersResult] = await Promise.allSettled([
     quest.query<TelemetryConfigShape>(
       `${TelemetryTable.CONFIG} limit -1`,
       options,
     ),
     getServerParameters(quest, options),
   ])
+  if (parametersResult.status === "rejected") {
+    throw parametersResult.reason
+  }
+  const parameters = parametersResult.value
   const disabled = parameters.disableCompletely
   // Like the server (Boolean.parseBoolean), read any value but "true" as false.
   // A missing or ambiguous value still cannot grant permission.
-  if (disabled?.toLowerCase() === "true") return
+  if (disabled?.toLowerCase() === "true") {
+    return {
+      config: undefined,
+      walTable: undefined,
+      disabledCompletely: true,
+      telemetryEnabled: parameters.telemetryEnabled?.toLowerCase() === "true",
+    }
+  }
+  if (configResult.status === "rejected") {
+    throw configResult.reason
+  }
+  const result = configResult.value
   if (
     typeof disabled !== "string" ||
     result.type !== Type.DQL ||
@@ -65,5 +107,10 @@ export const readTelemetryConfig = async (
     typeof prefix === "string" && !prefix.includes('"')
       ? `${prefix}telemetry_wal`
       : undefined
-  return { config: result.data[0], walTable }
+  return {
+    config: result.data[0],
+    walTable,
+    disabledCompletely: false,
+    telemetryEnabled: result.data[0].enabled,
+  }
 }

@@ -6,7 +6,7 @@ type QueryClient = Pick<Client, "query">
 
 const fetchParameters = async (quest: QueryClient, options: Options) => {
   const result = await quest.query<Pick<Parameter, "property_path" | "value">>(
-    "SELECT property_path, value FROM (SHOW PARAMETERS) WHERE property_path IN ('cairo.sql.copy.root', 'cairo.system.table.prefix', 'telemetry.disable.completely')",
+    "SELECT property_path, value FROM (SHOW PARAMETERS) WHERE property_path IN ('cairo.sql.copy.root', 'cairo.system.table.prefix', 'telemetry.disable.completely', 'telemetry.enabled')",
     options,
   )
   if (result.type !== Type.DQL || result.count !== result.data.length)
@@ -21,12 +21,14 @@ const fetchParameters = async (quest: QueryClient, options: Options) => {
     copyEnabled: typeof root === "string" && root !== "null",
     systemTablePrefix: valueOf("cairo.system.table.prefix"),
     disableCompletely: valueOf("telemetry.disable.completely"),
+    telemetryEnabled: valueOf("telemetry.enabled"),
   }
 }
 
 type ParameterState = {
   sessionId: number
   request?: ReturnType<typeof fetchParameters>
+  noRefreshRequest?: ReturnType<typeof fetchParameters>
   copyEnabled?: boolean
 }
 
@@ -40,20 +42,43 @@ const stateFor = (quest: QueryClient): ParameterState => {
   return state
 }
 
+export const resetServerParameters = (quest: QueryClient) => {
+  states.delete(quest)
+}
+
 export const getServerParameters = (quest: QueryClient, options: Options) => {
   const state = stateFor(quest)
-  state.request ??= fetchParameters(quest, options)
-    .then((parameters) => {
-      state.copyEnabled = parameters.copyEnabled
-      return parameters
-    })
-    .finally(() => {
-      state.request = undefined
-    })
-  return state.request
+  const requestKey =
+    options.refreshAuth === false ? "noRefreshRequest" : "request"
+  if (!state[requestKey]) {
+    if (requestKey === "request") {
+      state.copyEnabled = undefined
+    }
+    const pending = fetchParameters(quest, options)
+      .then((parameters) => {
+        if (states.get(quest) === state) {
+          state.copyEnabled = parameters.copyEnabled
+        }
+        return parameters
+      })
+      .finally(() => {
+        if (state[requestKey] === pending) {
+          state[requestKey] = undefined
+        }
+      })
+    state[requestKey] = pending
+  }
+  return state[requestKey]
 }
 
 // CSV can mount after startup. Only reuse its hint, never permission or prefix.
-export const getCopyEnabled = async (quest: QueryClient) =>
-  stateFor(quest).copyEnabled ??
-  (await getServerParameters(quest, { background: true })).copyEnabled
+export const getCopyEnabled = async (quest: QueryClient) => {
+  const state = stateFor(quest)
+  if (state.request) {
+    return (await state.request).copyEnabled
+  }
+  if (state.copyEnabled !== undefined) {
+    return state.copyEnabled
+  }
+  return (await getServerParameters(quest, { background: true })).copyEnabled
+}

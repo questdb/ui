@@ -1,6 +1,8 @@
 import { authSessionState } from "../modules/OAuth2/authSessionState"
+import { stop as stopConsoleEvents } from "../modules/ConsoleEventTracker"
 import queryActions from "./Query/actions"
-import type { QueryAction } from "../types"
+import telemetryActions from "./Telemetry/actions"
+import type { QueryAction, TelemetryAction } from "../types"
 
 // The store outlives the console: signing in again with a password remounts
 // it in the same document. When the session ends, clear what its login read,
@@ -11,12 +13,14 @@ import type { QueryAction } from "../types"
 // the page discards the store anyway, and keeps the console on screen until
 // then: clearing it first would only blank the console before the reload.
 export const clearLoginDataOnSessionEnd = (
-  dispatch: (action: QueryAction) => void,
+  dispatch: (action: QueryAction | TelemetryAction) => void,
 ) =>
   authSessionState.onEnd((options) => {
     if (options?.reload) return
+    stopConsoleEvents()
     dispatch(queryActions.setResult(undefined))
     dispatch(queryActions.clearQueryExecutions())
     dispatch(queryActions.setTables([]))
     dispatch(queryActions.setColumns([]))
+    dispatch(telemetryActions.setConfig(undefined))
   })

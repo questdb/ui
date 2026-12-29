@@ -22,12 +22,18 @@
  *
  ******************************************************************************/
 
-import { TelemetryConfigShape, StoreShape } from "types"
+import { TelemetryConfigShape, TelemetryDisableReason, StoreShape } from "types"
 
 const getConfig: (store: StoreShape) => TelemetryConfigShape | undefined = (
   store,
 ) => store.telemetry.config
 
+const getDisableReason: (
+  store: StoreShape,
+) => TelemetryDisableReason | undefined = (store) =>
+  store.telemetry.disableReason
+
 export default {
   getConfig,
+  getDisableReason,
 }

@@ -33,13 +33,17 @@ export type TelemetryConfigShape = Readonly<{
   instance_desc: string
 }>
 
+export type TelemetryDisableReason = "disabled" | "disabledCompletely"
+
 export type TelemetryStateShape = Readonly<{
   config?: TelemetryConfigShape
+  disableReason?: TelemetryDisableReason
 }>
 
 export enum TelemetryAT {
   START = "TELEMETRY/START",
   SET_CONFIG = "TELEMETRY/SET_CONFIG",
+  SYNC_CONFIG = "TELEMETRY/SYNC_CONFIG",
 }
 
 export type StartAction = Readonly<{
@@ -49,7 +53,17 @@ export type StartAction = Readonly<{
 export type SetTelemetryConfigAction = Readonly<{
   payload: TelemetryConfigShape | undefined
   walTable?: string
+  disableReason?: TelemetryDisableReason
   type: TelemetryAT.SET_CONFIG
 }>
 
-export type TelemetryAction = StartAction | SetTelemetryConfigAction
+export type SyncTelemetryConfigAction = Readonly<{
+  payload: TelemetryConfigShape | undefined
+  disableReason?: TelemetryDisableReason
+  type: TelemetryAT.SYNC_CONFIG
+}>
+
+export type TelemetryAction =
+  | StartAction
+  | SetTelemetryConfigAction
+  | SyncTelemetryConfigAction

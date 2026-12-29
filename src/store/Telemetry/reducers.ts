@@ -31,10 +31,12 @@ const telemetry = (
   action: TelemetryAction,
 ): TelemetryStateShape => {
   switch (action.type) {
-    case TelemetryAT.SET_CONFIG: {
+    case TelemetryAT.SET_CONFIG:
+    case TelemetryAT.SYNC_CONFIG: {
       return {
         ...state,
         config: action.payload,
+        disableReason: action.disableReason,
       }
     }
 

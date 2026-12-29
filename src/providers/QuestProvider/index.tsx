@@ -27,6 +27,8 @@ import styled from "styled-components"
 import * as QuestDB from "../../utils/questdb"
 import { useAuth } from "../AuthProvider"
 import { questClient } from "../../utils/questdb/queryClient"
+import { resetServerParameters } from "../../utils/questdb/serverParameters"
+import { getTelemetryDisableReason } from "../../utils/telemetryQueries"
 import { authSessionState } from "../../modules/OAuth2/authSessionState"
 import { questExecution } from "../../utils/questdb/queryExecution"
 import { AuthCheckRecovery, useAuthCheck } from "./AuthCheckRecovery"
@@ -40,6 +42,7 @@ import { useSettings } from "../SettingsProvider"
 import { useDispatch, useSelector } from "react-redux"
 import { actions, selectors } from "../../store"
 import {
+  disable as disableConsoleEvents,
   start as startConsoleEvents,
   stop as stopConsoleEvents,
 } from "../../modules/ConsoleEventTracker"
@@ -84,6 +87,9 @@ export const QuestProvider: React.FC<{ children: React.ReactNode }> = ({
     getStoredCredentialAuthorization(),
   )
   const telemetryConfig = useSelector(selectors.telemetry.getConfig)
+  const telemetryDisableReason = useSelector(
+    selectors.telemetry.getDisableReason,
+  )
   const {
     finished: authCheckFinished,
     error: authCheckError,
@@ -107,6 +113,7 @@ export const QuestProvider: React.FC<{ children: React.ReactNode }> = ({
   useEffect(
     () => () => {
       questClient.resetCredentials()
+      resetServerParameters(questClient)
     },
     [],
   )
@@ -162,13 +169,30 @@ export const QuestProvider: React.FC<{ children: React.ReactNode }> = ({
   }, [authCheckFinished])
 
   useEffect(() => {
+    if (!authCheckFinished) return
     if (telemetryConfig?.enabled && telemetryConfig?.id) {
-      void startConsoleEvents(telemetryConfig)
+      void startConsoleEvents(telemetryConfig, (result) => {
+        dispatch(
+          actions.telemetry.syncConfig(
+            result.config,
+            getTelemetryDisableReason(result),
+          ),
+        )
+      })
       return () => {
         stopConsoleEvents()
       }
     }
-  }, [telemetryConfig?.enabled, telemetryConfig?.id])
+    if (telemetryConfig || telemetryDisableReason) {
+      disableConsoleEvents()
+    }
+  }, [
+    authCheckFinished,
+    dispatch,
+    telemetryConfig?.enabled,
+    telemetryConfig?.id,
+    telemetryDisableReason,
+  ])
 
   const contextValue = useMemo(
     () => ({

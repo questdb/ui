@@ -50,6 +50,7 @@ import {
   TelemetryAction,
   TelemetryAT,
   TelemetryConfigShape,
+  TelemetryDisableReason,
 } from "../../types"
 import { fromFetch } from "../../utils/fromFetch"
 import * as QuestDB from "../../utils/questdb"
@@ -59,9 +60,11 @@ import {
   getTelemetryTimestamp,
 } from "../../utils/telemetry"
 import {
+  getTelemetryDisableReason,
   readTelemetryConfig,
   reportTelemetryDelivered,
   TELEMETRY_STARTUP_QUERY_OPTIONS,
+  type TelemetryConfigReadResult,
 } from "../../utils/telemetryQueries"
 import { readBatch } from "./usage"
 
@@ -110,11 +113,24 @@ export const getServerInfo: Epic<StoreAction, TelemetryAction, StoreShape> = (
       ),
     ),
     map((current) =>
-      actions.telemetry.setConfig(current?.config, current?.walTable),
+      actions.telemetry.setConfig(
+        current.config,
+        current.walTable,
+        getTelemetryDisableReason(current),
+      ),
     ),
   )
 
 class UploadError extends Error {}
+
+type UsageOutcome =
+  | { kind: "delivered" }
+  | { kind: "stop" }
+  | {
+      kind: "disabled"
+      config?: TelemetryConfigShape
+      disableReason?: TelemetryDisableReason
+    }
 
 const sendUsage = (
   id: string,
@@ -124,7 +140,13 @@ const sendUsage = (
   // A restart during the query or retry backoff can change consent or identity.
   defer(() => readTelemetryConfig(quest)).pipe(
     switchMap((current) => {
-      if (!current?.config.enabled) return of(false)
+      if (!current.config?.enabled) {
+        return of<UsageOutcome>({
+          kind: "disabled",
+          config: current.config,
+          disableReason: getTelemetryDisableReason(current),
+        })
+      }
       const { config } = current
       if (config.id !== id || current.walTable !== walTable) return EMPTY
       const { version, os, package: pkg } = config
@@ -145,9 +167,9 @@ const sendUsage = (
         },
         false,
       ).pipe(
-        map((response) => {
+        map((response): UsageOutcome => {
           if (response.error) throw new UploadError("Telemetry request failed")
-          return true
+          return { kind: "delivered" }
         }),
       )
     }),
@@ -197,7 +219,7 @@ const handleUsageError = (error: unknown) =>
   error &&
   typeof error === "object" &&
   (("status" in error && error.status === 401) || isSessionEnded(error))
-    ? of(false)
+    ? of<UsageOutcome>({ kind: "stop" })
     : EMPTY
 
 const usageLoop = (
@@ -209,10 +231,21 @@ const usageLoop = (
   return defer(() => {
     if (!first) return readTelemetryConfig(quest)
     first = false
-    return of({ config: initialConfig, walTable: initialWalTable })
+    return of<TelemetryConfigReadResult>({
+      config: initialConfig,
+      walTable: initialWalTable,
+      disabledCompletely: false,
+      telemetryEnabled: initialConfig.enabled,
+    })
   }).pipe(
     switchMap((current) => {
-      if (!current?.config.enabled) return of(false)
+      if (!current.config?.enabled) {
+        return of<UsageOutcome>({
+          kind: "disabled",
+          config: current.config,
+          disableReason: getTelemetryDisableReason(current),
+        })
+      }
       const { config, walTable } = current
       if (!walTable) return sendMetadata(config)
       return merge(
@@ -225,7 +258,7 @@ const usageLoop = (
             if (!batch) return EMPTY
             return batch.dataset.length
               ? sendUsage(config.id, walTable, batch)
-              : of(true)
+              : of<UsageOutcome>({ kind: "delivered" })
           }),
           // A failed cursor lookup must not cancel a pending metadata retry.
           catchError(handleUsageError),
@@ -235,8 +268,17 @@ const usageLoop = (
     catchError(handleUsageError),
     // Wait after completion; never overlap cycles or retain a browser cursor.
     repeat({ delay: TELEMETRY_INTERVAL_MS }),
-    takeWhile((enabled) => enabled),
-    tap(() => reportTelemetryDelivered(quest)),
+    takeWhile((outcome) => outcome.kind === "delivered", true),
+    tap((outcome) => {
+      if (outcome.kind === "delivered") reportTelemetryDelivered(quest)
+    }),
+    filter(
+      (outcome): outcome is Extract<UsageOutcome, { kind: "disabled" }> =>
+        outcome.kind === "disabled",
+    ),
+    map((outcome) =>
+      actions.telemetry.syncConfig(outcome.config, outcome.disableReason),
+    ),
   )
 }
 
@@ -249,6 +291,14 @@ export const startTelemetry: Epic<StoreAction, TelemetryAction, StoreShape> = (
     map((action) => ({ ...action, sendMetadata: createMetadataSender() })),
     share(),
   )
+  const sync$ = action$.pipe(
+    ofType<StoreAction, TelemetryAT.SYNC_CONFIG>(TelemetryAT.SYNC_CONFIG),
+    share(),
+  )
+  const syncDisabled$ = sync$.pipe(filter((action) => !action.payload?.enabled))
+  const syncCompletelyOff$ = sync$.pipe(
+    filter((action) => action.payload === undefined),
+  )
 
   // Retry can reload the same config while an earlier metadata upload is
   // still in flight. Report both successes, but keep only one usage loop.
@@ -257,6 +307,7 @@ export const startTelemetry: Epic<StoreAction, TelemetryAction, StoreShape> = (
       config
         ? sendMetadata(config).pipe(
             takeUntil(sessionEnded$),
+            takeUntil(syncCompletelyOff$),
             takeUntil(
               config$.pipe(filter((next) => next.payload?.id !== config.id)),
             ),
@@ -269,11 +320,12 @@ export const startTelemetry: Epic<StoreAction, TelemetryAction, StoreShape> = (
       config?.enabled
         ? usageLoop(sendMetadata, config, walTable).pipe(
             takeUntil(sessionEnded$),
+            takeUntil(syncDisabled$),
           )
         : EMPTY,
     ),
   )
-  return merge(metadata$, usage$).pipe(ignoreElements())
+  return merge(metadata$, usage$)
 }
 
 export default [

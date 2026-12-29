@@ -5,7 +5,10 @@ const API: string =
   (import.meta.env.VITE_TELEMETRY_DEV as string) || DEFAULT_API
 import { StoreKey } from "../../utils/localStorage/types"
 import { questClient } from "../../utils/questdb/queryClient"
-import { readTelemetryConfig } from "../../utils/telemetryQueries"
+import {
+  readTelemetryConfig,
+  type TelemetryConfigReadResult,
+} from "../../utils/telemetryQueries"
 import * as telemetryDb from "./db"
 import type { TelemetryConfigShape } from "../../store/Telemetry/types"
 
@@ -109,7 +112,8 @@ let activeRun: symbol | undefined
 let configRetry: { at: number; delay: number } | undefined
 let checkAttempt = 0
 let sendAttempt = 0
-let onDisabled = () => stopPipeline()
+let onDisabled: (result: TelemetryConfigReadResult) => void = () =>
+  stopPipeline()
 
 const isWaiting = () =>
   activeRun !== undefined ||
@@ -144,8 +148,8 @@ const run = async (): Promise<void> => {
     }
     if (activeRun !== token) return
     configRetry = undefined
-    if (!current?.config.enabled) {
-      onDisabled()
+    if (!current.config?.enabled) {
+      onDisabled(current)
       break
     }
 
@@ -202,7 +206,7 @@ const run = async (): Promise<void> => {
 
 export const startPipeline = (
   telemetryConfig: TelemetryConfigShape,
-  stopTracking: () => void,
+  stopTracking: (result: TelemetryConfigReadResult) => void,
 ): void => {
   stopPipeline()
   config = telemetryConfig

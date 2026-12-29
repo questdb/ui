@@ -4,8 +4,13 @@ import { afterEach, describe, expect, it, vi } from "vitest"
 import { authSessionState } from "../modules/OAuth2/authSessionState"
 import type { AuthPayload } from "../modules/OAuth2/types"
 import { Client } from "./questdb/client"
-import { getCopyEnabled, getServerParameters } from "./questdb/serverParameters"
 import {
+  getCopyEnabled,
+  getServerParameters,
+  resetServerParameters,
+} from "./questdb/serverParameters"
+import {
+  getTelemetryDisableReason,
   readTelemetryConfig,
   TELEMETRY_STARTUP_QUERY_OPTIONS,
 } from "./telemetryQueries"
@@ -111,6 +116,8 @@ describe("telemetry config queries", () => {
       await expect(pending).resolves.toEqual({
         config: { id: "instance", enabled: true },
         walTable: "other.telemetry_wal",
+        disabledCompletely: false,
+        telemetryEnabled: true,
       })
     },
   )
@@ -136,12 +143,148 @@ describe("telemetry config queries", () => {
     const result = readTelemetryConfig(client)
     // Then an explicit opt-out stops the loop; a failed read can be retried.
     if (values.length === 1 && values[0]?.toLowerCase() === "true")
-      await expect(result).resolves.toBeUndefined()
+      await expect(result).resolves.toEqual({
+        config: undefined,
+        walTable: undefined,
+        disabledCompletely: true,
+        telemetryEnabled: false,
+      })
     else
       await expect(result).rejects.toThrow(
         "Cannot verify telemetry configuration",
       )
   })
+
+  it("keeps refreshAuth: false parameter reads separate from renewal callers", async () => {
+    // Given an OIDC session whose current bearer fails 401 until renewed
+    authSessionState.setAuthPayload(token())
+    const client = new Client()
+    const renewed: AuthPayload = { ...token(), access_token: "renewed" }
+    client.refreshTokenMethod = vi.fn(() => {
+      authSessionState.setAuthPayload(renewed)
+      return Promise.resolve(renewed)
+    })
+    const staleReject = Promise.withResolvers<Response>()
+    vi.stubGlobal(
+      "fetch",
+      vi.fn((_input: string, init?: RequestInit) => {
+        const auth = (init?.headers as Record<string, string> | undefined)
+          ?.Authorization
+        if (auth === "Bearer renewed") {
+          return Promise.resolve(parameterResponse())
+        }
+        return staleReject.promise
+      }),
+    )
+
+    // When a housekeeping read and a renewal-permitting read overlap
+    const housekeeping = getServerParameters(client, {
+      refreshAuth: false,
+      background: true,
+    })
+    const startup = getServerParameters(client, { background: true })
+    expect(startup).not.toBe(housekeeping)
+    staleReject.resolve(new Response("", { status: 401 }))
+
+    // Then the housekeeping read refuses renewal while the startup read renews and succeeds
+    await expect(housekeeping).rejects.toMatchObject({
+      authRefreshUnavailable: true,
+    })
+    await expect(startup).resolves.toMatchObject({
+      copyEnabled: true,
+      systemTablePrefix: "sys.",
+    })
+  })
+
+  it("awaits an in-flight parameter refresh and clears cached copyEnabled on reset", async () => {
+    // Given copyEnabled=false cached before a server restart
+    const client = new Client()
+    let nextResponse = Promise.resolve(
+      Response.json({
+        columns: [{ name: "property_path" }, { name: "value" }],
+        dataset: [
+          ["cairo.sql.copy.root", "null"],
+          ["telemetry.disable.completely", "false"],
+          ["telemetry.enabled", "true"],
+        ],
+        count: 3,
+      }),
+    )
+    vi.stubGlobal(
+      "fetch",
+      vi.fn(() => nextResponse),
+    )
+    expect(await getCopyEnabled(client)).toBe(false)
+
+    // When a fresh parameter read starts and copyEnabled is requested while it is in flight
+    const refreshed = Promise.withResolvers<Response>()
+    nextResponse = refreshed.promise
+    const refresh = getServerParameters(client, { background: true })
+    const duringRefresh = getCopyEnabled(client)
+    refreshed.resolve(parameterResponse(false, "sys.", true))
+
+    // Then getCopyEnabled waits for the fresh value instead of returning stale false
+    await refresh
+    expect(await duringRefresh).toBe(true)
+
+    // And resetting parameters clears the cache for the same session id
+    resetServerParameters(client)
+    nextResponse = Promise.resolve(
+      Response.json({
+        columns: [{ name: "property_path" }, { name: "value" }],
+        dataset: [["cairo.sql.copy.root", "null"]],
+        count: 1,
+      }),
+    )
+    expect(await getCopyEnabled(client)).toBe(false)
+  })
+
+  it.each([
+    [false, "disabled"],
+    [true, "disabledCompletely"],
+  ] as const)(
+    "reports disableReason=%s on fresh disable.completely=true servers when telemetry.enabled=%s",
+    async (telemetryEnabled, expectedReason) => {
+      // Given a fresh database with telemetry.disable.completely=true where telemetry_config does not exist
+      const client = {
+        query: vi.fn().mockImplementation((sql: string) => {
+          if (sql.includes("SHOW PARAMETERS")) {
+            return Promise.resolve({
+              type: "dql",
+              count: 2,
+              data: [
+                {
+                  property_path: "telemetry.disable.completely",
+                  value: "true",
+                },
+                {
+                  property_path: "telemetry.enabled",
+                  value: String(telemetryEnabled),
+                },
+              ],
+            })
+          }
+          return Promise.reject({
+            type: "error",
+            status: 400,
+            error: "table does not exist",
+          })
+        }),
+      }
+
+      // When
+      const result = await readTelemetryConfig(client)
+
+      // Then
+      expect(result).toEqual({
+        config: undefined,
+        walTable: undefined,
+        disabledCompletely: true,
+        telemetryEnabled,
+      })
+      expect(getTelemetryDisableReason(result)).toBe(expectedReason)
+    },
+  )
 
   it.each(["near expiry", "rejected bearer"])(
     "skips %s without refreshing or ending the SSO session",

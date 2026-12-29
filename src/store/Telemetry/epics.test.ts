@@ -57,16 +57,19 @@ const serverResponse = (
   disabled = false,
   prefix = "sys.",
   row = config,
-) =>
-  Promise.resolve(
+  telemetryEnabled = row.enabled,
+) => {
+  const rows = parameterRows(disabled, prefix, telemetryEnabled)
+  return Promise.resolve(
     sql.includes("SHOW PARAMETERS")
       ? {
           type: QuestDB.Type.DQL,
-          count: 3,
-          data: parameterRows(disabled, prefix),
+          count: rows.length,
+          data: rows,
         }
       : { type: QuestDB.Type.DQL, count: 1, data: [row] },
   )
+}
 const marker = { background: true, refreshAuth: false, telemetry: "delivered" }
 const requests: string[] = []
 const uploads: unknown[][] = []
@@ -279,6 +282,50 @@ describe("startTelemetry", () => {
     expect(requests).toEqual(["/add-ent", "/config", "/add"])
     expect(mockQueryRaw).toHaveBeenCalledTimes(1)
     expect(mockReport).toHaveBeenCalledOnce()
+    expect(next).toHaveBeenCalledWith({
+      type: TelemetryAT.SYNC_CONFIG,
+      payload: { ...config, enabled: false },
+      disableReason: "disabled",
+    })
+  })
+
+  it("syncs disableCompletely opt-out to Redux without restarting metadata uploads", async () => {
+    // Given an active telemetry loop
+    start()
+    await advance()
+    expect(requests).toEqual(["/add-ent", "/config"])
+
+    // When the server switches to telemetry.disable.completely=true while telemetry.enabled stays true
+    mockQuery.mockImplementation((sql: string) =>
+      serverResponse(sql, true, "sys.", config, true),
+    )
+    await advance(HOUR)
+
+    // Then SYNC_CONFIG updates Redux with disableCompletely and no extra /add-ent runs
+    expect(next).toHaveBeenCalledWith({
+      type: TelemetryAT.SYNC_CONFIG,
+      payload: undefined,
+      disableReason: "disabledCompletely",
+    })
+    expect(requests.filter((path) => path === "/add-ent")).toHaveLength(1)
+  })
+
+  it("stops the usage loop immediately when SYNC_CONFIG reports opt-out", async () => {
+    // Given an active telemetry loop waiting for its next hourly tick
+    start()
+    await advance()
+    expect(requests).toEqual(["/add-ent", "/config"])
+
+    // When ConsoleEventTracker syncs a mid-session opt-out to Redux
+    actions$.next({
+      type: TelemetryAT.SYNC_CONFIG,
+      payload: { ...config, enabled: false },
+      disableReason: "disabled",
+    })
+    await advance(2 * HOUR)
+
+    // Then no further hourly /config checks or /add-ent uploads occur
+    expect(requests).toEqual(["/add-ent", "/config"])
   })
 
   it.each(["/add-ent", "/add"])(

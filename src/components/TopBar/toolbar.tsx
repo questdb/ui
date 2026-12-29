@@ -453,7 +453,7 @@ export const Toolbar = () => {
         // failure notification (or renew an otherwise idle SSO session).
         void readTelemetryConfig(quest)
           .then(async (current) => {
-            if (!session.isCurrent() || !current) return
+            if (!session.isCurrent() || !current.config) return
             const sent = await sendServerInfoTelemetry(current.config, quest)
             if (sent && session.isCurrent()) reportTelemetryDelivered(quest)
           })

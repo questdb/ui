@@ -22,7 +22,12 @@
  *
  ******************************************************************************/
 
-import { TelemetryAction, TelemetryAT, TelemetryConfigShape } from "../../types"
+import {
+  TelemetryAction,
+  TelemetryAT,
+  TelemetryConfigShape,
+  TelemetryDisableReason,
+} from "../../types"
 
 const start = (): TelemetryAction => ({
   type: TelemetryAT.START,
@@ -31,13 +36,25 @@ const start = (): TelemetryAction => ({
 const setConfig = (
   payload: TelemetryConfigShape | undefined,
   walTable?: string,
+  disableReason?: TelemetryDisableReason,
 ): TelemetryAction => ({
   payload,
   walTable,
+  ...(disableReason ? { disableReason } : {}),
   type: TelemetryAT.SET_CONFIG,
+})
+
+const syncConfig = (
+  payload: TelemetryConfigShape | undefined,
+  disableReason?: TelemetryDisableReason,
+): TelemetryAction => ({
+  payload,
+  ...(disableReason ? { disableReason } : {}),
+  type: TelemetryAT.SYNC_CONFIG,
 })
 
 export default {
   start,
   setConfig,
+  syncConfig,
 }

@@ -25,7 +25,7 @@ export const sendServerInfoTelemetry = async (
       )
       if (signal?.aborted || !session.isCurrent()) return false
       const current = await readTelemetryConfig(quest)
-      if (current?.config.id !== serverInfo.id) return false
+      if (!current.config || current.config.id !== serverInfo.id) return false
       config = current.config
     }
     if (signal?.aborted || !session.isCurrent()) return false

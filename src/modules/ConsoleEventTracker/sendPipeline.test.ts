@@ -85,12 +85,14 @@ const telemetryConfigResult = (enabled: boolean) => ({
 
 const serverResponse =
   (enabled: boolean, completelyOff = false) =>
-  (sql: string) =>
-    Promise.resolve(
+  (sql: string) => {
+    const rows = parameterRows(completelyOff, "sys.", enabled)
+    return Promise.resolve(
       sql.includes("SHOW PARAMETERS")
-        ? { type: "dql", count: 3, data: parameterRows(completelyOff) }
+        ? { type: "dql", count: rows.length, data: rows }
         : telemetryConfigResult(enabled),
     )
+  }
 
 const mockCheckLatestResponse = (lastUpdated: number | null) =>
   new Response(
