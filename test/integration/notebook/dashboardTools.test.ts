@@ -2780,4 +2780,91 @@ describe("dispatchTool — dashboard tools", () => {
       getSpy.mockRestore()
     }
   })
+
+  it("invalidates other writers' notebook freshness when run_cell executes a cell", async () => {
+    // Given a notebook read by two distinct conversations
+    mountLive(1, [
+      cell("c1", "SELECT 1"),
+      cell("md", "# Notes", { type: "markdown" }),
+    ])
+    const convA = createNotebookFreshness(undefined, "conv-a")
+    const convB = createNotebookFreshness(undefined, "conv-b")
+    await dispatchTool(
+      "get_notebook_state",
+      { buffer_id: 1 },
+      makeClient(),
+      noopStatus,
+      ALL_GRANTED,
+      dqlValidator,
+      undefined,
+      { notebookFreshness: convA },
+      "conv-a",
+    )
+    await dispatchTool(
+      "get_notebook_state",
+      { buffer_id: 1 },
+      makeClient(),
+      noopStatus,
+      ALL_GRANTED,
+      dqlValidator,
+      undefined,
+      { notebookFreshness: convB },
+      "conv-b",
+    )
+    expect(convA.assertFresh(1)).toBe("fresh")
+
+    // When convB calls run_cell on a markdown cell (skipped without running)
+    const skipped = await dispatchTool(
+      "run_cell",
+      { buffer_id: 1, cell_id: "md" },
+      makeClient(),
+      noopStatus,
+      ALL_GRANTED,
+      dqlValidator,
+      undefined,
+      { notebookFreshness: convB },
+      "conv-b",
+    )
+
+    // Then convA's freshness baseline stays fresh
+    expect(skipped.is_error).not.toBe(true)
+    expect(convA.assertFresh(1)).toBe("fresh")
+
+    // When convB executes a SQL cell via run_cell
+    const ran = await dispatchTool(
+      "run_cell",
+      { buffer_id: 1, cell_id: "c1" },
+      makeClient(),
+      noopStatus,
+      ALL_GRANTED,
+      dqlValidator,
+      undefined,
+      { notebookFreshness: convB },
+      "conv-b",
+    )
+
+    // Then convA's freshness is invalidated and stale edits are rejected, while convB stays fresh
+    expect(ran.is_error).not.toBe(true)
+    expect(convA.assertFresh(1)).toBe("not_fetched")
+    expect(convB.assertFresh(1)).toBe("fresh")
+    const staleWrite = await dispatchTool(
+      "apply_notebook_state",
+      {
+        buffer_id: 1,
+        cells: [
+          { id: "c1", preserve_value: true },
+          { id: "md", preserve_value: true },
+        ],
+      },
+      makeClient(),
+      noopStatus,
+      ALL_GRANTED,
+      dqlValidator,
+      undefined,
+      { notebookFreshness: convA },
+      "conv-a",
+    )
+    expect(staleWrite.is_error).toBe(true)
+    expect(staleWrite.content).toContain("STATE_NOT_FETCHED")
+  })
 })

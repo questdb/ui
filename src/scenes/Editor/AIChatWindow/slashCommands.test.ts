@@ -199,6 +199,70 @@ describe("the command being typed", () => {
     ])
   })
 
+  it("ranks direct agent command names ahead of hidden /effort aliases", () => {
+    // Given an agent with /review, /theme, /think and effort option reasoning_effort
+    const config: AgentConfig = {
+      model: null,
+      effort: setting("reasoning_effort", ["low", "high"]),
+    }
+    const commands = availableCommands(
+      [
+        { name: "review", description: "Review changes", hint: "[focus]" },
+        { name: "theme", description: "Switch theme", hint: null },
+        { name: "think", description: "Think aloud", hint: null },
+      ],
+      true,
+      config,
+    )
+
+    // When the user types prefixes matching both a visible agent command and a hidden alias
+    // Then the visible agent command ranks first and /effort follows
+    expect(matchingCommands(commands, "re").map((c) => c.name)).toEqual([
+      "review",
+      "effort",
+    ])
+    expect(matchingCommands(commands, "th").map((c) => c.name)).toEqual([
+      "theme",
+      "think",
+      "effort",
+    ])
+    expect(matchingCommands(commands, "think").map((c) => c.name)).toEqual([
+      "think",
+      "effort",
+    ])
+  })
+
+  it("ignores non-command option IDs like session/set_model when building aliases", () => {
+    // Given an agent reporting models via ACP SessionModels with synthetic option ID session/set_model
+    const config: AgentConfig = {
+      model: setting("session/set_model", ["gemini-2.5-pro"]),
+      effort: null,
+    }
+    const commands = availableCommands(
+      [
+        { name: "status", description: "Show status", hint: null },
+        { name: "settings", description: "Show settings", hint: null },
+        { name: "session", description: "Show session", hint: null },
+      ],
+      false,
+      config,
+    )
+
+    // When the user types prefixes of session/set_model
+    // Then /model does not appear as a spurious match
+    expect(matchingCommands(commands, "s").map((c) => c.name)).toEqual([
+      "status",
+      "settings",
+      "session",
+    ])
+    expect(matchingCommands(commands, "session").map((c) => c.name)).toEqual([
+      "session",
+    ])
+    expect(matchingCommands(commands, "set").map((c) => c.name)).toEqual([
+      "settings",
+    ])
+  })
+
   it("runs only as a known command, so a path is still a message", () => {
     const commands = availableCommands(agentCommands, true, null)
     expect(parseCommand("/model gpt-5 mini", commands)).toMatchObject({

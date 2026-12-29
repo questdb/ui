@@ -280,6 +280,12 @@ describe.each(levels)("AI permission flow: $name", (level) => {
           : !level.read
             ? "PERMISSION_DENIED: this SQL needs the 'read' permission to execute."
             : `PERMISSION_DENIED: this SQL is '${probe.scope === "ddl" ? "DROP TABLE" : "INSERT"}' (write operation) and requires the 'write' permission.`
+      const userRefusal =
+        probe.scope === "schema"
+          ? "Not allowed: Schema access permission is off."
+          : !level.read
+            ? "Not allowed: Read permission is off."
+            : "Not allowed: Write permission is off."
       expect(output).toBe(`${refusal} ${whereToGrant}`)
       expect(
         vi
@@ -287,7 +293,7 @@ describe.each(levels)("AI permission flow: $name", (level) => {
           .mock.calls.flatMap(([, args]) =>
             args?.failed === undefined ? [] : [args.failed],
           ),
-      ).toEqual([refusal])
+      ).toEqual([userRefusal])
       expect(executedSQL).toEqual([])
       if (probe.scope === "schema")
         expect(requests[0].tools.map((tool) => tool.name)).not.toContain(

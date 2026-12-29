@@ -50,6 +50,8 @@ const SETTING_ALIASES: Record<keyof AgentConfig, string[]> = {
   effort: ["thinking"],
 }
 
+const SLASH_COMMAND_NAME_RE = /^[\w:.-]+$/
+
 // The console sets the agent's model and effort before every turn, which
 // undoes what the agent's own command for either did: that command runs as
 // the console's, under the name of the agent's option or a known alias.
@@ -60,9 +62,15 @@ const settingCommand = (
   const command = SETTING_COMMANDS[setting]
   const option = agentConfig?.[setting]
   if (!option) return command
-  const aliases = [option.id, ...SETTING_ALIASES[setting]]
-    .map((name) => name.toLowerCase())
-    .filter((name) => name !== command.name)
+  const aliases = [
+    ...new Set(
+      [option.id, ...SETTING_ALIASES[setting]]
+        .map((name) => name.toLowerCase())
+        .filter(
+          (name) => name !== command.name && SLASH_COMMAND_NAME_RE.test(name),
+        ),
+    ),
+  ]
   return { ...command, aliases }
 }
 
@@ -94,25 +102,33 @@ export const availableCommands = (
 export const typedCommandQuery = (input: string): string | null =>
   /^\/([\w:.-]*)$/.exec(input.trimStart())?.[1] ?? null
 
-const commandTerms = (command: SlashCommand): string[] => [
-  command.name.toLowerCase(),
-  ...(command.aliases ?? []),
-]
+const commandMatchRank = (command: SlashCommand, typed: string): number => {
+  if (typed.length === 0) return 0
+  const name = command.name.toLowerCase()
+  if (name === typed) return 0
+  if (name.startsWith(typed)) return 1
+  const aliases = (command.aliases ?? []).map((alias) => alias.toLowerCase())
+  if (aliases.includes(typed)) return 2
+  if (name.includes(typed)) return 3
+  if (aliases.some((alias) => alias.startsWith(typed))) return 4
+  if (aliases.some((alias) => alias.includes(typed))) return 5
+  return -1
+}
 
 export const matchingCommands = (
   commands: SlashCommand[],
   query: string,
 ): SlashCommand[] => {
   const typed = query.toLowerCase()
-  const starts = commands.filter((command) =>
-    commandTerms(command).some((term) => term.startsWith(typed)),
-  )
-  const contains = commands.filter(
-    (command) =>
-      !commandTerms(command).some((term) => term.startsWith(typed)) &&
-      commandTerms(command).some((term) => term.includes(typed)),
-  )
-  return [...starts, ...contains]
+  return commands
+    .map((command, index) => ({
+      command,
+      rank: commandMatchRank(command, typed),
+      index,
+    }))
+    .filter((entry) => entry.rank >= 0)
+    .sort((a, b) => a.rank - b.rank || a.index - b.index)
+    .map((entry) => entry.command)
 }
 
 // A message that is a known command, with what follows its name.

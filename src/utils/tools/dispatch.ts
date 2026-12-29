@@ -1140,6 +1140,15 @@ const dispatchToolInner = async (
             )
             return {}
           }
+          const executed =
+            summary.queryCount > 0 ||
+            (summary.skipped === undefined &&
+              summary.interruption === undefined &&
+              summary.storageFull !== true &&
+              summary.cancelled === undefined)
+          if (executed) {
+            onCommitted(buffer_id)
+          }
           if (!perms.read) return { cellId: cell_id, ...readNotice(false) }
           return summary
         })

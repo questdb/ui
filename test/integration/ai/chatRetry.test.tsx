@@ -217,11 +217,12 @@ describe("chat recovery", () => {
     })
     renderChat("openai-chat-completions", undefined, customSettings)
     await openChat()
-    await userEvent.click(getByHook("retry-button"))
 
-    expect(
-      await screen.findByText("Enable schema access before retrying."),
-    ).toBeVisible()
+    expect(getByHook("retry-button")).toBeDisabled()
+    expect(getByHook("retry-button")).toHaveAttribute(
+      "title",
+      "Enable schema access before retrying.",
+    )
     expect(getByHook("chat-message-error")).toHaveTextContent("Connection lost")
     expect(fetch).not.toHaveBeenCalled()
   })

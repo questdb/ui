@@ -953,6 +953,7 @@ const SCHEMA_CALL = {
   refusal:
     "PERMISSION_DENIED: tool 'get_tables' requires the 'grantSchemaAccess' permission.",
   permission: "grantSchemaAccess",
+  userLabel: "Schema access",
 }
 const READ_AND_WRITE_CALLS = [
   {
@@ -961,6 +962,7 @@ const READ_AND_WRITE_CALLS = [
     refusal:
       "PERMISSION_DENIED: this SQL needs the 'read' permission to execute.",
     permission: "read",
+    userLabel: "Read",
   },
   {
     name: "get_cell_image",
@@ -968,6 +970,7 @@ const READ_AND_WRITE_CALLS = [
     refusal:
       "PERMISSION_DENIED: a picture of a chart shows query results, so get_cell_image needs the 'read' permission.",
     permission: "read",
+    userLabel: "Read",
   },
   {
     name: "run_cell",
@@ -975,6 +978,7 @@ const READ_AND_WRITE_CALLS = [
     refusal:
       "PERMISSION_DENIED: This cell contains a write statement and requires the 'write' permission.",
     permission: "write",
+    userLabel: "Write",
   },
 ]
 
@@ -1041,13 +1045,20 @@ it.each([
       // the grant starts with the next message
       expect(before).toEqual({
         agent: calls.map(({ refusal }) => `${refusal} ${ASK_FOR_GRANT}`),
-        steps: calls.map(({ refusal }) => refusal),
+        steps: calls.map(
+          ({ userLabel }) => `Not allowed: ${userLabel} permission is off.`,
+        ),
       })
-      const granted = calls.map(
-        ({ refusal, permission }) =>
-          `${refusal} The '${permission}' permission is granted, but it starts with the user's next message.`,
-      )
-      expect(after).toEqual({ agent: granted, steps: granted })
+      expect(after).toEqual({
+        agent: calls.map(
+          ({ refusal, permission }) =>
+            `${refusal} The '${permission}' permission is granted, but it starts with the user's next message.`,
+        ),
+        steps: calls.map(
+          ({ userLabel }) =>
+            `Not allowed: ${userLabel} permission is off. ${userLabel} permission starts with your next message.`,
+        ),
+      })
       expect(query).not.toHaveBeenCalled()
 
       // And the next turn has the grant
