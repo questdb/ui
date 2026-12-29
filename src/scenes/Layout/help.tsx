@@ -18,6 +18,8 @@ import { useSelector } from "react-redux"
 import { selectors } from "../../store"
 import styled from "styled-components"
 import { Shortcuts } from "../Editor/Shortcuts"
+import { GiftIcon } from "@phosphor-icons/react"
+import { useReleaseIntro } from "../../components/ReleaseIntro"
 import { trackEvent } from "../../modules/ConsoleEventTracker"
 import { ConsoleEvent } from "../../modules/ConsoleEventTracker/events"
 
@@ -58,6 +60,7 @@ const MenuLinkItem: React.FunctionComponent<{
 
 export const Help = () => {
   const { quest } = useContext(QuestContext)
+  const { openIntro, isAvailable: isReleaseIntroAvailable } = useReleaseIntro()
   const telemetryConfig = useSelector(selectors.telemetry.getConfig)
   const [shortcutsPopperActive, setShortcutsPopperActive] = useState(false)
   const handleShortcutsToggle = useCallback((active: boolean) => {
@@ -125,6 +128,15 @@ export const Help = () => {
         </DropdownMenu.Trigger>
         <DropdownMenu.Portal>
           <DropdownMenu.Content>
+            {isReleaseIntroAvailable && (
+              <DropdownMenu.Item
+                onClick={() => openIntro()}
+                data-hook="help-link-whats-new"
+                icon={<GiftIcon size={16} />}
+              >
+                What&apos;s new
+              </DropdownMenu.Item>
+            )}
             <DropdownMenu.Item
               onSelect={(e: Event) => e.preventDefault()}
               onClick={() => setFeedbackOpen(true)}

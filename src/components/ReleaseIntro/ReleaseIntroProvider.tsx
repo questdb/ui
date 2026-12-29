@@ -1,0 +1,122 @@
+import React, {
+  Suspense,
+  createContext,
+  lazy,
+  useCallback,
+  useContext,
+  useEffect,
+  useMemo,
+  useRef,
+  useState,
+} from "react"
+import { useSettings } from "../../providers/SettingsProvider"
+import { trackEvent } from "../../modules/ConsoleEventTracker"
+import { ConsoleEvent } from "../../modules/ConsoleEventTracker/events"
+import {
+  getReleaseDefinition,
+  hasSeenReleaseIntro,
+  markReleaseIntroSeen,
+  readReleasePreviewParam,
+  shouldAutoShowReleaseIntro,
+} from "./releaseIntroData"
+import type { LogoOrigin } from "./types"
+
+const ReleaseIntroOverlayLazy = lazy(() => import("./ReleaseIntroOverlay"))
+
+type ReleaseIntroContextValue = {
+  openIntro: (origin?: LogoOrigin) => void
+  closeIntro: () => void
+  isOpen: boolean
+  isAvailable: boolean
+}
+
+const ReleaseIntroContext = createContext<ReleaseIntroContextValue>({
+  openIntro: () => {},
+  closeIntro: () => {},
+  isOpen: false,
+  isAvailable: false,
+})
+
+export const useReleaseIntro = () => useContext(ReleaseIntroContext)
+
+export const ReleaseIntroProvider = ({
+  children,
+}: {
+  children: React.ReactNode
+}) => {
+  const { settings, consoleConfig } = useSettings()
+  const previewOverride = useMemo(() => readReleasePreviewParam(), [])
+  const release = useMemo(
+    () => getReleaseDefinition(settings, previewOverride),
+    [previewOverride, settings],
+  )
+  const isAvailable = release !== null
+
+  const [isOpen, setIsOpen] = useState(false)
+  const [origin, setOrigin] = useState<LogoOrigin | undefined>(undefined)
+  const autoCheckedRef = useRef(false)
+
+  useEffect(() => {
+    if (autoCheckedRef.current) return
+    autoCheckedRef.current = true
+    if (!release) return
+    const seen = hasSeenReleaseIntro(release.storageKey)
+    if (
+      shouldAutoShowReleaseIntro({
+        seen,
+        release,
+        consoleConfig,
+        previewOverride,
+      })
+    ) {
+      if (!previewOverride) {
+        markReleaseIntroSeen(release.storageKey)
+      }
+      void trackEvent(ConsoleEvent.RELEASE_INTRO_OPEN, {
+        release: release.storageKey,
+        trigger: previewOverride ? "preview" : "auto",
+      })
+      setIsOpen(true)
+    }
+  }, [consoleConfig, previewOverride, release])
+
+  const openIntro = useCallback(
+    (nextOrigin?: LogoOrigin) => {
+      if (!release) return
+      if (!previewOverride) {
+        markReleaseIntroSeen(release.storageKey)
+      }
+      void trackEvent(ConsoleEvent.RELEASE_INTRO_OPEN, {
+        release: release.storageKey,
+        trigger: "help",
+      })
+      setOrigin(nextOrigin)
+      setIsOpen(true)
+    },
+    [previewOverride, release],
+  )
+
+  const closeIntro = useCallback(() => {
+    setIsOpen(false)
+  }, [])
+
+  const value = useMemo(
+    () => ({ openIntro, closeIntro, isOpen, isAvailable }),
+    [openIntro, closeIntro, isOpen, isAvailable],
+  )
+
+  return (
+    <ReleaseIntroContext.Provider value={value}>
+      {children}
+      {isOpen && release && (
+        <Suspense fallback={null}>
+          <ReleaseIntroOverlayLazy
+            release={release}
+            origin={origin}
+            onClose={closeIntro}
+          />
+        </Suspense>
+      )}
+    </ReleaseIntroContext.Provider>
+  )
+}

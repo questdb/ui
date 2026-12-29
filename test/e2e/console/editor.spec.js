@@ -864,14 +864,14 @@ describe("errors", () => {
     })
     cy.getErrorMarker().should("be.visible")
 
-    cy.getCollapsedNotifications().should("contain", "Invalid date")
+    cy.getCollapsedNotifications().should("contain", "invalid timestamp")
   })
 
   const operators = ["+"]
 
   operators.forEach((char) => {
     it(`should mark operator '${char}' as error`, () => {
-      const query = `select x FROM long_sequence(100 ${char} "string");`
+      const query = `select x FROM long_sequence(100 ${char} true);`
       cy.typeQueryDirectly(query)
       cy.clickLine(1)
       cy.intercept(editorExecution).as("operatorError")

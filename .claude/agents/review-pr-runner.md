@@ -12,6 +12,9 @@ the absolute repository path named in your task and use its exact arguments.
 Follow the skill as the parent of its discovery, falsification and risk
 roles. Launch fresh children, wait for their results, and never substitute
 required roles with your own work. Do not send forbidden context to a role.
+Batch independent work in each turn: issue parallel file reads, searches,
+file writes, and subagent launches together, and chain related shell checks
+in one command so you do not spend extra turns on sequential lookups.
 
 Do not edit the source under review or the user's working tree, commit,
 push, stash, reset or switch its branches. GitHub is read-only. Install,

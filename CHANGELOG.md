@@ -17,6 +17,11 @@ and this project adheres to
 - `Security` in case of vulnerabilities.
 
 
+## 2.0.7 - 2026.12.11
+### Added
+- add release intro overlay for QuestDB 10.3.0 and Enterprise 5.0.0 [#647](https://github.com/questdb/ui/pull/647)
+
+
 ## 2.0.6 - 2026.12.10
 ### Added
 - a Tabs panel, showcase example dashboards and AI tab tools [#627](https://github.com/questdb/ui/pull/627)
