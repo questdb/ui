@@ -18,6 +18,8 @@ import {
 import { mcpClientOf, type McpClient } from "../../utils/mcp/mcpClients"
 import { StoreKey } from "../../utils/localStorage/types"
 import { connectCommandOf, consoleUrlOf } from "./connectCommand"
+import { EXPECTED_MCP_VERSION } from "../../utils/mcp/protocolVersion"
+import type { BridgeVersionMismatch } from "../../utils/mcp/protocolVersion"
 import { ConnectCodingAgentDialog } from "./ConnectCodingAgentDialog"
 import { AGENT_VALUE } from "./copy"
 import type { PendingPairAgent } from "../../utils/mcp/mcpBridgeStorage"
@@ -28,6 +30,7 @@ const offlineBridge = vi.hoisted(() => ({
   pairedAgent: null as PendingPairAgent | null,
   status: null as MCPBridgeClientStatus | null,
   retryAttempt: 0,
+  versionMismatch: null as BridgeVersionMismatch | null,
   lastError: null as string | null,
   mcpClient: null as McpClient | null,
 }))
@@ -44,6 +47,7 @@ vi.mock("../../providers/MCPBridgeProvider", async (importOriginal) => {
         url: "ws://127.0.0.1:1",
         token: "key",
         retryAttempt: offlineBridge.retryAttempt,
+        versionMismatch: offlineBridge.versionMismatch,
         lastError: offlineBridge.lastError,
         mcpClient: offlineBridge.mcpClient,
         ...(offlineBridge.status ? { status: offlineBridge.status } : {}),
@@ -62,6 +66,7 @@ beforeEach(() => {
   offlineBridge.pairedAgent = null
   offlineBridge.status = null
   offlineBridge.retryAttempt = 0
+  offlineBridge.versionMismatch = null
   offlineBridge.lastError = null
   offlineBridge.mcpClient = null
 })
@@ -342,4 +347,43 @@ describe("connecting a coding agent", () => {
     // Then the dialog closes automatically
     expect(onOpenChange).toHaveBeenCalledWith(false)
   })
+
+  it.each([
+    {
+      name: "preset agent",
+      agent: { id: "claude", label: "Claude Code", cwd: "/tmp/work" },
+      expectedText: `npx @questdb/mcp-server-questdb@${EXPECTED_MCP_VERSION}`,
+    },
+    {
+      name: "custom agent",
+      agent: { id: "custom-1", label: "Custom Agent", cwd: "/tmp/work" },
+      expectedText: "previous flags",
+    },
+  ])(
+    "shows AgentUpgradeNotice and update heading on major version mismatch ($name)",
+    ({ agent, expectedText }) => {
+      // Given a paired chat agent rejected with a major version mismatch
+      offlineBridge.status = "disconnected"
+      offlineBridge.versionMismatch = "major"
+      offlineBridge.pairedAgent = agent
+
+      // When the dialog opens
+      renderComponent(
+        <ConnectCodingAgentDialog
+          open
+          onOpenChange={vi.fn()}
+          chatAgent={null}
+        />,
+      )
+
+      // Then the dialog uses the update title and shared major upgrade notice
+      const dialog = screen.getByRole("alertdialog")
+      expect(dialog).toHaveAccessibleName(`${agent.label} needs an update`)
+      const notice = getByHook("connect-agent-version-mismatch")
+      expect(notice).toHaveTextContent("Update required")
+      expect(notice).toHaveTextContent(EXPECTED_MCP_VERSION)
+      expect(notice).toHaveTextContent("Stop the process")
+      expect(notice).toHaveTextContent(expectedText)
+    },
+  )
 })

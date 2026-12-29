@@ -343,8 +343,11 @@ const executeCellQueries = async (args: {
       results[i] = singleResultFromExec(exec, queries[i], runAbort.signal)
       if (exec.type === "error") {
         failedCount++
+        const trailingReason = runAbort.signal.aborted
+          ? cancelReasonOf(runAbort.signal)
+          : "priorFailure"
         for (let j = i + 1; j < queries.length; j++) {
-          results[j] = cancelledResult(queries[j], "priorFailure")
+          results[j] = cancelledResult(queries[j], trailingReason)
         }
         break
       }

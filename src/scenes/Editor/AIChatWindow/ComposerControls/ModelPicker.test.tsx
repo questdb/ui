@@ -271,4 +271,49 @@ describe("ModelPicker", () => {
     await userEvent.click(restart)
     expect(onRestartAgent).toHaveBeenCalledOnce()
   })
+
+  it("ignores IME Escape, clears search on first Escape or Clear button, and closes on second Escape", async () => {
+    // Given an open picker with a non-empty search query
+    renderPicker()
+    await userEvent.click(screen.getByRole("button", { name: /Model:/ }))
+    const search = screen.getByRole("combobox", { name: "Search models" })
+    await userEvent.type(search, "gpt")
+    expect(search).toHaveValue("gpt")
+
+    // When Escape fires during IME composition (isComposing or WebKit keyCode 229)
+    fireEvent.keyDown(search, { key: "Escape", isComposing: true })
+    fireEvent.keyDown(search, {
+      key: "Escape",
+      isComposing: false,
+      keyCode: 229,
+    })
+
+    // Then the picker stays open and keeps the query
+    expect(search).toBeVisible()
+    expect(search).toHaveValue("gpt")
+
+    // When clicking Clear search
+    await userEvent.click(screen.getByRole("button", { name: "Clear search" }))
+
+    // Then the query clears while keeping the picker open and focused
+    expect(search).toBeVisible()
+    expect(search).toHaveValue("")
+    expect(search).toHaveFocus()
+
+    // When typing again and pressing Escape once
+    await userEvent.type(search, "haiku")
+    await userEvent.keyboard("{Escape}")
+
+    // Then the first Escape clears the query without closing the picker
+    expect(search).toBeVisible()
+    expect(search).toHaveValue("")
+
+    // When pressing Escape a second time with empty search
+    await userEvent.keyboard("{Escape}")
+
+    // Then the picker closes
+    expect(
+      screen.queryByRole("combobox", { name: "Search models" }),
+    ).not.toBeInTheDocument()
+  })
 })

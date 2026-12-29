@@ -504,11 +504,7 @@ describe("what a cell and the agent's next read of it say of a stopped run", () 
   ]
   const notebooks = [
     { place: "the open notebook", idOf: (tabs: Tabs) => tabs.notebook },
-    {
-      place: "a background notebook",
-      idOf: (tabs: Tabs) => tabs.other,
-      restReason: "priorFailure",
-    },
+    { place: "a background notebook", idOf: (tabs: Tabs) => tabs.other },
   ]
   const cases = notebooks.flatMap((notebook) =>
     cells.flatMap((cell) =>
@@ -518,7 +514,7 @@ describe("what a cell and the agent's next read of it say of a stopped run", () 
 
   it.each(cases)(
     "names $stop, for $cell in $place",
-    async ({ idOf, sql, sent, results, end, error, reason, restReason }) => {
+    async ({ idOf, sql, sent, results, end, error, reason }) => {
       // Given the server runs a cell for the agent
       const tabs = await seedTabs()
       const bufferId = idOf(tabs)
@@ -556,7 +552,7 @@ describe("what a cell and the agent's next read of it say of a stopped run", () 
       expect(saved).toMatchObject(
         results.map((type) => ({
           type,
-          ...(type === "error" ? { error } : { reason: restReason ?? reason }),
+          ...(type === "error" ? { error } : { reason }),
         })),
       )
 

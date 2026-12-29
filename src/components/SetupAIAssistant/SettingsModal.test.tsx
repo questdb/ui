@@ -665,4 +665,32 @@ describe("the coding agent tab", () => {
     expect(notice).toHaveTextContent("Stop the process")
     expect(notice).toHaveTextContent("previous flags")
   })
+
+  it("shows BridgeUpgradeNotice and disconnect when an MCP-mode bridge hits major version mismatch", async () => {
+    // Given an API provider alongside a terminal MCP bridge rejected with 4004
+    modelServer().reply = () => Response.json({ data: [] })
+    agentBridge.status = "disconnected"
+    agentBridge.versionMismatch = "major"
+    agentBridge.mcpClient = mcpClientOf("claude-code")
+    agentBridge.pairedAgent = null
+
+    // When the user opens the Coding Agent tab in Assistant Settings
+    renderAISettings(<SettingsModal open onOpenChange={() => undefined} />, {
+      ...configuredOpenAI,
+      selectedModel: "openai:gpt-5.4",
+    })
+    await userEvent.click(getByHook("ai-settings-provider-local-agent"))
+
+    // Then the sidebar danger chip matches a BridgeUpgradeNotice panel with Disconnect
+    expect(getByHook("ai-settings-provider-local-agent")).toHaveTextContent(
+      "Claude CodeNeeds an update",
+    )
+    const notice = getByHook("ai-settings-version-mismatch")
+    expect(notice).toHaveTextContent("Update required")
+    expect(notice).toHaveTextContent(EXPECTED_MCP_VERSION)
+    expect(notice).toHaveTextContent(
+      `npx @questdb/mcp-server-questdb@${EXPECTED_MCP_VERSION} upgrade`,
+    )
+    expect(getByHook("ai-settings-disconnect-agent")).toBeVisible()
+  })
 })

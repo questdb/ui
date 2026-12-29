@@ -16,7 +16,11 @@ import {
   Title,
 } from "../../providers/MCPBridgeProvider/consentDialogParts"
 import { CopyableCommand } from "../../scenes/Footer/MCPBridgeStatus/CopyableCommand"
-import { DisclosureToggle } from "../../scenes/Footer/MCPBridgeStatus/popoverParts"
+import {
+  DisclosureToggle,
+  StatusRow,
+} from "../../scenes/Footer/MCPBridgeStatus/popoverParts"
+import { AgentUpgradeNotice } from "../../scenes/Footer/MCPBridgeStatus/AgentUpgradeNotice"
 import {
   AgentRestartInstructions,
   RetryAgentButton,
@@ -50,6 +54,10 @@ const ConnectingRow = styled.div`
   gap: 0.8rem;
   font-size: 1.3rem;
   color: ${({ theme }) => theme.color.contentSecondary};
+`
+
+const UpgradeStatusRow = styled(StatusRow)`
+  border-radius: 0.6rem;
 `
 
 const Field = styled.div`
@@ -109,7 +117,8 @@ export const ConnectCodingAgentDialog = ({
   // and workspace, as the footer and the settings do, whichever button
   // opened this dialog — unless the user chooses to connect a different one.
   const bridge = useMCPBridge()
-  const { pairedAgent, status, retryAttempt, disconnect } = bridge
+  const { pairedAgent, status, retryAttempt, versionMismatch, disconnect } =
+    bridge
   const localAgent = useLocalAgent()
   const { label, chatLede, chatAction, inAnotherTab } = agentStatusOf(
     bridge,
@@ -170,7 +179,9 @@ export const ConnectCodingAgentDialog = ({
             <Title>
               {pairedAction === "connect"
                 ? `Use ${agentName} in the AI Assistant`
-                : pairedAction === "restart" && offlineAgent
+                : pairedAction === "restart" &&
+                    offlineAgent &&
+                    versionMismatch !== "major"
                   ? `Start ${chatAgentNames(offlineAgent.label).inline} again`
                   : label}
             </Title>
@@ -200,35 +211,55 @@ export const ConnectCodingAgentDialog = ({
             </Body>
           ) : (
             <Body>
-              <Field>
-                {pairedAction === "retry" ? (
-                  <RetryAgentButton />
-                ) : pairedAction === "restart" && offlineAgent ? (
-                  <AgentRestartInstructions
-                    agentInfo={offlineAgent}
-                    labelAs={FieldLabel}
-                    onCopy={() =>
-                      void trackEvent(ConsoleEvent.LOCAL_AGENT_COMMAND_COPY, {
-                        source: "dialog",
-                        agent: chatAgentOf(offlineAgent)?.id ?? null,
-                      })
-                    }
+              {pairedAction === "restart" &&
+              offlineAgent &&
+              versionMismatch === "major" ? (
+                <UpgradeStatusRow
+                  $tone="danger"
+                  data-hook="connect-agent-version-mismatch"
+                  role="alert"
+                >
+                  <AgentUpgradeNotice
+                    severity="major"
+                    agentLabel={offlineAgent.label}
+                    agentId={offlineAgent.id ?? null}
+                    workspace={offlineAgent.cwd}
                   />
-                ) : (
-                  <>
-                    <FieldLabel>Start {agentName}</FieldLabel>
-                    <CopyableCommand
-                      command={command}
+                </UpgradeStatusRow>
+              ) : (
+                <Field>
+                  {pairedAction === "retry" ? (
+                    <RetryAgentButton />
+                  ) : pairedAction === "restart" && offlineAgent ? (
+                    <AgentRestartInstructions
+                      agentInfo={offlineAgent}
+                      labelAs={FieldLabel}
                       onCopy={() =>
                         void trackEvent(ConsoleEvent.LOCAL_AGENT_COMMAND_COPY, {
                           source: "dialog",
-                          agent: chatAgent?.id ?? null,
+                          agent: chatAgentOf(offlineAgent)?.id ?? null,
                         })
                       }
                     />
-                  </>
-                )}
-              </Field>
+                  ) : (
+                    <>
+                      <FieldLabel>Start {agentName}</FieldLabel>
+                      <CopyableCommand
+                        command={command}
+                        onCopy={() =>
+                          void trackEvent(
+                            ConsoleEvent.LOCAL_AGENT_COMMAND_COPY,
+                            {
+                              source: "dialog",
+                              agent: chatAgent?.id ?? null,
+                            },
+                          )
+                        }
+                      />
+                    </>
+                  )}
+                </Field>
+              )}
               {offlineAgent && (
                 <DisclosureToggle
                   type="button"

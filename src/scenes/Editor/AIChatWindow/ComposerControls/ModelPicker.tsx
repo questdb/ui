@@ -65,10 +65,23 @@ const SearchField = styled.div`
   }
 `
 
-const SearchInput = styled(Input)`
+const SearchInput = styled(Input)<{ $hasClear: boolean }>`
   ${menuInputStyles}
   width: 100%;
   padding-left: 3rem;
+  ${({ $hasClear }) => $hasClear && "padding-right: 3rem;"}
+`
+
+const ClearButton = styled(IconButton).attrs({
+  variant: "ghost",
+  size: "sm",
+})`
+  position: absolute;
+  right: 0.8rem;
+  height: 2.2rem;
+  width: 2.2rem;
+  min-width: 2.2rem;
+  padding: 0;
 `
 
 const List = styled.div`
@@ -321,6 +334,7 @@ export const ModelPicker = ({
   const pointerMoved = usePointerMoved()
   const [expanded, setExpanded] = useState<Set<string>>(new Set())
   const listRef = useRef<HTMLDivElement>(null)
+  const searchInputRef = useRef<HTMLInputElement>(null)
   const listId = useId()
 
   const visibleGroups = useMemo(
@@ -479,6 +493,16 @@ export const ModelPicker = ({
           sideOffset={6}
           collisionPadding={8}
           data-hook="chat-model-picker-menu"
+          onEscapeKeyDown={(event) => {
+            event.preventDefault()
+            if (isImeKeyEvent(event)) return
+            if (query) {
+              changeQuery("")
+              searchInputRef.current?.focus()
+            } else {
+              changeOpen(false)
+            }
+          }}
           onInteractOutside={() => {
             // Leave focus on the outside control, even for a slash-opened menu.
             handsOff.current = false
@@ -492,6 +516,8 @@ export const ModelPicker = ({
           <SearchField>
             <MagnifyingGlassIcon size={14} aria-hidden="true" />
             <SearchInput
+              ref={searchInputRef}
+              $hasClear={Boolean(query)}
               autoFocus
               role="combobox"
               aria-expanded
@@ -509,6 +535,20 @@ export const ModelPicker = ({
               onKeyDown={handleKeyDown}
               data-hook="chat-model-picker-search"
             />
+            {query && (
+              <ClearButton
+                type="button"
+                label="Clear search"
+                onMouseDown={(event) => event.preventDefault()}
+                onClick={() => {
+                  changeQuery("")
+                  searchInputRef.current?.focus()
+                }}
+                data-hook="chat-model-picker-clear"
+              >
+                <XIcon size={14} />
+              </ClearButton>
+            )}
           </SearchField>
           <List ref={listRef} id={listId} role="listbox" aria-label="Models">
             {shownGroups.map((group) => {

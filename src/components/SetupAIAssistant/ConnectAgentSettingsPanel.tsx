@@ -5,6 +5,7 @@ import {
   RetryAgentButton,
 } from "../../scenes/Footer/MCPBridgeStatus/ChatAgentPopover"
 import { AgentUpgradeNotice } from "../../scenes/Footer/MCPBridgeStatus/AgentUpgradeNotice"
+import { BridgeUpgradeNotice } from "../../scenes/Footer/MCPBridgeStatus/BridgeUpgradeNotice"
 import { StatusRow } from "../../scenes/Footer/MCPBridgeStatus/popoverParts"
 import {
   backToAgentLabel,
@@ -93,11 +94,36 @@ export const ConnectAgentSettingsPanel = ({
 }: ConnectAgentSettingsPanelProps) => {
   const { mcpClient, versionMismatch } = useMCPBridge()
   const [connectAnother, setConnectAnother] = useState(false)
-  const { label, chatLede, chatAction, inAnotherTab } = agentStatus
+  const { label, description, chatLede, chatAction, inAnotherTab } = agentStatus
 
   useEffect(() => {
     setConnectAnother(false)
   }, [pairedAgent?.id, pairedAgent?.cwd, label])
+
+  if (!pairedAgent && versionMismatch === "major" && !connectAnother) {
+    return (
+      <Panel data-hook="ai-settings-connect-agent">
+        <Intro>
+          <Title>{label}</Title>
+          <Lede>{description}</Lede>
+        </Intro>
+        <UpgradeStatusRow
+          $tone="danger"
+          data-hook="ai-settings-version-mismatch"
+          role="alert"
+        >
+          <BridgeUpgradeNotice severity="major" client={mcpClient} />
+        </UpgradeStatusRow>
+        <SwitchAgentButton
+          type="button"
+          onClick={() => setConnectAnother(true)}
+          data-hook="ai-settings-connect-different-agent"
+        >
+          Use an agent in the AI Assistant
+        </SwitchAgentButton>
+      </Panel>
+    )
+  }
 
   if (chatAction !== "connect" && !connectAnother) {
     return (
@@ -164,13 +190,15 @@ export const ConnectAgentSettingsPanel = ({
         </FieldLabel>
         <CopyableCommand command={command} onCopy={trackCopy} />
       </Field>
-      {pairedAgent && (
+      {(pairedAgent || versionMismatch === "major") && (
         <SwitchAgentButton
           type="button"
           onClick={() => setConnectAnother(false)}
           data-hook="ai-settings-restart-agent"
         >
-          {backToAgentLabel(pairedAgent.label, inAnotherTab)}
+          {pairedAgent
+            ? backToAgentLabel(pairedAgent.label, inAnotherTab)
+            : "Back to update notice"}
         </SwitchAgentButton>
       )}
     </Panel>

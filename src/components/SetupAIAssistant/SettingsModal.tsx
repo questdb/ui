@@ -1365,7 +1365,7 @@ export const SettingsModal = ({ open, onOpenChange }: SettingsModalProps) => {
                           />
                         </ContentSection>
                       )}
-                      {pairedAgent && (
+                      {(pairedAgent || versionMismatch === "major") && (
                         <ContentSection style={{ alignItems: "flex-start" }}>
                           <ProviderRemovalButton
                             prefixIcon={<PlugsIcon size={16} />}
