@@ -113,13 +113,13 @@ it("keeps the first notebook as chat context when agent creations overlap", asyn
     ]),
   )
 
-  // Then the saved binding and the badge still point at the first notebook
+  // Then the saved binding points at the first notebook without a context badge
   const trades = await db.buffers.get({ label: "Trades" })
   expect(trades?.id).toBeDefined()
   expect(
     (await aiConversationStore.getMeta(conversationId))?.notebookBufferId,
   ).toBe(trades?.id)
   expect(
-    await screen.findByRole("button", { name: "Chat context: Trades" }),
-  ).toBeVisible()
+    screen.queryByRole("button", { name: /^Chat context:/ }),
+  ).not.toBeInTheDocument()
 })
