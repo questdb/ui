@@ -33,7 +33,6 @@ import {
   connectCommandOf,
   consoleUrlOf,
   MCP_RELEASES_URL,
-  restartCommandOf,
   type CommandChannel,
 } from "./connectCommand"
 import {
@@ -143,18 +142,10 @@ export const ConnectCodingAgentDialog = ({
     channel,
     chatAgent?.id ?? null,
   )
-  const hasMajorUpgradeCommand =
+  const hasMajorUpgradeNotice =
     pairedAction === "restart" &&
-    versionMismatch === "major" &&
-    Boolean(
-      offlineAgent?.id &&
-        restartCommandOf(
-          consoleUrlOf(window.location),
-          chatAgentOf({ id: offlineAgent.id }),
-          offlineAgent.cwd,
-          channel,
-        ),
-    )
+    Boolean(offlineAgent) &&
+    versionMismatch === "major"
 
   useEffect(() => {
     if (!open || !offlineAgent) setConnectAnother(false)
@@ -318,7 +309,7 @@ export const ConnectCodingAgentDialog = ({
                     and run it with Node.js. Claude Code, Codex and Pi still
                     need npm to install their adapters on first use.
                     {/* The restart command has its own switch. */}
-                    {(pairedAction === "connect" || hasMajorUpgradeCommand) && (
+                    {(pairedAction === "connect" || hasMajorUpgradeNotice) && (
                       <>
                         {" "}
                         <CommandChannelSwitch

@@ -222,10 +222,20 @@ const InlineImage = ({
   )
 }
 
+const WINDOWS_FILE_URL =
+  /^file:(?:\/\/[^/]*)?\/(?:[a-z]:(?:[\\/]|%5c)|(?:\\|%5c){2})/i
+
+const isWindowsBackslashPath = (src: string): boolean =>
+  WINDOWS_DRIVE_PATH.test(src) ||
+  /^(?:\\|%5c)/i.test(src) ||
+  WINDOWS_FILE_URL.test(src) ||
+  (/^file:\/\//i.test(src) && /(?:\\|%5c)/i.test(src.slice(7).split("/")[0])) ||
+  !src.includes("/")
+
 // The last part of a path or file URL, split before decoding so percent-encoded
 // separators (%2F) or invalid percent sequences in parent folders stay intact.
 const fileNameOf = (src: string): string => {
-  const separator = WINDOWS_DRIVE_PATH.test(src) ? /[\\/]|%5c/i : /[\\/]/
+  const separator = isWindowsBackslashPath(src) ? /[\\/]|%5c/i : /[\\/]/
   const name = src.split(separator).filter(Boolean).pop() ?? src
   return decodePath(name)
 }

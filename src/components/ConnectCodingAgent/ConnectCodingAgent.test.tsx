@@ -444,4 +444,35 @@ describe("connecting a coding agent", () => {
       `node mcp-server-questdb-${EXPECTED_MCP_VERSION}.mjs connect ${thisConsole()} --agent claude --workspace "/tmp/work"`,
     )
   })
+
+  it("lets fallback major-mismatch users switch between npx and standalone node from Having trouble", async () => {
+    // Given a custom paired agent rejected with a major version mismatch (fallback notice without preset command)
+    offlineBridge.status = "disconnected"
+    offlineBridge.versionMismatch = "major"
+    offlineBridge.pairedAgent = {
+      id: "custom-1",
+      label: "Custom Agent",
+      cwd: "/tmp/work",
+    }
+    renderComponent(
+      <ConnectCodingAgentDialog open onOpenChange={vi.fn()} chatAgent={null} />,
+    )
+
+    // When opening Having trouble and toggling between standalone node and npx
+    await userEvent.click(getByHook("connect-agent-troubles-toggle"))
+    await userEvent.click(getByHook("connect-agent-channel-switch"))
+
+    // Then the fallback notice updates to the standalone node command
+    expect(getByHook("connect-agent-version-mismatch")).toHaveTextContent(
+      `node mcp-server-questdb-${EXPECTED_MCP_VERSION}.mjs connect`,
+    )
+
+    // When toggling back to npx
+    await userEvent.click(getByHook("connect-agent-channel-switch"))
+
+    // Then the fallback notice switches back to npx
+    expect(getByHook("connect-agent-version-mismatch")).toHaveTextContent(
+      `npx @questdb/mcp-server-questdb@${EXPECTED_MCP_VERSION} connect`,
+    )
+  })
 })

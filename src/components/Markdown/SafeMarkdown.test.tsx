@@ -161,6 +161,23 @@ describe("SafeMarkdown", () => {
       "![Chart](C:\\Users\\alice\\Desktop\\50%ad.png)",
       "inline",
     )
+    const winRelativeImage = render(
+      "![Chart](outputs\\2026\\chart.png)",
+      "inline",
+    )
+    const winDotRelativeImage = render("![Chart](.\\out\\chart.png)", "inline")
+    const winFileUrlImage = render(
+      "![Chart](file:///C:\\Users\\alice\\Desktop\\my%20chart.png)",
+      "inline",
+    )
+    const winUncImage = render(
+      "![Chart](\\\\fileserver\\share\\reports\\chart.png)",
+      "inline",
+    )
+    const posixEncodedBackslashImage = render(
+      "![Chart](/tmp/a%5Cb.png)",
+      "inline",
+    )
     const web = render("[docs](https://questdb.com/docs)", "inline")
     const mail = render("[mail](mailto:support@example.com)", "inline")
 
@@ -184,6 +201,11 @@ describe("SafeMarkdown", () => {
     expect(malformedDirImage).toContain("Image: Chart (my chart.png)")
     expect(encodedSlashImage).toContain("Image: Chart (a/b.png)")
     expect(winMalformedImage).toContain("Image: Chart (50%ad.png)")
+    expect(winRelativeImage).toContain("Image: Chart (chart.png)")
+    expect(winDotRelativeImage).toContain("Image: Chart (chart.png)")
+    expect(winFileUrlImage).toContain("Image: Chart (my chart.png)")
+    expect(winUncImage).toContain("Image: Chart (chart.png)")
+    expect(posixEncodedBackslashImage).toContain("Image: Chart (a\\b.png)")
     expect(web).toContain('href="https://questdb.com/docs"')
     expect(mail).toContain('href="mailto:support@example.com"')
   })
