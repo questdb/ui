@@ -324,6 +324,41 @@ it("keeps unsent drafts on Escape after removing one of two images or closing Mo
   expect(getByHook("chat-input-textarea")).toHaveFocus()
 })
 
+it("preserves unsent image and text drafts across chat history and reopening the same saved chat", async () => {
+  // Given a saved chat where the user attaches an image and types draft text
+  const { first } = await openNotebookChat()
+  act(() => reportReady(first, { acceptsImages: true }))
+  await sendMessage("First turn.")
+  await waitFor(() => expect(first.prompts()).toHaveLength(1))
+  act(() => answer(first, "Saved reply."))
+  expect(await screen.findByText("Saved reply.")).toBeVisible()
+
+  await userEvent.upload(
+    getByHook("chat-attach-image-input"),
+    new File(["chart"], "chart.png", { type: "image/png" }),
+  )
+  await screen.findByRole("img", { name: "Attachment 1" })
+  await userEvent.type(getByHook("chat-input-textarea"), "Follow-up draft")
+
+  // When opening Chat history and returning to the same chat
+  await userEvent.click(getByHook("chat-window-history"))
+  await waitFor(() => expect(queryByHook("chat-input-textarea")).toBeNull())
+  await userEvent.click(getByHook("chat-window-history"))
+
+  // Then the image attachment and draft text are preserved
+  expect(await screen.findByRole("img", { name: "Attachment 1" })).toBeVisible()
+  expect(getByHook("chat-input-textarea")).toHaveValue("Follow-up draft")
+
+  // When closing the AI chat window and reopening the same saved chat
+  await userEvent.click(getByHook("chat-window-close"))
+  await waitFor(() => expect(queryByHook("ai-chat-window")).toBeNull())
+  await userEvent.click(getByHook("ai-chat-button"))
+
+  // Then the unsent image attachment and draft text are still preserved
+  expect(await screen.findByRole("img", { name: "Attachment 1" })).toBeVisible()
+  expect(getByHook("chat-input-textarea")).toHaveValue("Follow-up draft")
+})
+
 it("keeps Escape textarea refocus working after a question card mounts and clears", async () => {
   // Given a local agent chat where the agent asks a question during a turn
   const { first } = await openNotebookChat()

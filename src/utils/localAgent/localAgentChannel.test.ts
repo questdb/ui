@@ -915,4 +915,31 @@ describe("LocalAgentChannel session reset notifications", () => {
     )
     expect(onSessionReset.mock.calls).toEqual([[], [], []])
   })
+
+  it("preserves startup and turn diagnostics that mention npx verbatim", async () => {
+    // Given a connected local agent channel
+    const { channel, sent, deliver } = connect()
+    const startupError =
+      'Failed to start MCP server "postgres": spawn npx ENOENT'
+    const turnError =
+      'MCP server "github" (npx -y @modelcontextprotocol/server-github) authentication failed: bad credentials'
+
+    // When an agent_status error and a failed agent_turn_end both mention npx
+    deliver(agentStatus("error", startupError))
+    const { turn } = startTurn(channel)
+    const prompt = sent.find((frame) => frame.type === "agent_prompt")
+    if (prompt?.type !== "agent_prompt") throw new Error("Expected prompt")
+    deliver({
+      v: EXPECTED_MCP_VERSION,
+      type: "agent_turn_end",
+      conversationId: prompt.conversationId,
+      turnId: prompt.turnId,
+      result: { outcome: "failed", error: turnError },
+    })
+
+    // Then both diagnostics reach the UI unchanged
+    expect(channel.getSnapshot().error).toBe(startupError)
+    await expect(turn).resolves.toEqual({ outcome: "failed", error: turnError })
+    channel.dispose()
+  })
 })

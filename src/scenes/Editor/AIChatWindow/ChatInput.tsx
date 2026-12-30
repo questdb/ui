@@ -494,8 +494,17 @@ const ContextBadgeIcon = styled.div`
   }
 `
 
+export type ComposerDraft = {
+  input: string
+  attachments: AgentPromptImage[]
+}
+
+export type ComposerDrafts = Map<number, ComposerDraft>
+
 export type ChatInputProps = {
   conversationId: string | null
+  composerKey?: number
+  composerDrafts?: ComposerDrafts
   queue: ChatQueue
   sendingImmediately?: boolean
   setQueue: (update: (current: ChatQueue) => ChatQueue) => boolean
@@ -536,6 +545,8 @@ export const ChatInput = forwardRef<ChatInputHandle, ChatInputProps>(
   (
     {
       conversationId,
+      composerKey,
+      composerDrafts,
       queue,
       sendingImmediately: preparing = false,
       setQueue,
@@ -554,7 +565,12 @@ export const ChatInput = forwardRef<ChatInputHandle, ChatInputProps>(
     },
     ref,
   ) => {
-    const [input, setInput] = useState("")
+    const [input, setInput] = useState(
+      () =>
+        (composerKey !== undefined
+          ? composerDrafts?.get(composerKey)?.input
+          : undefined) ?? "",
+    )
     const inputContainerRef = useRef<HTMLDivElement>(null)
     const textareaRef = useRef<HTMLTextAreaElement>(null)
     const restoreFocusAfterAnswer = useRef(false)
@@ -592,7 +608,12 @@ export const ChatInput = forwardRef<ChatInputHandle, ChatInputProps>(
     const sendingImmediately = preparing || submission?.saving === true
     const queued = submission?.saving ? undefined : submission
     // Images attached to the message being written.
-    const [attachments, setAttachments] = useState<AgentPromptImage[]>([])
+    const [attachments, setAttachments] = useState<AgentPromptImage[]>(
+      () =>
+        (composerKey !== undefined
+          ? composerDrafts?.get(composerKey)?.attachments
+          : undefined) ?? [],
+    )
     const fileInputRef = useRef<HTMLInputElement>(null)
     const readingAttachment = useRef(false)
     const [isReadingAttachment, setIsReadingAttachment] = useState(false)
@@ -605,6 +626,14 @@ export const ChatInput = forwardRef<ChatInputHandle, ChatInputProps>(
         mounted.current = false
       }
     }, [])
+    useLayoutEffect(() => {
+      if (composerKey === undefined || !composerDrafts) return
+      if (input === "" && attachments.length === 0) {
+        composerDrafts.delete(composerKey)
+      } else {
+        composerDrafts.set(composerKey, { input, attachments })
+      }
+    }, [composerKey, composerDrafts, input, attachments])
 
     const localAgent = useLocalAgent()
     const localAgentChannel = useLocalAgentChannel()

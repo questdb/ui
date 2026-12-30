@@ -1,4 +1,4 @@
-import React, { useEffect, useRef, useState } from "react"
+import React, { useEffect, useState } from "react"
 import { Description } from "@radix-ui/react-alert-dialog"
 import styled from "styled-components"
 import { ChatsCircleIcon } from "@phosphor-icons/react"
@@ -160,18 +160,11 @@ export const ConnectCodingAgentDialog = ({
     if (!open || !offlineAgent) setConnectAnother(false)
   }, [open, offlineAgent])
 
-  // Close once a chat agent connects (or the bridge transitions to connected),
-  // without closing when opened from an already-connected terminal-only agent.
-  const prevStatusRef = useRef(status)
+  // Close once a chat agent connects, without closing when a terminal-only
+  // MCP bridge connects or reconnects.
   useEffect(() => {
-    const prevStatus = prevStatusRef.current
-    prevStatusRef.current = status
     if (!open) return
-    const chatAgentConnected =
-      status === "connected" && Boolean(pairedAgent || localAgent)
-    const transitionedToConnected =
-      prevStatus !== "connected" && status === "connected"
-    if (chatAgentConnected || transitionedToConnected) {
+    if (status === "connected" && Boolean(pairedAgent || localAgent)) {
       onOpenChange(false)
     }
   }, [open, status, pairedAgent, localAgent, onOpenChange])

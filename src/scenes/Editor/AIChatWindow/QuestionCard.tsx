@@ -486,13 +486,13 @@ const QuestionForm = ({
   const pick = (target: AgentQuestionField, value: string) => {
     if (target.kind !== "choice") return
     if (target.multiple) {
-      const picked = answerValues(answers, target.id)
+      const picked = answerValues(answers, target.id, true)
       const checked = picked.includes(value)
       if (!checked && picked.length >= MAX_ANSWER_CHOICES) return
-      setAnswer(
-        target.id,
-        checked ? picked.filter((item) => item !== value) : [...picked, value],
-      )
+      const nextPicked = checked
+        ? picked.filter((item) => item !== value)
+        : [...picked, value]
+      setAnswer(target.id, nextPicked.length > 0 ? nextPicked : null)
       return
     }
     const next = { ...answers, [target.id]: value }
@@ -606,7 +606,7 @@ const QuestionForm = ({
   const renderChoice = (
     target: Extract<AgentQuestionField, { kind: "choice" }>,
   ) => {
-    const picked = answerValues(answers, target.id)
+    const picked = answerValues(answers, target.id, true)
     const own = answerValues(answers, target.otherFieldId)[0] ?? ""
     const unentered = unenteredText(target)
     return (
@@ -810,7 +810,7 @@ const QuestionForm = ({
                       data-hook="chat-question-review-item"
                     >
                       <ReviewQuestion>{views[index].text}</ReviewQuestion>
-                      <ReviewAnswer $missing={!summary || !!error}>
+                      <ReviewAnswer $missing={summary === null || !!error}>
                         {error ?? summary ?? "Not answered"}
                       </ReviewAnswer>
                       {unentered && (

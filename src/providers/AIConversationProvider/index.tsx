@@ -904,7 +904,8 @@ export const AIConversationProvider: React.FC<{
           isHistoryOpen: false,
           previousConversationId: null,
           activeConversationId: conversationId,
-          composerKey: isNewChat ? prev.composerKey : prev.composerKey + 1,
+          composerKey:
+            isNewChat || reopening ? prev.composerKey : prev.composerKey + 1,
         }))
         dispatch(actions.console.pushSidebarHistory({ type: "aiChat" }))
         void trackEvent(ConsoleEvent.AI_CHAT_OPEN)
@@ -1075,9 +1076,11 @@ export const AIConversationProvider: React.FC<{
         const updates: Partial<ChatWindowState> = {}
         if (prev.activeConversationId === conversationId) {
           updates.activeConversationId = fallbackId
+          updates.composerKey = prev.composerKey + 1
         }
         if (prev.previousConversationId === conversationId) {
           updates.previousConversationId = fallbackId
+          updates.composerKey = prev.composerKey + 1
         }
         return Object.keys(updates).length > 0 ? { ...prev, ...updates } : prev
       })

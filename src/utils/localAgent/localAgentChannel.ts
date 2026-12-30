@@ -115,15 +115,6 @@ export type LocalAgentPreferencesWire = {
   effort: string | null
 }
 
-// Older bridges and provider errors can suggest downloading a CLI via npx.
-// Connection guidance assumes the user already has their agent installed.
-const agentErrorForDisplay = (label: string, message: string): string => {
-  if (!/\bnpx\b/i.test(message)) return message
-  return /sign[ -]?in|log[ -]?in|authenticat/i.test(message)
-    ? `Open ${label} in your terminal and sign in, then try again.`
-    : `Open ${label} in your terminal to check the error, then try again.`
-}
-
 export type LocalAgentSnapshot = {
   info: AgentInfo
   state: AgentState
@@ -735,7 +726,7 @@ export class LocalAgentChannel {
         }
         this.update({
           state: msg.state,
-          error: msg.error && agentErrorForDisplay(this.info.label, msg.error),
+          error: msg.error,
           config: msg.config,
           conversationConfigs: msg.conversationConfigs,
           commands: msg.commands ?? [],
@@ -774,10 +765,7 @@ export class LocalAgentChannel {
           this.options.onSessionReset?.(msg.conversationId)
         }
         if (msg.result.outcome === "failed") {
-          this.settleTurn(msg.conversationId, msg.turnId, {
-            ...msg.result,
-            error: agentErrorForDisplay(this.info.label, msg.result.error),
-          })
+          this.settleTurn(msg.conversationId, msg.turnId, msg.result)
           return
         }
         this.settleTurn(

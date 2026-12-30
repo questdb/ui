@@ -679,4 +679,40 @@ describe("post-handshake agent consent contract", () => {
     )
     expect(readPendingPair()).toMatchObject({ consented: true, agent })
   })
+
+  it("offers the standalone node command switch on upgrade notices and initial Settings connect", async () => {
+    // Given an unconnected Settings panel
+    openConsole("/")
+    const settings = within(getHook("ai-settings-connect-agent"))
+    expect(settings.getByRole("code").textContent).toContain(
+      `npx @questdb/mcp-server-questdb@${EXPECTED_MCP_VERSION} connect`,
+    )
+
+    // When toggling the standalone command switch in Settings
+    await userEvent.click(
+      settings.getByRole("button", { name: "Show the node command" }),
+    )
+
+    // Then the initial connect command switches to the standalone node command
+    expect(settings.getByRole("code").textContent).toContain(
+      `node mcp-server-questdb-${EXPECTED_MCP_VERSION}.mjs connect`,
+    )
+
+    // When a paired chat agent connects with an older version
+    cleanup()
+    const [major, minor, patch] = EXPECTED_MCP_VERSION.split(".").map(Number)
+    const agent = { id: "claude", label: "Claude Code", cwd: "/tmp/work" }
+    await openLink("&mcp-agent=Claude%20Code&mcp-agent-cwd=/tmp/work")
+    await acceptWith({ v: `${major}.${minor}.${patch + 1}`, agent })
+
+    // Then the upgrade notice in PairingConsentModal lets the user switch to the standalone command
+    const notice = within(await findHook("mcp-pair-consent-version-mismatch"))
+    expect(notice.getByRole("code").textContent).toContain("npx ")
+    await userEvent.click(
+      notice.getByRole("button", { name: "Show the node command" }),
+    )
+    expect(notice.getByRole("code").textContent).toContain(
+      `node mcp-server-questdb-${EXPECTED_MCP_VERSION}.mjs connect`,
+    )
+  })
 })

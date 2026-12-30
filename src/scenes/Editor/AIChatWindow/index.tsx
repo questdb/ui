@@ -72,6 +72,7 @@ import {
   holdQueued,
   wasQueueCancelled,
   wasReplyStopped,
+  type ComposerDrafts,
   type QueuedEntry,
   type ChatInputHandle,
   type ChatQueue,
@@ -319,6 +320,7 @@ const AIChatWindow: React.FC = () => {
   const localAgent = useLocalAgent()
   const runTurn = useConversationTurn()
   const questionDrafts = useRef<QuestionDrafts>(new WeakMap())
+  const composerDrafts = useRef<ComposerDrafts>(new Map())
   const localAgentTransportReady = useLocalAgentTransportReady()
   const tables = useSelector(selectors.query.getTables)
   const { active: activeExecution } = useQueryExecutionState()
@@ -1399,6 +1401,14 @@ const AIChatWindow: React.FC = () => {
   }, [])
 
   useEffect(() => {
+    for (const key of composerDrafts.current.keys()) {
+      if (key !== chatWindowState.composerKey) {
+        composerDrafts.current.delete(key)
+      }
+    }
+  }, [chatWindowState.composerKey])
+
+  useEffect(() => {
     if (activeSidebar?.type !== "aiChat") {
       hasAutoFocusedRef.current = false
       return
@@ -1558,6 +1568,8 @@ const AIChatWindow: React.FC = () => {
               ) : null}
               <ChatInput
                 key={chatWindowState.composerKey}
+                composerKey={chatWindowState.composerKey}
+                composerDrafts={composerDrafts.current}
                 ref={chatInputRef}
                 queue={chatQueue}
                 setQueue={setComposerQueue}

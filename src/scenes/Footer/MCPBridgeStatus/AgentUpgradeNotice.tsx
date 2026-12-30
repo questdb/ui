@@ -1,4 +1,4 @@
-import React from "react"
+import React, { useState } from "react"
 import styled from "styled-components"
 import { WarningIcon } from "@phosphor-icons/react"
 import {
@@ -11,6 +11,7 @@ import {
   consoleUrlOf,
   type CommandChannel,
 } from "../../../components/ConnectCodingAgent/connectCommand"
+import { CommandChannelSwitch } from "../../../components/ConnectCodingAgent/parts"
 import { CopyableCommand } from "./CopyableCommand"
 import { chatAgentOf } from "../../../utils/localAgent/chatAgents"
 
@@ -42,7 +43,7 @@ export const AgentUpgradeNotice = ({
   agentLabel,
   agentId = null,
   workspace,
-  channel = "npx",
+  channel: controlledChannel,
 }: {
   severity: BridgeVersionMismatch
   agentLabel: string
@@ -50,6 +51,9 @@ export const AgentUpgradeNotice = ({
   workspace: string | null
   channel?: CommandChannel
 }) => {
+  const [uncontrolledChannel, setUncontrolledChannel] =
+    useState<CommandChannel>("npx")
+  const channel = controlledChannel ?? uncontrolledChannel
   // A custom agent (--agent-command) has no preset: no command runs it.
   const preset = chatAgentOf({ id: agentId ?? undefined, label: agentLabel })
   const command = restartCommandOf(
@@ -73,7 +77,18 @@ export const AgentUpgradeNotice = ({
               : `restart using npx ${MCP_PACKAGE}@${EXPECTED_MCP_VERSION} connect with your previous flags.`,
           )}
         </Detail>
-        {command && <CopyableCommand command={command} />}
+        {command && <CopyableCommand key={channel} command={command} />}
+        {command && controlledChannel === undefined && (
+          <Detail>
+            {channel === "npx"
+              ? "Using the standalone file?"
+              : "Run this from the folder containing the .mjs file."}{" "}
+            <CommandChannelSwitch
+              channel={channel}
+              onChange={setUncontrolledChannel}
+            />
+          </Detail>
+        )}
       </Text>
     </>
   )

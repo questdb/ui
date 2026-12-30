@@ -664,4 +664,50 @@ describe("QuestionCard", () => {
       ).toHaveAttribute("aria-selected", "true")
     },
   )
+
+  it("submits and reviews empty or whitespace-only choice option values", async () => {
+    // Given required single-select and multi-select fields whose options have empty and tab values
+    const delimiter: AgentQuestionField = {
+      id: "delimiter",
+      kind: "choice",
+      title: "Delimiter",
+      prompt: "Choose the delimiter.",
+      options: [
+        { value: "\t", label: "Tab", description: null },
+        { value: ",", label: "Comma", description: null },
+      ],
+      multiple: false,
+      required: true,
+      otherFieldId: null,
+    }
+    const flags: AgentQuestionField = {
+      id: "flags",
+      kind: "choice",
+      title: "Prefix",
+      prompt: "Choose any prefixes.",
+      options: [
+        { value: "", label: "None", description: null },
+        { value: " ", label: "Space", description: null },
+      ],
+      multiple: true,
+      required: true,
+      otherFieldId: null,
+    }
+    const { onAnswer } = renderCard(question([delimiter, flags]))
+
+    // When the user picks Tab on tab 1, picks None on tab 2, and reviews before sending
+    await userEvent.click(screen.getByRole("radio", { name: /Tab/ }))
+    await userEvent.click(screen.getByRole("checkbox", { name: /None/ }))
+    expect(screen.getByRole("checkbox", { name: /None/ })).toBeChecked()
+    await userEvent.click(screen.getByRole("button", { name: "Review" }))
+
+    // Then Review displays both labels without validation errors and Send preserves exact values
+    expect(screen.getByText("Tab")).toBeVisible()
+    expect(screen.getByText("None")).toBeVisible()
+    await userEvent.click(screen.getByRole("button", { name: "Send" }))
+    expect(onAnswer).toHaveBeenCalledWith({
+      delimiter: "\t",
+      flags: [""],
+    })
+  })
 })

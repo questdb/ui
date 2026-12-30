@@ -282,20 +282,20 @@ export const numericAnswer = (
 export const answerValues = (
   answers: Record<string, string | string[]>,
   id: string | null,
+  allowBlank = false,
 ): string[] => {
   if (id === null || !Object.prototype.hasOwnProperty.call(answers, id))
     return []
   const answer = answers[id]
-  return (Array.isArray(answer) ? answer : [answer]).filter(
-    (value) => value.trim() !== "",
-  )
+  const list = Array.isArray(answer) ? answer : [answer]
+  return allowBlank ? list : list.filter((value) => value.trim() !== "")
 }
 
 export const questionAnswerError = (
   field: AgentQuestionField,
   answers: Record<string, string | string[]>,
 ): string | null => {
-  const supplied = answerValues(answers, field.id)
+  const supplied = answerValues(answers, field.id, field.kind === "choice")
   if (!supplied.length) {
     const own =
       field.kind === "choice" &&

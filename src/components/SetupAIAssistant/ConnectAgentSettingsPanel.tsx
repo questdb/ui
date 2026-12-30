@@ -15,8 +15,10 @@ import { CopyableCommand } from "../../scenes/Footer/MCPBridgeStatus/CopyableCom
 import {
   connectCommandOf,
   consoleUrlOf,
+  type CommandChannel,
 } from "../ConnectCodingAgent/connectCommand"
 import { AGENT_VALUE } from "../ConnectCodingAgent/copy"
+import { CommandChannelSwitch } from "../ConnectCodingAgent/parts"
 import { TextButton } from "../TextButton"
 import { useMCPBridge } from "../../providers/MCPBridgeProvider"
 import type { PendingPairAgent } from "../../utils/mcp/mcpBridgeStorage"
@@ -78,6 +80,11 @@ const SwitchAgentButton = styled(TextButton)`
   margin-left: -0.4rem;
 `
 
+const ChannelNote = styled.span`
+  font-size: 1.2rem;
+  color: ${({ theme }) => theme.color.contentSecondary};
+`
+
 const trackCopy = () =>
   void trackEvent(ConsoleEvent.LOCAL_AGENT_COMMAND_COPY, { source: "settings" })
 
@@ -94,6 +101,7 @@ export const ConnectAgentSettingsPanel = ({
 }: ConnectAgentSettingsPanelProps) => {
   const { mcpClient, versionMismatch } = useMCPBridge()
   const [connectAnother, setConnectAnother] = useState(false)
+  const [channel, setChannel] = useState<CommandChannel>("npx")
   const { label, description, chatLede, chatAction, inAnotherTab } = agentStatus
 
   useEffect(() => {
@@ -174,7 +182,7 @@ export const ConnectAgentSettingsPanel = ({
   // For new setups, suggest the coding agent working from the terminal.
   const command = connectCommandOf(
     consoleUrlOf(window.location),
-    "npx",
+    channel,
     mcpClient?.chatAgent?.id ?? null,
   )
 
@@ -188,7 +196,13 @@ export const ConnectAgentSettingsPanel = ({
         <FieldLabel>
           Start {mcpClient?.chatAgent?.label ?? "your agent"}
         </FieldLabel>
-        <CopyableCommand command={command} onCopy={trackCopy} />
+        <CopyableCommand key={channel} command={command} onCopy={trackCopy} />
+        <ChannelNote>
+          {channel === "npx"
+            ? "Using the standalone file?"
+            : "Run this from the folder containing the .mjs file."}{" "}
+          <CommandChannelSwitch channel={channel} onChange={setChannel} />
+        </ChannelNote>
       </Field>
       {(pairedAgent || versionMismatch === "major") && (
         <SwitchAgentButton

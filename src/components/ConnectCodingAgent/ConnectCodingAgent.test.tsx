@@ -321,7 +321,7 @@ describe("connecting a coding agent", () => {
     ).not.toBeInTheDocument()
   })
 
-  it("auto-closes when the bridge transitions to connected while open", () => {
+  it("auto-closes when a chat agent connects while open, but stays open on terminal MCP reconnect", () => {
     // Given the dialog is open while disconnected
     offlineBridge.status = "disconnected"
     const onOpenChange = vi.fn()
@@ -334,8 +334,33 @@ describe("connecting a coding agent", () => {
     )
     expect(onOpenChange).not.toHaveBeenCalled()
 
-    // When the agent connects
+    // When a terminal-only MCP bridge reconnects without a chat agent
+    offlineBridge.status = "reconnecting"
+    rerender(
+      <ConnectCodingAgentDialog
+        open
+        onOpenChange={onOpenChange}
+        chatAgent={null}
+      />,
+    )
     offlineBridge.status = "connected"
+    rerender(
+      <ConnectCodingAgentDialog
+        open
+        onOpenChange={onOpenChange}
+        chatAgent={null}
+      />,
+    )
+
+    // Then the dialog stays open
+    expect(onOpenChange).not.toHaveBeenCalled()
+
+    // When a chat agent connects
+    offlineBridge.pairedAgent = {
+      id: "claude",
+      label: "Claude Code",
+      cwd: "/tmp/work",
+    }
     rerender(
       <ConnectCodingAgentDialog
         open

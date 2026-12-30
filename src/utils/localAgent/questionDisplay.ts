@@ -67,7 +67,7 @@ export const answerSummary = (
   field: AgentQuestionField,
   answers: Record<string, string | string[]>,
 ): string | null => {
-  const values = answerValues(answers, field.id)
+  const values = answerValues(answers, field.id, field.kind === "choice")
   if (field.kind === "text") return values.join(", ") || null
   // In the options' order, whatever order they were picked in.
   const picked = [
