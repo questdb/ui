@@ -3,6 +3,7 @@ import type { ConversationMeta } from "../../store/db"
 import {
   aiConversationStore,
   applyConversationMetaPatch,
+  DeletedNotebookError,
   mergeLocalAgentAccess,
   mergeMessages,
   MessageConflictError,
@@ -352,6 +353,10 @@ export class ConversationSession {
         if (error instanceof MessageConflictError) {
           toast.error(CHANGED_IN_ANOTHER_TAB)
           await this.reloadSaved()
+          return false
+        }
+        if (error instanceof DeletedNotebookError) {
+          toast.error("The notebook no longer exists. Start a new chat.")
           return false
         }
         // An API model has nothing to mark. Its turn runs unsaved, and the

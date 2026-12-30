@@ -475,7 +475,8 @@ const AIChatWindow: React.FC = () => {
     return (
       conversation.messages.length === 0 &&
       !conversation.queryKey &&
-      !conversation.tableId
+      !conversation.tableId &&
+      conversation.notebookBufferId === undefined
     )
   }, [conversation, conversationLocked])
 

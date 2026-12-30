@@ -91,6 +91,11 @@ const byId = (messages: ConversationMessage[]) =>
 
 export class MessageConflictError extends Error {}
 export class SuggestionNotApplied extends Error {}
+export class DeletedNotebookError extends Error {
+  constructor() {
+    super("The notebook no longer exists.")
+  }
+}
 
 export type AppliedSuggestion = { queryKey: QueryKey; bufferId?: number }
 
@@ -747,7 +752,7 @@ export const aiConversationStore = {
           meta.notebookBufferId !== undefined &&
           !(await db.buffers.get(meta.notebookBufferId))
         ) {
-          throw new Error("The notebook no longer exists.")
+          throw new DeletedNotebookError()
         }
         const published = {
           ...meta,

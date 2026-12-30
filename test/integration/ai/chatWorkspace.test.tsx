@@ -299,7 +299,9 @@ describe("the first prompt in a monitoring dashboard chat", () => {
 
   it("does not start a new bound chat turn if the dashboard was already discarded", async () => {
     // Given the untouched dashboard's close finished before its chat sent a prompt
-    const server = chatServer("openai", [])
+    const server = chatServer("openai", [
+      fixtures.createFinalResponse("openai", "Ready in a fresh chat."),
+    ])
     const { dashboard, conversationId } = await mountDashboardChat()
     await act(async () => editor!.closeBuffer(dashboard))
     expect(await bufferStore.getById(dashboard)).toBeUndefined()
@@ -307,12 +309,25 @@ describe("the first prompt in a monitoring dashboard chat", () => {
     // When the user sends a first prompt from the still-open chat panel
     await sendMessage("What does this dashboard show?")
 
-    // Then the chat does not persist a turn attached to the deleted ID
+    // Then the chat explains the notebook is gone and lets the user start a new chat
     await waitFor(() =>
-      expect(document.body).toHaveTextContent("Failed to save conversation"),
+      expect(document.body).toHaveTextContent(
+        "The notebook no longer exists. Start a new chat.",
+      ),
     )
     expect(server.requests).toHaveLength(0)
     expect(await aiConversationStore.getMessages(conversationId)).toEqual([])
+    expect(getByHook("chat-window-new")).toBeEnabled()
+
+    // When the user clicks New chat and sends a prompt
+    await userEvent.click(getByHook("chat-window-new"))
+    await sendMessage("List my tables")
+
+    // Then the fresh unbound chat sends cleanly
+    await waitFor(() => expect(server.requests).toHaveLength(1))
+    expect(
+      await screen.findByText("Ready in a fresh chat."),
+    ).toBeInTheDocument()
   })
 })
 
