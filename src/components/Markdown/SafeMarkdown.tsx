@@ -222,10 +222,12 @@ const InlineImage = ({
   )
 }
 
-// The last part of a path or file URL, decoded where it can be.
+// The last part of a path or file URL, split before decoding so percent-encoded
+// separators (%2F) or invalid percent sequences in parent folders stay intact.
 const fileNameOf = (src: string): string => {
-  const decoded = decodePath(src)
-  return decoded.split(/[\\/]/).filter(Boolean).pop() ?? decoded
+  const separator = WINDOWS_DRIVE_PATH.test(src) ? /[\\/]|%5c/i : /[\\/]/
+  const name = src.split(separator).filter(Boolean).pop() ?? src
+  return decodePath(name)
 }
 
 const urlTransform: UrlTransform = (url, key) => {

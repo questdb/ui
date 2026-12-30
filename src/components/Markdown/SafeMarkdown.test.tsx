@@ -152,6 +152,15 @@ describe("SafeMarkdown", () => {
       "![Chart](C:\\Users\\alice\\Desktop\\my%20chart.png)",
       "inline",
     )
+    const malformedDirImage = render(
+      "![Chart](/tmp/50%ad/my%20chart.png)",
+      "inline",
+    )
+    const encodedSlashImage = render("![Chart](/tmp/a%2Fb.png)", "inline")
+    const winMalformedImage = render(
+      "![Chart](C:\\Users\\alice\\Desktop\\50%ad.png)",
+      "inline",
+    )
     const web = render("[docs](https://questdb.com/docs)", "inline")
     const mail = render("[mail](mailto:support@example.com)", "inline")
 
@@ -172,6 +181,9 @@ describe("SafeMarkdown", () => {
     expect(winImage).not.toContain("<img")
     expect(winImage).toContain('data-hook="markdown-local-image"')
     expect(winImage).toContain("Image: Chart (my chart.png)")
+    expect(malformedDirImage).toContain("Image: Chart (my chart.png)")
+    expect(encodedSlashImage).toContain("Image: Chart (a/b.png)")
+    expect(winMalformedImage).toContain("Image: Chart (50%ad.png)")
     expect(web).toContain('href="https://questdb.com/docs"')
     expect(mail).toContain('href="mailto:support@example.com"')
   })

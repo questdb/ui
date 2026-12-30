@@ -147,7 +147,7 @@ describe("ChatAgentPopover", () => {
     },
   ])(
     "instructs updating to the expected version on a $severity mismatch without a preset command",
-    ({ severity, label, id, cwd, expected }) => {
+    async ({ severity, label, id, cwd, expected }) => {
       // Given a version mismatch where no preset restart command can be built
       bridge.status = "connected"
       bridge.versionMismatch = severity
@@ -155,11 +155,17 @@ describe("ChatAgentPopover", () => {
       // When
       renderPopover(label, id, cwd)
 
-      // Then the fallback notice names the expected version and complies with product wording
+      // Then the fallback notice names the expected version, complies with product wording, and toggles standalone node copy
       const notice = getHook("agent-popover-version-mismatch")
       expect(notice).toHaveTextContent(expected)
       expect(wordingOf(notice)).not.toMatch(NEVER_SAID)
       expect(within(notice).queryByRole("code")).not.toBeInTheDocument()
+      await userEvent.click(
+        within(notice).getByRole("button", { name: "Show the node command" }),
+      )
+      expect(notice).toHaveTextContent(
+        `node mcp-server-questdb-${EXPECTED_MCP_VERSION}.mjs connect with your previous flags.`,
+      )
     },
   )
 

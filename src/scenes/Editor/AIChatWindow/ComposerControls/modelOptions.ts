@@ -261,6 +261,26 @@ const API_EFFORT_CHOICES: EffortChoice[] = [
   { value: "high", label: "High" },
 ]
 
+// The config matching the model selected for this chat: this chat's own when
+// already on that model, else any session's config reported for that model.
+export const selectedAgentConfigFor = (
+  agent: LocalAgentSnapshot | null,
+  agentPreferences: ResolvedLocalAgentPreferences,
+  config: AgentConfig | null = agent?.config ?? null,
+): AgentConfig | null => {
+  if (!agent) return null
+  const model = effectiveAgentModel(agent, agentPreferences.model, config)
+  const isOwn = config !== null && model === (config.model?.current ?? null)
+  const configs = [
+    agent.config,
+    ...Object.values(agent.conversationConfigs ?? {}),
+  ]
+  const reported = isOwn
+    ? config
+    : configs.find((other) => other && (other.model?.current ?? null) === model)
+  return reported ?? config ?? agent.config ?? null
+}
+
 // The effort levels the user can ask for, or null when the selected model is
 // known to have none: OpenAI models take Default or High, an agent offers its
 // own levels.

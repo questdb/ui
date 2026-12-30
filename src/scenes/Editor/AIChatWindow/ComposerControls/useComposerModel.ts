@@ -26,6 +26,7 @@ import {
   effortControlFor,
   findOption,
   modelOptionLabel,
+  selectedAgentConfigFor,
   selectedOptionKey,
   type ModelSelection,
 } from "./modelOptions"
@@ -135,7 +136,11 @@ export const useComposerModel = () => {
     triggerProvider: selected?.group.provider,
     effort,
     agent,
-    agentConfig: agentConfig ?? agent?.config ?? null,
+    agentConfig: selectedAgentConfigFor(
+      agent,
+      agentPreferences,
+      agentConfig ?? agent?.config ?? null,
+    ),
     selectModel,
     selectEffort,
     restartAgent: () => channel?.restart(),

@@ -61,6 +61,10 @@ export const AgentUpgradeNotice = ({
     workspace,
     channel,
   )
+  const fallbackLauncher =
+    channel === "standalone"
+      ? `node mcp-server-questdb-${EXPECTED_MCP_VERSION}.mjs connect`
+      : `npx ${MCP_PACKAGE}@${EXPECTED_MCP_VERSION} connect`
   return (
     <>
       <WarningIcon size={16} weight="duotone" />
@@ -73,11 +77,11 @@ export const AgentUpgradeNotice = ({
             severity,
             command
               ? "restart with:"
-              : `restart using npx ${MCP_PACKAGE}@${EXPECTED_MCP_VERSION} connect with your previous flags.`,
+              : `restart using ${fallbackLauncher} with your previous flags.`,
           )}
         </Detail>
         {command && <CopyableCommand key={channel} command={command} />}
-        {command && controlledChannel === undefined && (
+        {controlledChannel === undefined && (
           <Detail>
             {channel === "npx"
               ? "Using the standalone file?"

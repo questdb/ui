@@ -7,6 +7,7 @@ import {
   effortControlFor,
   filterModelGroups,
   modelOptionLabel,
+  selectedAgentConfigFor,
   selectedOptionKey,
 } from "./modelOptions"
 
@@ -151,6 +152,46 @@ describe("buildModelGroups", () => {
     expect(
       buildModelGroups(settings, [], configurable)[0].options[0].detail,
     ).toBeNull()
+  })
+
+  it("resolves selectedAgentConfigFor from the switched model's reported config when the chat config is stale", () => {
+    // Given an agent whose global config has effort for "opus", while chat c1 is still on non-reasoning "fast"
+    const fastConfig = {
+      model: {
+        id: "model",
+        current: "fast",
+        choices: [
+          { value: "fast", name: "Fast", description: null, group: null },
+          { value: "opus", name: "Opus", description: null, group: null },
+        ],
+      },
+      effort: null,
+    }
+    const opusConfig = {
+      model: { ...fastConfig.model, current: "opus" },
+      effort: {
+        id: "thinkingLevel",
+        current: "high",
+        choices: [
+          { value: "high", name: "High", description: null, group: null },
+        ],
+      },
+    }
+    const pi: LocalAgentSnapshot = {
+      ...agent,
+      config: opusConfig,
+      conversationConfigs: { c1: fastConfig },
+    }
+
+    // When c1 switches preference to opus while conversationConfigs.c1 is still stale
+    const resolved = selectedAgentConfigFor(
+      pi,
+      { model: "opus", effort: null },
+      fastConfig,
+    )
+
+    // Then selectedAgentConfigFor returns opusConfig so slash commands and EffortPicker agree
+    expect(resolved).toBe(opusConfig)
   })
 
   it.each([

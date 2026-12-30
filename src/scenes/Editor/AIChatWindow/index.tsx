@@ -16,6 +16,7 @@ import {
   useLocalAgentChannel,
   useLocalAgentTransportReady,
 } from "../../../utils/localAgent/LocalAgentContext"
+import { selectedAgentConfigFor } from "./ComposerControls/modelOptions"
 import { isAgentCommand } from "./slashCommands"
 import { commandSupport, imageSupport, notYetText } from "./agentSupport"
 import {
@@ -681,12 +682,19 @@ const AIChatWindow: React.FC = () => {
 
   const canDispatchQueued = (id: string, entry: QueuedEntry) => {
     const snapshot = localAgentChannel?.getSnapshot() ?? null
-    const queuedConfig =
+    const rawConfig =
       localAgentChannel && id
         ? (agentConfigFor(localAgentChannel, id, messages) ??
           snapshot?.config ??
           null)
         : (snapshot?.config ?? null)
+    const queuedConfig = snapshot
+      ? selectedAgentConfigFor(
+          snapshot,
+          localAgentPreferencesOf(aiAssistantSettings, snapshot.info.id),
+          rawConfig,
+        )
+      : null
     const { blocksDispatch } = getQueueHold(entry, {
       currentModel,
       agent: snapshot,
@@ -1099,12 +1107,19 @@ const AIChatWindow: React.FC = () => {
     if (usesLocalAgent && !localAgentTransportReady)
       return "Waiting for your agent"
     const agent = usesLocalAgent ? localAgent : null
-    const activeConfig =
+    const rawActiveConfig =
       usesLocalAgent && localAgentChannel && conversationId
         ? (agentConfigFor(localAgentChannel, conversationId, messages) ??
           agent?.config ??
           null)
         : (agent?.config ?? null)
+    const activeConfig = agent
+      ? selectedAgentConfigFor(
+          agent,
+          localAgentPreferencesOf(aiAssistantSettings, agent.info.id),
+          rawActiveConfig,
+        )
+      : null
     const command = unlistedAgentCommand(request, agent, activeConfig)
     const missingImageSupport =
       Boolean(request.images?.length) && imageSupport(agent) === "no"
@@ -1225,11 +1240,20 @@ const AIChatWindow: React.FC = () => {
             !unlistedAgentCommand(
               userMessage,
               currentAgent,
-              (channel
-                ? agentConfigFor(channel, conversationId, messages)
-                : undefined) ??
-                currentAgent?.config ??
-                null,
+              currentAgent
+                ? selectedAgentConfigFor(
+                    currentAgent,
+                    localAgentPreferencesOf(
+                      selection.settings,
+                      currentAgent.info.id,
+                    ),
+                    (channel
+                      ? agentConfigFor(channel, conversationId, messages)
+                      : undefined) ??
+                      currentAgent.config ??
+                      null,
+                  )
+                : null,
             )))
       )
     }
