@@ -695,4 +695,71 @@ describe("MonacoEditor: query timeout", () => {
     expect(batch?.cells.map(({ sql }) => sql)).toEqual(["select 1", "select 2"])
     expect(batch).not.toHaveProperty("statementTimeoutMs")
   })
+
+  it("retires the loading notification if Monaco unmounts right as a query resolves", async () => {
+    // Given a slow SQL query whose HTTP response body finishes after unmount
+    const sql = "select 1"
+    const store = createStore(rootReducer)
+    let resolveBody!: (text: string) => void
+    vi.stubGlobal("fetch", (input: RequestInfo | URL) => {
+      if (!requestUrl(input).pathname.endsWith("/exec")) {
+        return Promise.resolve(Response.json([]))
+      }
+      const bodyPromise = new Promise<string>((resolve) => {
+        resolveBody = resolve
+      })
+      return Promise.resolve({
+        ok: true,
+        status: 200,
+        headers: new Headers({ "content-type": "application/json" }),
+        text: () => bodyPromise,
+      } as unknown as Response)
+    })
+    const scriptId = (await db.buffers.toArray())[0].id!
+    await db.buffers.update(scriptId, { value: sql })
+    const view = renderEditor(store)
+    await findHook("editor-ready")
+    await vi.waitFor(() => expect(editorActions).not.toHaveLength(0))
+
+    vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] })
+    try {
+      // When the query passes 1s, Monaco unmounts, and the HTTP 200 body then resolves
+      act(() => {
+        runEditorAction("Execute command")
+      })
+      act(() => {
+        vi.advanceTimersByTime(1000)
+      })
+      expect(store.getState().query.activeNotification?.type).toBe(
+        NotificationType.LOADING,
+      )
+
+      view.unmount()
+      await act(async () => {
+        resolveBody(
+          JSON.stringify({
+            query: sql,
+            columns: [{ name: "1", type: "INT" }],
+            dataset: [[1]],
+            count: 1,
+            timings: {
+              compiler: 0,
+              authentication: 0,
+              count: 0,
+              execute: 0,
+              fetch: 0,
+            },
+          }),
+        )
+        await Promise.resolve()
+      })
+
+      // Then the shared Log retires the loading notification instead of leaking its timer
+      expect(store.getState().query.activeNotification?.type).toBe(
+        NotificationType.SUCCESS,
+      )
+    } finally {
+      vi.useRealTimers()
+    }
+  })
 })

@@ -260,4 +260,36 @@ describe("run with timeout", () => {
     expect(screen.getByRole("alert").closest('[role="menu"]')).toBeNull()
     expect(input).toHaveFocus()
   })
+
+  it("keeps focus in custom input across preset hover and forwards Tab from the dialog container", async () => {
+    // Given the Run with timeout submenu is open for one query
+    const user = userEvent.setup()
+    const queries = [{ query: "select 1" }]
+    const { onRunQueryWithTimeout } = showMenu(queries)
+    await openTimeoutOptions("dropdown-item-run-with-timeout")
+    const dialog = getHook("dropdown-item-run-with-timeout-options")
+    const input = getHook("run-with-timeout-custom-input")
+    const runButton = getHook("run-with-timeout-custom-run")
+    const preset30m = screen.getByRole("menuitem", { name: "30m" })
+
+    // When the user types in Custom (ms), hovers a preset, slides back, and submits
+    await user.click(input)
+    await user.type(input, "12")
+    await user.hover(preset30m)
+    await user.hover(input)
+    expect(input).toHaveFocus()
+    await user.type(input, "345{Enter}")
+
+    // Then the custom duration runs rather than the hovered preset
+    expect(onRunQueryWithTimeout).toHaveBeenCalledWith(queries[0], 12_345)
+
+    // When focus lands on the dialog container, Tab and Shift+Tab reach custom controls
+    dialog.focus()
+    expect(dialog).toHaveFocus()
+    await user.keyboard("{Tab}")
+    expect(input).toHaveFocus()
+    dialog.focus()
+    await user.keyboard("{Shift>}{Tab}{/Shift}")
+    expect(runButton).toHaveFocus()
+  })
 })

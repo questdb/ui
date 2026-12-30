@@ -2261,6 +2261,62 @@ const MonacoEditor = ({
             ? inflightQuery
             : null
 
+        const retiredLoadingTarget = (currentQueryKey: QueryKey) => {
+          const state = store.getState().query
+          const latest =
+            outputBufferId === undefined
+              ? state.activeNotification
+              : state.queryNotifications[outputBufferId]?.[currentQueryKey]
+                  ?.latest
+          if (!loadingAt || latest?.createdAt !== loadingAt) return null
+          return {
+            updateActiveNotification:
+              state.activeNotification?.createdAt === loadingAt,
+          }
+        }
+
+        const buildSuccessNotification = (
+          result: QuestDB.QueryRawResult,
+          currentQueryKey: QueryKey,
+          updateActiveNotification?: boolean,
+        ) => {
+          if (result.type === QuestDB.Type.DQL) {
+            return {
+              query: currentQueryKey,
+              isExplain: isRunningExplain,
+              jitCompiled: result.explain?.jitCompiled ?? false,
+              content: (
+                <QueryResult {...result.timings} rowCount={result.count} />
+              ),
+              sideContent: <QueryInNotification query={queryToRun} />,
+              updateActiveNotification,
+            }
+          }
+          if (result.type === QuestDB.Type.NOTICE) {
+            return {
+              query: currentQueryKey,
+              isExplain: isRunningExplain,
+              content: (
+                <Text color="contentPrimary" ellipsis title={queryToRun}>
+                  {result.notice}
+                  {queryToRun !== undefined &&
+                    queryToRun !== "" &&
+                    `: ${queryToRun}`}
+                </Text>
+              ),
+              sideContent: <QueryInNotification query={queryToRun} />,
+              type: NotificationType.NOTICE,
+              updateActiveNotification,
+            }
+          }
+          return {
+            query: currentQueryKey,
+            isExplain: isRunningExplain,
+            content: <QueryInNotification query={queryToRun} />,
+            updateActiveNotification,
+          }
+        }
+
         const { promise: queryPromise, queryId } = quest.queryRaw(
           normalizeQueryText(queryToRun),
           {
@@ -2275,7 +2331,21 @@ const MonacoEditor = ({
         void queryPromise
           .then((result) => {
             const { inflightQuery, currentQueryKey } = settleExecution()
-            if (!editorRef.current) return
+            if (!editorRef.current) {
+              const target = retiredLoadingTarget(currentQueryKey)
+              if (!target) return
+              dispatch(
+                actions.query.addNotification(
+                  buildSuccessNotification(
+                    result,
+                    currentQueryKey,
+                    target.updateActiveNotification,
+                  ),
+                  outputBufferId,
+                ),
+              )
+              return
+            }
 
             const targetBufferIdStr = targetBufferId.toString()
             if (executionRefs.current[targetBufferIdStr]) {
@@ -2312,38 +2382,12 @@ const MonacoEditor = ({
 
             if (
               result.type === QuestDB.Type.DDL ||
-              result.type === QuestDB.Type.DML
+              result.type === QuestDB.Type.DML ||
+              result.type === QuestDB.Type.NOTICE
             ) {
               dispatch(
                 actions.query.addNotification(
-                  {
-                    query: currentQueryKey,
-                    isExplain: isRunningExplain,
-                    content: <QueryInNotification query={queryToRun} />,
-                  },
-                  outputBufferId,
-                ),
-              )
-              eventBus.publish(EventType.MSG_QUERY_SCHEMA)
-            }
-
-            if (result.type === QuestDB.Type.NOTICE) {
-              dispatch(
-                actions.query.addNotification(
-                  {
-                    query: currentQueryKey,
-                    isExplain: isRunningExplain,
-                    content: (
-                      <Text color="contentPrimary" ellipsis title={queryToRun}>
-                        {result.notice}
-                        {queryToRun !== undefined &&
-                          queryToRun !== "" &&
-                          `: ${queryToRun}`}
-                      </Text>
-                    ),
-                    sideContent: <QueryInNotification query={queryToRun} />,
-                    type: NotificationType.NOTICE,
-                  },
+                  buildSuccessNotification(result, currentQueryKey),
                   outputBufferId,
                 ),
               )
@@ -2354,18 +2398,7 @@ const MonacoEditor = ({
               setLastExecutedQuery(queryToRun)
               dispatch(
                 actions.query.addNotification(
-                  {
-                    query: currentQueryKey,
-                    isExplain: isRunningExplain,
-                    jitCompiled: result.explain?.jitCompiled ?? false,
-                    content: (
-                      <QueryResult
-                        {...result.timings}
-                        rowCount={result.count}
-                      />
-                    ),
-                    sideContent: <QueryInNotification query={queryToRun} />,
-                  },
+                  buildSuccessNotification(result, currentQueryKey),
                   outputBufferId,
                 ),
               )
@@ -2485,15 +2518,9 @@ const MonacoEditor = ({
             } else {
               // Switching to a notebook unmounts Monaco before the abort
               // settles. Retire only this run's loading entry in the shared Log.
-              const state = store.getState().query
-              const latest =
-                outputBufferId === undefined
-                  ? state.activeNotification
-                  : state.queryNotifications[outputBufferId]?.[currentQueryKey]
-                      ?.latest
-              if (!loadingAt || latest?.createdAt !== loadingAt) return
-              updateActiveNotification =
-                state.activeNotification?.createdAt === loadingAt
+              const target = retiredLoadingTarget(currentQueryKey)
+              if (!target) return
+              updateActiveNotification = target.updateActiveNotification
             }
 
             dispatch(

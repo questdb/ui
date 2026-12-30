@@ -67,10 +67,12 @@ import {} from "../../../utils/ai/settings"
 import { buildSnapshot } from "../../../utils/ai/notebookSnapshot"
 import type { NotebookFlowContext } from "../../../utils/ai/executeAIFlow"
 import { buildWorkspaceInfo } from "../../../utils/ai/workspaceInfo"
+import { QueryElapsedTime } from "../../../components/QueryElapsedTime"
 import { QueryInNotification } from "../Monaco/query-in-notification"
 import { useQueryExecutionState } from "../../../hooks/useQueryExecutionState"
 import { getLastTurnWithUnactionedDiff } from "../../../utils/ai/turnView"
 import { runDetachedQuery } from "../../../utils/runDetachedQuery"
+import { getDefaultQueryTimeoutMs } from "../../../utils/queryTimeout"
 
 const CancelButton = styled(Button)`
   padding: 1.2rem 0.6rem;
@@ -535,6 +537,8 @@ const AIChatWindow: React.FC = () => {
         bufferId: notificationNamespaceKey,
         queryKey,
         execute: () => {
+          const runStartedAt = Date.now()
+          const statementTimeoutMs = getDefaultQueryTimeoutMs()
           const timeoutId = window.setTimeout(() => {
             dispatch(
               actions.query.addNotification(
@@ -544,6 +548,10 @@ const AIChatWindow: React.FC = () => {
                   content: (
                     <Box gap="1rem" align="center">
                       <Text color="contentPrimary">Running...</Text>
+                      <QueryElapsedTime
+                        startedAt={runStartedAt}
+                        timeoutMs={statementTimeoutMs}
+                      />
                       <CancelButton
                         variant="dangerGhost"
                         onClick={() => {
@@ -572,6 +580,7 @@ const AIChatWindow: React.FC = () => {
             executionRefs,
             releaseExecution: questExecution.releaseExecution,
             sourceBufferId,
+            statementTimeoutMs,
             onQueryStarted: (nextQueryId) => {
               queryId = nextQueryId
             },

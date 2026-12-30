@@ -28,7 +28,7 @@ const Content = styled(RadixPopover.Content)`
   ${menuContainerStyles}
   min-width: var(--radix-popover-trigger-width);
   max-width: min(42rem, calc(100vw - 2rem));
-  max-height: min(50vh, 42rem);
+  max-height: min(50vh, 42rem, var(--radix-popover-content-available-height));
   overflow-y: auto;
 `
 
@@ -283,6 +283,7 @@ export const DefaultQueryTimeoutField = ({
             ref={contentRef}
             align="start"
             sideOffset={4}
+            collisionPadding={8}
             aria-label="Query timeout"
             tabIndex={-1}
             style={{ outline: "none" }}

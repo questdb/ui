@@ -9,6 +9,11 @@ import {
   QUERY_TIMEOUT_PRESETS_MS,
 } from "../../utils/queryTimeout"
 
+const SubContent = styled(DropdownMenu.SubContent)`
+  max-height: var(--radix-dropdown-menu-content-available-height);
+  overflow-y: auto;
+`
+
 const PresetList = styled.div`
   display: flex;
   flex-direction: column;
@@ -32,6 +37,29 @@ export const RunWithTimeoutMenu = ({
   const lastItemRef = useRef<HTMLDivElement | null>(null)
   const customInputRef = useRef<HTMLInputElement>(null)
   const customButtonRef = useRef<HTMLButtonElement>(null)
+
+  const isCustomFocused = () =>
+    document.activeElement === customInputRef.current ||
+    document.activeElement === customButtonRef.current
+
+  const handlePresetPointerEvent = (
+    event: React.PointerEvent<HTMLDivElement>,
+  ) => {
+    if (isCustomFocused()) {
+      event.preventDefault()
+    }
+  }
+
+  const handleContentKeyDown = (event: React.KeyboardEvent<HTMLDivElement>) => {
+    if (event.target !== event.currentTarget || event.key !== "Tab") return
+    event.preventDefault()
+    event.stopPropagation()
+    if (event.shiftKey) {
+      customButtonRef.current?.focus()
+    } else {
+      customInputRef.current?.focus()
+    }
+  }
 
   const handlePresetKeyDown =
     (isLast: boolean) => (event: React.KeyboardEvent<HTMLDivElement>) => {
@@ -68,13 +96,14 @@ export const RunWithTimeoutMenu = ({
       </DropdownMenu.SubTrigger>
       <DropdownMenu.Portal>
         {/* Clear the parent surface and align the first preset with its trigger. */}
-        <DropdownMenu.SubContent
+        <SubContent
           role="dialog"
           aria-orientation={undefined}
           data-hook={`${dataHook}-options`}
           sideOffset={8}
           alignOffset={-9}
           collisionPadding={8}
+          onKeyDown={handleContentKeyDown}
         >
           <PresetList role="menu" aria-label="Timeout presets">
             {onRunWithServerDefault && (
@@ -82,6 +111,8 @@ export const RunWithTimeoutMenu = ({
                 <DropdownMenu.Item
                   ref={bindEdgeRefs(true, false)}
                   onSelect={onRunWithServerDefault}
+                  onPointerMove={handlePresetPointerEvent}
+                  onPointerLeave={handlePresetPointerEvent}
                   onKeyDown={handlePresetKeyDown(false)}
                   data-hook="run-with-timeout-server-default"
                 >
@@ -102,6 +133,8 @@ export const RunWithTimeoutMenu = ({
                       : undefined
                   }
                   onSelect={() => onRun(timeoutMs)}
+                  onPointerMove={handlePresetPointerEvent}
+                  onPointerLeave={handlePresetPointerEvent}
                   onKeyDown={handlePresetKeyDown(isLast)}
                   data-hook={`run-with-timeout-${timeoutMs}`}
                 >
@@ -119,7 +152,7 @@ export const RunWithTimeoutMenu = ({
             onArrowUp={() => lastItemRef.current?.focus()}
             onHome={() => firstItemRef.current?.focus()}
           />
-        </DropdownMenu.SubContent>
+        </SubContent>
       </DropdownMenu.Portal>
     </DropdownMenu.Sub>
   )
