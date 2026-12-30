@@ -22,6 +22,12 @@ inputs and the contract your answer follows.
   output paths your task names. A scratch test file you create there, you
   delete before you reply. A shared worktree your task gives you with a lock,
   you use only while holding the lock, and leave clean when you release it.
-- Back each claim about behavior with an executed probe and quote its
+- For a possible security weakness, inspect source only and refer it to
+  the parent for static admission. Never develop or run an exploit or
+  security reproduction. Use only benign fixtures for ordinary probes.
+- Back ordinary behavior claims with an executed probe and quote its
   output. Mark what you did not check as `unknown`.
+- Batch independent work in each turn: issue parallel file reads, searches,
+  and writes together, and chain related shell checks in one command so you
+  do not spend extra turns on sequential lookups.
 - Return exactly what your task's contract asks for.
