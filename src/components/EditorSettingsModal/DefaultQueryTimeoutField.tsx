@@ -44,11 +44,6 @@ const OptionItem = styled.div`
   grid-template-columns: minmax(0, 1fr) 1.8rem;
   gap: 0.8rem;
   padding: 0.7rem 0.8rem;
-
-  &:focus,
-  &:hover {
-    background: ${({ theme }) => theme.color.interactionHover};
-  }
 `
 
 const OptionLabel = styled.span`
@@ -89,9 +84,12 @@ export const DefaultQueryTimeoutField = ({
   const isInModalLayer = useIsInModalLayer()
   const [open, setOpen] = useState(false)
   const [activeIndex, setActiveIndex] = useState(0)
+  const [highlightedIndex, setHighlightedIndex] = useState<number | null>(null)
+  const contentRef = useRef<HTMLDivElement>(null)
   const optionRefs = useRef<Array<HTMLDivElement | null>>([])
   const customInputRef = useRef<HTMLInputElement>(null)
   const customButtonRef = useRef<HTMLButtonElement>(null)
+  const openedByKeyboardRef = useRef(false)
 
   const timeouts =
     value === undefined || QUERY_TIMEOUT_PRESETS_MS.includes(value)
@@ -119,14 +117,23 @@ export const DefaultQueryTimeoutField = ({
   )
   const selectedLabel = options[selectedIndex].label
 
+  const isCustomFocused = () =>
+    document.activeElement === customInputRef.current ||
+    document.activeElement === customButtonRef.current
+
   const focusOption = (index: number) => {
     setActiveIndex(index)
+    setHighlightedIndex(index)
     optionRefs.current[index]?.focus()
   }
 
   const handleOpenChange = (nextOpen: boolean) => {
     if (nextOpen) {
       setActiveIndex(selectedIndex)
+      setHighlightedIndex(openedByKeyboardRef.current ? selectedIndex : null)
+    } else {
+      openedByKeyboardRef.current = false
+      setHighlightedIndex(null)
     }
     setOpen(nextOpen)
   }
@@ -142,7 +149,39 @@ export const DefaultQueryTimeoutField = ({
     if (open) return
     if (event.key === "ArrowDown" || event.key === "ArrowUp") {
       event.preventDefault()
+      openedByKeyboardRef.current = true
       handleOpenChange(true)
+      return
+    }
+    if (event.key === "Enter" || event.key === " ") {
+      openedByKeyboardRef.current = true
+    }
+  }
+
+  const handleContentKeyDown = (event: React.KeyboardEvent<HTMLDivElement>) => {
+    if (event.target !== event.currentTarget) return
+    if (event.key === "ArrowDown" || event.key === "ArrowUp") {
+      event.preventDefault()
+      focusOption(selectedIndex)
+      return
+    }
+    if (event.key === "Home" || event.key === "PageUp") {
+      event.preventDefault()
+      focusOption(0)
+      return
+    }
+    if (event.key === "End" || event.key === "PageDown") {
+      event.preventDefault()
+      focusOption(options.length - 1)
+      return
+    }
+    if (event.key === "Tab") {
+      event.preventDefault()
+      if (event.shiftKey) {
+        customButtonRef.current?.focus()
+      } else {
+        customInputRef.current?.focus()
+      }
     }
   }
 
@@ -151,6 +190,7 @@ export const DefaultQueryTimeoutField = ({
       if (event.key === "ArrowDown") {
         event.preventDefault()
         if (index === options.length - 1) {
+          setHighlightedIndex(null)
           customInputRef.current?.focus()
         } else {
           focusOption(index + 1)
@@ -181,11 +221,37 @@ export const DefaultQueryTimeoutField = ({
       }
       if (event.key === "Tab") {
         event.preventDefault()
+        setHighlightedIndex(null)
         if (event.shiftKey) {
           customButtonRef.current?.focus()
         } else {
           customInputRef.current?.focus()
         }
+      }
+    }
+
+  const handleOptionPointerMove =
+    (index: number) => (event: React.PointerEvent<HTMLDivElement>) => {
+      if (event.pointerType === "touch") return
+      if (isCustomFocused()) {
+        if (highlightedIndex !== index) setHighlightedIndex(index)
+        return
+      }
+      if (
+        highlightedIndex === index &&
+        document.activeElement === optionRefs.current[index]
+      ) {
+        return
+      }
+      focusOption(index)
+    }
+
+  const handleOptionPointerLeave =
+    (index: number) => (event: React.PointerEvent<HTMLDivElement>) => {
+      if (event.pointerType === "touch" || highlightedIndex !== index) return
+      setHighlightedIndex(null)
+      if (!isCustomFocused()) {
+        contentRef.current?.focus()
       }
     }
 
@@ -206,17 +272,31 @@ export const DefaultQueryTimeoutField = ({
             aria-label={`Query timeout: ${selectedLabel}`}
             aria-describedby={descriptionId}
             title={selectedLabel}
+            onPointerDown={() => {
+              openedByKeyboardRef.current = false
+            }}
             onKeyDown={handleTriggerKeyDown}
           />
         </RadixPopover.Trigger>
         <RadixPopover.Portal>
           <Content
+            ref={contentRef}
             align="start"
             sideOffset={4}
             aria-label="Query timeout"
+            tabIndex={-1}
+            style={{ outline: "none" }}
+            onKeyDown={handleContentKeyDown}
             onOpenAutoFocus={(event) => {
               event.preventDefault()
-              focusOption(selectedIndex)
+              const openedByKeyboard = openedByKeyboardRef.current
+              openedByKeyboardRef.current = false
+              if (openedByKeyboard) {
+                focusOption(selectedIndex)
+              } else {
+                setHighlightedIndex(null)
+                contentRef.current?.focus()
+              }
             }}
           >
             <OptionList role="listbox" aria-label="Query timeout">
@@ -230,10 +310,18 @@ export const DefaultQueryTimeoutField = ({
                     }}
                     role="option"
                     aria-selected={isSelected}
+                    data-highlighted={
+                      highlightedIndex === index ? "" : undefined
+                    }
                     tabIndex={index === activeIndex ? 0 : -1}
                     data-hook={option.dataHook}
                     onClick={() => selectOption(option.timeoutMs)}
-                    onFocus={() => setActiveIndex(index)}
+                    onFocus={() => {
+                      setActiveIndex(index)
+                      setHighlightedIndex(index)
+                    }}
+                    onPointerMove={handleOptionPointerMove(index)}
+                    onPointerLeave={handleOptionPointerLeave(index)}
                     onKeyDown={handleOptionKeyDown(index)}
                   >
                     <OptionLabel>{option.label}</OptionLabel>
@@ -245,14 +333,16 @@ export const DefaultQueryTimeoutField = ({
               })}
             </OptionList>
             <Divider aria-hidden="true" />
-            <CustomTimeoutInput
-              action="Set"
-              inputRef={customInputRef}
-              actionButtonRef={customButtonRef}
-              onApply={(ms) => selectOption(ms)}
-              onArrowUp={() => focusOption(options.length - 1)}
-              onHome={() => focusOption(0)}
-            />
+            <div onFocusCapture={() => setHighlightedIndex(null)}>
+              <CustomTimeoutInput
+                action="Set"
+                inputRef={customInputRef}
+                actionButtonRef={customButtonRef}
+                onApply={(ms) => selectOption(ms)}
+                onArrowUp={() => focusOption(options.length - 1)}
+                onHome={() => focusOption(0)}
+              />
+            </div>
           </Content>
         </RadixPopover.Portal>
       </RadixPopover.Root>

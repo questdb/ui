@@ -154,4 +154,54 @@ describe("query timeout", () => {
     await user.keyboard("{Tab}{Home}")
     expect(screen.getByRole("option", { name: "Server default" })).toHaveFocus()
   })
+
+  it("keeps one active highlight synced between hover and keyboard selection", async () => {
+    // Given the Query timeout popover opened by mouse click
+    const user = userEvent.setup()
+    renderSettings()
+    await user.click(screen.getByRole("button", { name: /^Query timeout/ }))
+    const options = screen.getAllByRole("option")
+
+    // Then no option is pre-highlighted until hover or keyboard movement
+    expect(options.filter((o) => o.hasAttribute("data-highlighted"))).toEqual(
+      [],
+    )
+
+    // When hovering 15m, pressing ArrowDown, and pressing Enter
+    const option15m = screen.getByRole("option", { name: "15m" })
+    const option30m = screen.getByRole("option", { name: "30m" })
+    await user.hover(option15m)
+    expect(
+      screen
+        .getAllByRole("option")
+        .filter((o) => o.hasAttribute("data-highlighted")),
+    ).toEqual([option15m])
+    expect(option15m).toHaveFocus()
+
+    await user.keyboard("{ArrowDown}")
+    expect(
+      screen
+        .getAllByRole("option")
+        .filter((o) => o.hasAttribute("data-highlighted")),
+    ).toEqual([option30m])
+    expect(option30m).toHaveFocus()
+
+    await user.keyboard("{Enter}")
+
+    // Then the popover closes and selects 30m
+    expect(screen.queryByRole("listbox")).not.toBeInTheDocument()
+    const trigger = screen.getByRole("button", { name: "Query timeout: 30m" })
+    expect(trigger).toBeVisible()
+
+    // When reopening via keyboard ArrowDown, only the selected 30m is highlighted
+    trigger.focus()
+    await user.keyboard("{ArrowDown}")
+    const reopened30m = screen.getByRole("option", { name: "30m" })
+    expect(reopened30m).toHaveFocus()
+    expect(
+      screen
+        .getAllByRole("option")
+        .filter((o) => o.hasAttribute("data-highlighted")),
+    ).toEqual([reopened30m])
+  })
 })

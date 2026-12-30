@@ -1,4 +1,4 @@
-import React from "react"
+import React, { useEffect, useState } from "react"
 import { Stop } from "../../../../components/icons"
 import { Queue } from "@phosphor-icons/react"
 import { Box, Text } from "../../../../components"
@@ -60,6 +60,11 @@ const liveRegionMessage = (
   }
 }
 
+type HeldRefreshTiming = {
+  startedAt: number
+  timeoutMs?: number
+}
+
 type Props = {
   // Labels this cell's telemetry.
   cellId?: string
@@ -77,6 +82,9 @@ export const StatusNotification: React.FC<Props> = ({
   const trackEvent = useNotebookTelemetry(cellId)
   const refreshProgress = showsRefreshProgress(slot)
   const refreshingHeld = useHeldFlag(refreshProgress, REFRESHING_MIN_VISIBLE_MS)
+  const [heldRefreshTiming, setHeldRefreshTiming] = useState<
+    HeldRefreshTiming | undefined
+  >(undefined)
   const activeResult: SingleQueryResult = slot.result ?? {
     type: "queued",
     query: slot.sql,
@@ -92,6 +100,38 @@ export const StatusNotification: React.FC<Props> = ({
     BACKGROUND_STOP_DELAY_MS,
     BACKGROUND_STOP_MIN_VISIBLE_MS,
   )
+  const displayedRefreshTiming = refreshProgress
+    ? slot.refreshStartedAt !== undefined
+      ? {
+          startedAt: slot.refreshStartedAt,
+          timeoutMs: slot.refreshTimeoutMs,
+        }
+      : undefined
+    : showsRefreshing
+      ? heldRefreshTiming
+      : undefined
+
+  useEffect(() => {
+    if (refreshProgress) {
+      setHeldRefreshTiming(
+        slot.refreshStartedAt !== undefined
+          ? {
+              startedAt: slot.refreshStartedAt,
+              timeoutMs: slot.refreshTimeoutMs,
+            }
+          : undefined,
+      )
+      return
+    }
+    if (!showsRefreshing) {
+      setHeldRefreshTiming(undefined)
+    }
+  }, [
+    refreshProgress,
+    showsRefreshing,
+    slot.refreshStartedAt,
+    slot.refreshTimeoutMs,
+  ])
   const displayedStatus =
     retainedResultStatus !== undefined && slot.result?.type === "dql"
       ? `${retainedResultStatus} Showing previous results.`
@@ -148,10 +188,10 @@ export const StatusNotification: React.FC<Props> = ({
         content={
           <Box gap="1rem" align="center">
             <Text color="contentPrimary">Refreshing...</Text>
-            {slot.refreshStartedAt !== undefined && (
+            {displayedRefreshTiming !== undefined && (
               <QueryElapsedTime
-                startedAt={slot.refreshStartedAt}
-                timeoutMs={slot.refreshTimeoutMs}
+                startedAt={displayedRefreshTiming.startedAt}
+                timeoutMs={displayedRefreshTiming.timeoutMs}
               />
             )}
             {cancelButton}

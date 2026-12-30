@@ -333,4 +333,49 @@ describe("StatusNotification during a refresh round", () => {
     expect(container.textContent).not.toContain("Refreshing...")
     expect(screen.getByRole("button", { name: "Stop" })).toBeVisible()
   })
+
+  it("keeps elapsed time visible through the 250ms hold after a fast manual refresh", () => {
+    // Given a manual refresh admitted at T0 with a 30 minute timeout
+    vi.setSystemTime(10_000)
+    const slot = slotOf({
+      refreshing: "manual",
+      refreshStartedAt: 10_000,
+      refreshTimeoutMs: 1_800_000,
+      result: rowsResult,
+      fetchedAt: 1000,
+      timings,
+    })
+    const { container, rerender } = renderComponent(
+      <StatusNotification slot={slot} onCancelQuery={vi.fn()} />,
+    )
+    expect(container.textContent).toContain("Refreshing...")
+    expect(container.textContent).toContain("Elapsed: <1s/30m")
+
+    // When the refresh settles after 50ms within the minimum display window
+    act(() => {
+      vi.advanceTimersByTime(50)
+    })
+    rerender(
+      <StatusNotification
+        slot={{
+          ...slot,
+          refreshing: null,
+          refreshStartedAt: undefined,
+          refreshTimeoutMs: undefined,
+        }}
+        onCancelQuery={vi.fn()}
+      />,
+    )
+
+    // Then elapsed time remains mounted beside Refreshing... until the hold expires
+    expect(container.textContent).toContain("Refreshing...")
+    expect(container.textContent).toContain("Elapsed: <1s/30m")
+
+    act(() => {
+      vi.advanceTimersByTime(200)
+    })
+    expect(container.textContent).not.toContain("Refreshing...")
+    expect(container.textContent).not.toContain("Elapsed:")
+    expect(container.textContent).toContain("1 row")
+  })
 })
