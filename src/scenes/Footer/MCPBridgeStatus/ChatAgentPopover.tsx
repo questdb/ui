@@ -233,7 +233,6 @@ export const ChatAgentPopover = forwardRef<HTMLDivElement, Props>(
           >
             <AgentUpgradeNotice
               severity={versionMismatch}
-              agentLabel={agentLabel}
               agentId={id ?? null}
               workspace={workspace}
             />

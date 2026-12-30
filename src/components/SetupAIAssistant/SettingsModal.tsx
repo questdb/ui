@@ -1401,7 +1401,6 @@ export const SettingsModal = ({ open, onOpenChange }: SettingsModalProps) => {
                         >
                           <AgentUpgradeNotice
                             severity={versionMismatch}
-                            agentLabel={localAgent.info.label}
                             agentId={localAgent.info.id}
                             workspace={localAgent.info.cwd}
                           />

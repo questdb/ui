@@ -438,7 +438,6 @@ export const PairingConsentModal: React.FC<Props> = ({
               {agent ? (
                 <AgentUpgradeNotice
                   severity={versionMismatch}
-                  agentLabel={agent.label}
                   agentId={agent.id ?? null}
                   workspace={agent.cwd}
                 />

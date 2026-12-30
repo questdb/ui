@@ -150,6 +150,16 @@ const SafeImage = ({
 
 const DropImage = () => null
 
+const WINDOWS_DRIVE_PATH = /^[a-z]:(?:[\\/]|%5c)/i
+
+const decodePath = (value: string): string => {
+  try {
+    return decodeURIComponent(value)
+  } catch {
+    return value
+  }
+}
+
 const isWebLink = (href: string): boolean =>
   isHttpUrl(href) || /^(mailto:|tel:)/i.test(href) || href.startsWith("#")
 
@@ -159,7 +169,7 @@ const InlineLink = (props: React.ComponentProps<"a">) => {
     return <SafeLink {...props} />
   }
   return (
-    <span title={href} data-hook="markdown-local-link">
+    <span title={decodePath(href)} data-hook="markdown-local-link">
       {children}
     </span>
   )
@@ -214,12 +224,8 @@ const InlineImage = ({
 
 // The last part of a path or file URL, decoded where it can be.
 const fileNameOf = (src: string): string => {
-  const name = src.split(/[\\/]/).filter(Boolean).pop() ?? src
-  try {
-    return decodeURIComponent(name)
-  } catch {
-    return name
-  }
+  const decoded = decodePath(src)
+  return decoded.split(/[\\/]/).filter(Boolean).pop() ?? decoded
 }
 
 const urlTransform: UrlTransform = (url, key) => {
@@ -232,9 +238,12 @@ const urlTransform: UrlTransform = (url, key) => {
   return defaultUrlTransform(url)
 }
 
-// Chat also keeps file: links, which it shows as text and never opens.
+// Chat also keeps file: and Windows drive paths, shown as text and never opened.
 const inlineUrlTransform: UrlTransform = (url, key, node) =>
-  key === "href" && /^file:/i.test(url) ? url : urlTransform(url, key, node)
+  (key === "href" || key === "src") &&
+  (/^file:/i.test(url) || WINDOWS_DRIVE_PATH.test(url))
+    ? url
+    : urlTransform(url, key, node)
 
 type SafeMarkdownProps = {
   children: string

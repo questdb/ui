@@ -140,6 +140,18 @@ describe("SafeMarkdown", () => {
     // When
     const path = render("[Open the chart](/Users/me/chart.png)", "inline")
     const url = render("[notes](file:///tmp/notes.txt)", "inline")
+    const winBackslashLink = render(
+      "[Open CSV](C:\\Users\\alice\\Desktop\\export.csv)",
+      "inline",
+    )
+    const winSlashLink = render(
+      "[Open CSV](C:/Users/alice/Desktop/export.csv)",
+      "inline",
+    )
+    const winImage = render(
+      "![Chart](C:\\Users\\alice\\Desktop\\my%20chart.png)",
+      "inline",
+    )
     const web = render("[docs](https://questdb.com/docs)", "inline")
     const mail = render("[mail](mailto:support@example.com)", "inline")
 
@@ -149,6 +161,17 @@ describe("SafeMarkdown", () => {
     expect(path).toContain("Open the chart")
     expect(url).not.toContain("<a")
     expect(url).toContain('title="file:///tmp/notes.txt"')
+    expect(winBackslashLink).not.toContain("<a")
+    expect(winBackslashLink).toContain('data-hook="markdown-local-link"')
+    expect(winBackslashLink).toContain(
+      'title="C:\\Users\\alice\\Desktop\\export.csv"',
+    )
+    expect(winSlashLink).not.toContain("<a")
+    expect(winSlashLink).toContain('data-hook="markdown-local-link"')
+    expect(winSlashLink).toContain('title="C:/Users/alice/Desktop/export.csv"')
+    expect(winImage).not.toContain("<img")
+    expect(winImage).toContain('data-hook="markdown-local-image"')
+    expect(winImage).toContain("Image: Chart (my chart.png)")
     expect(web).toContain('href="https://questdb.com/docs"')
     expect(mail).toContain('href="mailto:support@example.com"')
   })

@@ -6,6 +6,7 @@ import type {
 import type { ModelGroup } from "./ComposerControls/modelOptions"
 import {
   availableCommands,
+  isAgentCommand,
   matchingCommands,
   parseCommand,
   resolveEffort,
@@ -101,6 +102,30 @@ describe("Pi's commands", () => {
       command: { name: "thinking", source: "agent" },
       args: "high",
     })
+  })
+
+  it("hides /thinking when per-conversation config overrides a null default effort", () => {
+    // Given an agent whose global config has no effort, while this conversation has thinkingLevel
+    const agent = {
+      commands: piCommands,
+      config: { model: null, effort: null },
+    }
+    const conversationConfig: AgentConfig = {
+      model: null,
+      effort: setting("thinkingLevel", ["low", "high"]),
+    }
+
+    // When checking /thinking with the per-conversation config
+    const isListedGlobal = isAgentCommand("/thinking high", agent)
+    const isListedConversation = isAgentCommand(
+      "/thinking high",
+      agent,
+      conversationConfig,
+    )
+
+    // Then global config treats /thinking as agent command while per-conversation config hides it behind /effort
+    expect(isListedGlobal).toBe(true)
+    expect(isListedConversation).toBe(false)
   })
 })
 

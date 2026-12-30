@@ -135,6 +135,7 @@ export const useComposerModel = () => {
     triggerProvider: selected?.group.provider,
     effort,
     agent,
+    agentConfig: agentConfig ?? agent?.config ?? null,
     selectModel,
     selectEffort,
     restartAgent: () => channel?.restart(),

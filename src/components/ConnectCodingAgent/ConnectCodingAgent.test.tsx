@@ -384,6 +384,16 @@ describe("connecting a coding agent", () => {
       agent: { id: "custom-1", label: "Custom Agent", cwd: "/tmp/work" },
       expectedText: "previous flags",
     },
+    {
+      name: "unconfirmed link matching preset label",
+      agent: { label: "Codex", cwd: "/tmp/work" },
+      expectedText: "previous flags",
+    },
+    {
+      name: "unconfirmed Grok Build link",
+      agent: { label: "Grok Build", cwd: "/tmp/work" },
+      expectedText: "previous flags",
+    },
   ])(
     "shows AgentUpgradeNotice and update heading on major version mismatch ($name)",
     ({ agent, expectedText }) => {

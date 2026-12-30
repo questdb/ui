@@ -151,11 +151,10 @@ export const parseCommand = (
 export const isAgentCommand = (
   text: string,
   agent: Pick<LocalAgentSnapshot, "commands" | "config"> | null,
+  config: AgentConfig | null = agent?.config ?? null,
 ): boolean =>
-  parseCommand(
-    text,
-    availableCommands(agent?.commands ?? [], true, agent?.config ?? null),
-  )?.command.source === "agent"
+  parseCommand(text, availableCommands(agent?.commands ?? [], true, config))
+    ?.command.source === "agent"
 
 export type Resolved<T> = { ok: true; value: T } | { ok: false; error: string }
 

@@ -4,9 +4,11 @@ import {
   type LocalAgentSnapshot,
 } from "../../../utils/localAgent/localAgentChannel"
 import {
+  agentConfigFor,
   effectiveAgentModel,
   LOCAL_AGENT_MODEL,
 } from "../../../utils/localAgent/localAgentModel"
+import type { AgentConfig } from "../../../utils/localAgent/protocol"
 import { localAgentPreferencesOf } from "../../../utils/localAgent/localAgentSettings"
 import type { AiAssistantSettings } from "../../../providers/LocalStorageProvider/types"
 import {
@@ -141,12 +143,15 @@ const selectedAgentModel = (
 const unlistedAgentCommand = (
   request: ConversationMessage,
   agent: LocalAgentSnapshot | null,
+  config: AgentConfig | null = agent?.config ?? null,
 ): string | null => {
   if (!request.agentCommand) return null
   const typed =
     request.displayUserMessage ??
     (typeof request.content === "string" ? request.content : "")
-  return isAgentCommand(typed, agent) ? null : typed.trim().split(/\s/)[0]
+  return isAgentCommand(typed, agent, config)
+    ? null
+    : typed.trim().split(/\s/)[0]
 }
 
 const CancelButton = styled(Button)`
@@ -675,9 +680,17 @@ const AIChatWindow: React.FC = () => {
   ])
 
   const canDispatchQueued = (id: string, entry: QueuedEntry) => {
+    const snapshot = localAgentChannel?.getSnapshot() ?? null
+    const queuedConfig =
+      localAgentChannel && id
+        ? (agentConfigFor(localAgentChannel, id, messages) ??
+          snapshot?.config ??
+          null)
+        : (snapshot?.config ?? null)
     const { blocksDispatch } = getQueueHold(entry, {
       currentModel,
-      agent: localAgentChannel?.getSnapshot() ?? null,
+      agent: snapshot,
+      agentConfig: queuedConfig,
       agentSessionId: localAgentChannel?.sessionId ?? null,
     })
     return (
@@ -1086,12 +1099,19 @@ const AIChatWindow: React.FC = () => {
     if (usesLocalAgent && !localAgentTransportReady)
       return "Waiting for your agent"
     const agent = usesLocalAgent ? localAgent : null
-    const command = unlistedAgentCommand(request, agent)
+    const activeConfig =
+      usesLocalAgent && localAgentChannel && conversationId
+        ? (agentConfigFor(localAgentChannel, conversationId, messages) ??
+          agent?.config ??
+          null)
+        : (agent?.config ?? null)
+    const command = unlistedAgentCommand(request, agent, activeConfig)
     const missingImageSupport =
       Boolean(request.images?.length) && imageSupport(agent) === "no"
     if (
       agent &&
-      ((command && commandSupport(agent, command) === "not yet") ||
+      ((command &&
+        commandSupport(agent, command, activeConfig) === "not yet") ||
         (request.images?.length && imageSupport(agent) === "not yet"))
     )
       return agent.state === "starting"
@@ -1202,7 +1222,15 @@ const AIChatWindow: React.FC = () => {
             selectedAgentModel(currentAgent, selection.settings) ===
               agentModel &&
             (!userMessage.images?.length || currentAgent?.acceptsImages) &&
-            !unlistedAgentCommand(userMessage, currentAgent)))
+            !unlistedAgentCommand(
+              userMessage,
+              currentAgent,
+              (channel
+                ? agentConfigFor(channel, conversationId, messages)
+                : undefined) ??
+                currentAgent?.config ??
+                null,
+            )))
       )
     }
 

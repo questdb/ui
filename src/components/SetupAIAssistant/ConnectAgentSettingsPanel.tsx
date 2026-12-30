@@ -150,7 +150,6 @@ export const ConnectAgentSettingsPanel = ({
               >
                 <AgentUpgradeNotice
                   severity="major"
-                  agentLabel={pairedAgent.label}
                   agentId={pairedAgent.id ?? null}
                   workspace={pairedAgent.cwd}
                 />

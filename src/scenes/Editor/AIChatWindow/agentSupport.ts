@@ -1,4 +1,5 @@
 import type { LocalAgentSnapshot } from "../../../utils/localAgent/localAgentChannel"
+import type { AgentConfig } from "../../../utils/localAgent/protocol"
 import { isAgentCommand } from "./slashCommands"
 
 // An agent reports its commands and image support once it is ready, so until
@@ -21,7 +22,8 @@ export const imageSupport = (agent: LocalAgentSnapshot | null) =>
 export const commandSupport = (
   agent: LocalAgentSnapshot | null,
   text: string,
-) => supportOf(agent, isAgentCommand(text, agent))
+  config: AgentConfig | null = agent?.config ?? null,
+) => supportOf(agent, isAgentCommand(text, agent, config))
 
 // What the user can do while the support is not known yet. An agent that is
 // starting gets ready by itself; one that failed has to be started again.

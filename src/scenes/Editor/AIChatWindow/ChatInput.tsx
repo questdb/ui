@@ -56,7 +56,10 @@ import {
   exceedsImageLimit,
   readImages,
 } from "./ImageAttachments"
-import type { AgentPromptImage } from "../../../utils/localAgent/protocol"
+import type {
+  AgentConfig,
+  AgentPromptImage,
+} from "../../../utils/localAgent/protocol"
 import { LOCAL_AGENT_MODEL } from "../../../utils/localAgent/localAgentModel"
 import {
   CommandArgumentHint,
@@ -270,13 +273,14 @@ type QueueDestination = {
   currentModel: string | null
   // The connected agent, also while another model is selected.
   agent: ReturnType<typeof useLocalAgent>
+  agentConfig?: AgentConfig | null
   agentSessionId: string | null
 }
 
 // Why a queued message cannot go to the selected model by itself.
 export const getQueueHold = (
   entry: QueuedEntry,
-  { currentModel, agent, agentSessionId }: QueueDestination,
+  { currentModel, agent, agentConfig, agentSessionId }: QueueDestination,
 ) => {
   const usesAgent = currentModel === LOCAL_AGENT_MODEL
   const selectedAgent = usesAgent ? agent : null
@@ -293,7 +297,13 @@ export const getQueueHold = (
         : null
   const images = entry.images.length > 0 ? imageSupport(selectedAgent) : "yes"
   const command = entry.agentCommand
-    ? commandSupport(selectedAgent, entry.text)
+    ? commandSupport(
+        selectedAgent,
+        entry.text,
+        agentConfig !== undefined
+          ? agentConfig
+          : (selectedAgent?.config ?? null),
+      )
     : "yes"
   const unsupported =
     images !== "yes" ? "image" : command !== "yes" ? "command" : null
@@ -693,6 +703,7 @@ export const ChatInput = forwardRef<ChatInputHandle, ChatInputProps>(
     const queueDestination: QueueDestination = {
       currentModel,
       agent: localAgent,
+      agentConfig: composerModel.usesAgent ? composerModel.agentConfig : null,
       agentSessionId: localAgentChannel?.sessionId ?? null,
     }
     const queuedHold = queued && getQueueHold(queued, queueDestination)
@@ -709,7 +720,7 @@ export const ChatInput = forwardRef<ChatInputHandle, ChatInputProps>(
       ? (localAgent?.commands ?? [])
       : null
     const agentConfig = composerModel.usesAgent
-      ? (localAgent?.config ?? null)
+      ? composerModel.agentConfig
       : null
     // /effort runs in the console even where the menu leaves it out, without
     // levels to offer: it says so rather than reaching the model.

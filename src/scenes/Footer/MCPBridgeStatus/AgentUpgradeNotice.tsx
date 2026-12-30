@@ -40,13 +40,11 @@ const messageOf = (severity: BridgeVersionMismatch, restart: string) =>
 // runs the same agent again.
 export const AgentUpgradeNotice = ({
   severity,
-  agentLabel,
   agentId = null,
   workspace,
   channel: controlledChannel,
 }: {
   severity: BridgeVersionMismatch
-  agentLabel: string
   agentId?: string | null
   workspace: string | null
   channel?: CommandChannel
@@ -54,8 +52,9 @@ export const AgentUpgradeNotice = ({
   const [uncontrolledChannel, setUncontrolledChannel] =
     useState<CommandChannel>("npx")
   const channel = controlledChannel ?? uncontrolledChannel
-  // A custom agent (--agent-command) has no preset: no command runs it.
-  const preset = chatAgentOf({ id: agentId ?? undefined, label: agentLabel })
+  // Only a confirmed preset id gets a copyable --agent flag; unconfirmed links
+  // and custom agents (--agent-command) instruct using previous flags.
+  const preset = agentId ? chatAgentOf({ id: agentId }) : null
   const command = restartCommandOf(
     consoleUrlOf(window.location),
     preset,

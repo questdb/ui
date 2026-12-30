@@ -147,10 +147,10 @@ export const ConnectCodingAgentDialog = ({
     pairedAction === "restart" &&
     versionMismatch === "major" &&
     Boolean(
-      offlineAgent &&
+      offlineAgent?.id &&
         restartCommandOf(
           consoleUrlOf(window.location),
-          chatAgentOf(offlineAgent),
+          chatAgentOf({ id: offlineAgent.id }),
           offlineAgent.cwd,
           channel,
         ),
@@ -227,7 +227,6 @@ export const ConnectCodingAgentDialog = ({
                 >
                   <AgentUpgradeNotice
                     severity="major"
-                    agentLabel={offlineAgent.label}
                     agentId={offlineAgent.id ?? null}
                     workspace={offlineAgent.cwd}
                     channel={channel}
