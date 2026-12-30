@@ -20,6 +20,7 @@ import queryActions from "../../store/Query/actions"
 import { NotificationType } from "../../store/Query/types"
 import { Type } from "../../utils/questdb/types"
 import Result from "./index"
+import * as paging from "./pagedSource"
 import { eventBus } from "../../modules/EventBus"
 import { EventType } from "../../modules/EventBus/types"
 
@@ -72,6 +73,7 @@ beforeEach(() => {
 
 afterEach(() => {
   cleanup()
+  vi.useRealTimers()
   document.querySelectorAll("iframe").forEach((frame) => frame.remove())
   history.replaceState(null, "", "/")
   vi.unstubAllGlobals()
@@ -114,6 +116,77 @@ const mountResult = (canRerun = true) => {
   )
   return store
 }
+
+it.each(["current", "replaced", "unmounted"])(
+  "reports a page timeout only for the current grid (result %s)",
+  async (state) => {
+    // Given a pending second page of a result with a 2s timeout
+    vi.useFakeTimers()
+    const source = vi.spyOn(paging, "createPagedSource")
+    let failPage!: () => void
+    const page = new Promise<never>((_, reject) => {
+      failPage = () => reject({ error: "query timed out" })
+    })
+    const request = vi.spyOn(questClient, "queryRaw").mockReturnValueOnce(page)
+    const store = mountResult()
+    const sql = "select x from long_sequence(1200)"
+    act(() => {
+      store.dispatch(
+        queryActions.setResult({
+          ...resultFor(sql),
+          count: 1200,
+          statementTimeoutMs: 2000,
+        }),
+      )
+    })
+    // Supply the visible range to the real source; jsdom has no layout.
+    const grid = source.mock.results[0].value as paging.PagedSource
+    act(() => {
+      grid.onVisibleRowsChange({
+        firstIndex: 1170,
+        lastIndex: 1199,
+        direction: 1,
+      })
+      vi.advanceTimersByTime(paging.LOAD_DEBOUNCE_MS)
+    })
+    expect(request).toHaveBeenCalledWith(
+      sql,
+      expect.objectContaining({
+        limit: "1001,2000",
+        statementTimeoutMs: 2000,
+      }),
+    )
+
+    // When that request fails after the grid stays, changes or disappears
+    if (state === "unmounted") cleanup()
+    if (state === "replaced") {
+      act(() => {
+        store.dispatch(queryActions.setResult(resultFor("select 42")))
+        store.dispatch(
+          queryActions.addNotification({
+            query: "select 42@0-9",
+            type: NotificationType.SUCCESS,
+            content: "1 row",
+          }),
+        )
+      })
+    }
+    const before = store.getState().query.activeNotification
+    await act(async () => {
+      failPage()
+      await Promise.resolve()
+    })
+
+    // Then an obsolete page cannot take over the collapsed Log
+    const after = store.getState().query.activeNotification
+    if (state === "current") {
+      expect(after?.type).toBe(NotificationType.ERROR)
+      expect(after?.query).toContain(sql)
+    } else {
+      expect(after).toBe(before)
+    }
+  },
+)
 
 describe("result export actions", () => {
   it.each(["parquet", "csv"] as const)(

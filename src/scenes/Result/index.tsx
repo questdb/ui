@@ -235,7 +235,7 @@ const Result = ({ canRerun }: { canRerun: boolean }) => {
   // On a failed fetch it surfaces a notification and never calls the renderer,
   // leaving the failing page unloaded.
   const paginationFn = useCallback<PaginationFn>(
-    async (sql, lo, hi, rendererFn, statementTimeoutMs) => {
+    async (sql, lo, hi, rendererFn, { statementTimeoutMs, isCurrent }) => {
       try {
         const result = await quest.queryRaw(sql, {
           limit: `${lo},${hi}`,
@@ -247,9 +247,9 @@ const Result = ({ canRerun }: { canRerun: boolean }) => {
           rendererFn(result)
         }
       } catch (err) {
-        // A page read interrupted by the end of the session has nothing to
-        // report, and its notification would be read after signing in again.
-        if (isSessionEnded(err)) return
+        // Stale pages must not replace a newer result's Log notification.
+        // Session-end errors would otherwise surface after signing back in.
+        if (!isCurrent() || isSessionEnded(err)) return
         // Order of actions is important
         dispatch(
           actions.query.addNotification({

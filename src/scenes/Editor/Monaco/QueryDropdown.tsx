@@ -115,7 +115,9 @@ export const QueryDropdown: React.FC<QueryDropdownProps> = ({
               icon={<LinkSimpleIcon size={16} />}
             >
               {grouped
-                ? "Copy link"
+                ? query.selection
+                  ? "Copy link to full query"
+                  : "Copy link"
                 : `Copy link to ${extractFullQueryText(query)}`}
             </DropdownMenu.Item>
           </>

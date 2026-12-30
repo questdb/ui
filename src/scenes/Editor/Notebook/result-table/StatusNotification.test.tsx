@@ -9,7 +9,12 @@ import {
   BACKGROUND_STOP_MIN_VISIBLE_MS,
   StatusNotification,
 } from "./StatusNotification"
-import type { StatementSlotView } from "./statementSlotView"
+import {
+  buildStatementSlotViews,
+  type StatementSlotView,
+  type SlotRefreshChannel,
+} from "./statementSlotView"
+import { deriveStatementFrame, statementKeysFor } from "../statementIdentity"
 
 vi.mock("../../../../modules/ConsoleEventTracker", () => ({
   trackEvent: vi.fn(),
@@ -90,6 +95,56 @@ describe("StatusNotification during a refresh round", () => {
 
   beforeEach(() => {
     vi.useFakeTimers()
+  })
+
+  it("lets the user stop a queued retry after a failed refresh", () => {
+    // Given two refresh failures, with only the second statement being retried
+    const queries = ["select 1", "select 2"]
+    const [first, retry] = statementKeysFor(queries)
+    const frame = deriveStatementFrame(queries, {
+      results: [
+        rowsResult,
+        { type: "queued", query: queries[1], waitingForSlot: true },
+      ],
+      activeResultIndex: 1,
+      timestamp: 1,
+    })!
+    const refresh: SlotRefreshChannel = {
+      slotErrors: new Map([
+        [first, "other error"],
+        [retry, "query timed out"],
+      ]),
+      slotFetching: new Set(),
+      slotVerifiedAt: new Map(),
+      slotVerifiedTimings: new Map(),
+      manualGridRefresh: false,
+    }
+    const slots = buildStatementSlotViews(frame, refresh)
+    const onCancelQuery = vi.fn()
+
+    // When the user views the retry before a request slot is free
+    const { rerender } = renderComponent(
+      <StatusNotification slot={slots[1]} onCancelQuery={onCancelQuery} />,
+    )
+
+    // Then the retry can be stopped and the sibling's failure is still visible
+    expect(screen.getByRole("status")).toHaveTextContent("Query queued")
+    fireEvent.click(screen.getByRole("button", { name: "Stop" }))
+    expect(onCancelQuery).toHaveBeenCalledWith(retry)
+    expect(slots[0].refreshError).toBe("other error")
+
+    // The prior failure must not reappear while a sibling is still running.
+    frame.slots[0].result = { type: "running", query: queries[0] }
+    frame.slots[1].result = {
+      type: "cancelled",
+      query: queries[1],
+      reason: "user",
+    }
+    const stopped = buildStatementSlotViews(frame, refresh)
+    rerender(<StatusNotification slot={stopped[1]} />)
+    expect(screen.getByRole("alert")).toHaveTextContent(
+      "Query cancelled by user",
+    )
   })
 
   // A slot with no result has nothing to keep on screen: any round fetching

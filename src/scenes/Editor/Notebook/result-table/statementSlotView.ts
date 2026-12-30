@@ -46,9 +46,21 @@ const latest = (a: number | undefined, b: number | undefined) =>
 export const buildStatementSlotViews = (
   frame: StatementFrame,
   fetchState: SlotRefreshChannel | undefined,
-): StatementSlotView[] =>
-  frame.slots.map((slot) => {
-    const refreshError = fetchState?.slotErrors.get(slot.key)
+): StatementSlotView[] => {
+  const pending = frame.slots.some(
+    ({ result }) => result?.type === "running" || result?.type === "queued",
+  )
+  return frame.slots.map((slot) => {
+    // A retry owns its Stop action and cancellation status. The engine keeps
+    // the previous round's errors until the last sibling finishes.
+    const retrying =
+      (slot.result?.type === "queued" && slot.result.waitingForSlot) ||
+      (pending &&
+        slot.result?.type === "cancelled" &&
+        slot.result.reason === "user")
+    const refreshError = retrying
+      ? undefined
+      : fetchState?.slotErrors.get(slot.key)
     const rowsFetchedAt = resultFetchedAt(slot.result)
     const verifiedAt = fetchState?.slotVerifiedAt.get(slot.key)
     const fetchedAt = latest(rowsFetchedAt, verifiedAt)
@@ -74,3 +86,4 @@ export const buildStatementSlotViews = (
       ...(fetchedAt !== undefined ? { fetchedAt } : {}),
     }
   })
+}

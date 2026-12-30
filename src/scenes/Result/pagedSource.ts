@@ -18,7 +18,7 @@ export type PaginationFn = (
   lo: number,
   hi: number,
   rendererFn: (data: QueryRawResult) => void,
-  statementTimeoutMs?: number,
+  context: { statementTimeoutMs?: number; isCurrent: () => boolean },
 ) => void
 
 export type SeedResult = {
@@ -96,13 +96,10 @@ export const createPagedSource = (
     }
 
     if (paginationFn) {
-      paginationFn(
-        meta.query,
-        range.lo,
-        range.hi,
-        onPageResponse,
-        meta.statementTimeoutMs,
-      )
+      paginationFn(meta.query, range.lo, range.hi, onPageResponse, {
+        statementTimeoutMs: meta.statementTimeoutMs,
+        isCurrent: () => requestedGeneration === generation,
+      })
       onScroll?.(range.hi)
     }
   }
@@ -162,6 +159,7 @@ export const createPagedSource = (
     getCurrentPageRows: () => cache.get(currentPage) ?? [],
     getMeta: () => meta,
     dispose: () => {
+      generation += 1
       if (timer) {
         clearTimeout(timer)
         timer = null

@@ -69,6 +69,28 @@ describe("query menu", () => {
     expect(onRunQuery).toHaveBeenCalledTimes(1)
     expect(onRunQuery).toHaveBeenCalledWith(queries[1])
   })
+  it("identifies the full query as the link target in a selection submenu", async () => {
+    // Given a glyph with a selected fragment and two more statements
+    showMenu([
+      {
+        query: "select 1, 2",
+        selection: { queryText: "select 1", startOffset: 0, endOffset: 8 },
+      },
+      { query: "select 3" },
+      { query: "select 4" },
+    ])
+
+    // When the user opens the fragment's actions
+    await userEvent
+      .setup()
+      .click(screen.getByRole("menuitem", { name: "select 1" }))
+
+    // Then Copy link makes clear that it includes the rest of the statement
+    expect(getHook("dropdown-item-copy-query-link-0")).toHaveTextContent(
+      "Copy link to full query",
+    )
+  })
+
   it("uses the selected SQL for run and explain labels and preserves the full request", () => {
     // Given
     const selected = "select md5(concat('1', x)) as md from long_sequence(100)"
