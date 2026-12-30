@@ -24,7 +24,11 @@
 
 import { StoreKey } from "./types"
 
-export const getValue = (key: StoreKey) => localStorage.getItem(key) ?? ""
+export const getValue = (key: StoreKey) =>
+  typeof localStorage !== "undefined" &&
+  typeof localStorage.getItem === "function"
+    ? (localStorage.getItem(key) ?? "")
+    : ""
 
 const announceSettingsChange = (key: StoreKey) => {
   if (

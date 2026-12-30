@@ -28,6 +28,10 @@ import { db } from "../../../src/store/db"
 import { loadCellSnapshot } from "../../../src/store/notebookResults"
 import { StoreKey } from "../../../src/utils/localStorage/types"
 import {
+  MAX_ACTIVE_STATEMENT_REQUESTS,
+  statementRequestLimiter,
+} from "../../../src/utils/questdb/requestLimiter"
+import {
   Type,
   type ColumnDefinition,
   type DatasetType,
@@ -385,7 +389,7 @@ it("shows the selected restored grid's fetch time on the Preview clock", async (
     const prefix =
       i === 0 ? "Last refresh: Apr 2, 2020 " : "Last refresh: Apr 3, 2020 "
     expect(tooltip.textContent).toContain(prefix)
-    lastRefresh = tooltip.textContent!.slice(prefix.length)
+    lastRefresh = tooltip.textContent.slice(prefix.length)
     fireEvent.blur(clock)
   }
   // The same result in Edit uses the same time, timezone and locale format.
@@ -493,4 +497,50 @@ it("keeps Preview tabs read-only while a statement runs and when it fails", asyn
   fireEvent.click(screen.getByRole("tab", { name: READ_A }))
   expect(await screen.findByRole("gridcell", { name: "11" })).toBeVisible()
   expect(server.queries).toEqual([READ_A, READ_B])
+})
+
+it("hides limiter-queued progress in Preview while statements wait for a request slot", async () => {
+  // Given all request limiter slots are occupied and a two-statement cell runs
+  const holds = Array.from({ length: MAX_ACTIVE_STATEMENT_REQUESTS }, () => {
+    let release: () => void = () => {}
+    const promise = new Promise<void>((resolve) => {
+      release = resolve
+    })
+    return { promise, release }
+  })
+  const occupied = holds.map((hold) =>
+    statementRequestLimiter(() => hold.promise),
+  )
+  try {
+    const { server } = await mount([READ_A, READ_B])
+    fireEvent.click(screen.getByRole("button", { name: "Run cell" }))
+    expect(await screen.findByText("Queued")).toBeVisible()
+
+    // When the reader enters Preview while both statements wait for a slot
+    fireEvent.click(screen.getByRole("button", { name: "Preview" }))
+    const secondTab = screen.getByRole("tab", { name: READ_B })
+    fireEvent.click(secondTab)
+
+    // Then Preview hides the queued banner, raw SQL, Stop button, and tab icon
+    expect(screen.queryByText("Queued")).not.toBeInTheDocument()
+    expect(
+      screen.queryByRole("button", { name: "Stop" }),
+    ).not.toBeInTheDocument()
+    const queuedIcon = queryHook("result-tab-queued")
+    if (queuedIcon) expect(queuedIcon).not.toBeVisible()
+
+    await answer(async () => {
+      holds.forEach((hold) => hold.release())
+      await Promise.all(occupied)
+    })
+    await waitFor(() => expect(server.queries).toEqual([READ_A, READ_B]))
+    await answer(() => {
+      server.completeQuery(0)
+      server.completeQuery(1)
+    })
+    expect(await screen.findByRole("gridcell", { name: "22" })).toBeVisible()
+  } finally {
+    holds.forEach((hold) => hold.release())
+    await Promise.all(occupied)
+  }
 })

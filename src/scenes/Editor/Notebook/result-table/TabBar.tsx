@@ -46,7 +46,10 @@ const SlotIcon: React.FC<{ slot: StatementSlotView }> = ({ slot }) => {
   const { type } = slot.result
   if (type === "queued") {
     return (
-      <CancelledIcon data-hook="result-tab-queued">
+      <CancelledIcon
+        data-hook="result-tab-queued"
+        data-waiting-for-slot={slot.result.waitingForSlot ? "true" : undefined}
+      >
         <Queue size={18} />
       </CancelledIcon>
     )

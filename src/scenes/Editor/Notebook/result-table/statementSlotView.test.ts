@@ -27,6 +27,7 @@ const fetchState = (over: Partial<CellFetchState> = {}): CellFetchState => ({
   classifiedKey: null,
   slotFetching: new Set(),
   manualGridRefresh: false,
+  slotRefreshTiming: new Map(),
   slotErrors: new Map(),
   cancelledSlots: new Set(),
   slotVerifiedAt: new Map(),
@@ -153,11 +154,23 @@ describe("buildStatementSlotViews", () => {
     // When the slot views are built
     const slots = buildStatementSlotViews(
       frame,
-      fetchState({ slotFetching: new Set([second]), manualGridRefresh: true }),
+      fetchState({
+        slotFetching: new Set([second]),
+        manualGridRefresh: true,
+        slotRefreshTiming: new Map([
+          [second, { startedAt: 5000, statementTimeoutMs: 300_000 }],
+        ]),
+      }),
     )
 
-    // Then only that occurrence shows the spinner
+    // Then only that occurrence shows the spinner and refresh timing
     expect(slots[0]).toMatchObject({ key: first, refreshing: null })
-    expect(slots[1]).toMatchObject({ key: second, refreshing: "manual" })
+    expect(slots[0].refreshStartedAt).toBeUndefined()
+    expect(slots[1]).toMatchObject({
+      key: second,
+      refreshing: "manual",
+      refreshStartedAt: 5000,
+      refreshTimeoutMs: 300_000,
+    })
   })
 })

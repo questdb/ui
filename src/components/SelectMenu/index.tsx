@@ -302,8 +302,6 @@ type SelectMenuControlProps = {
   labelFontSize?: string
   menuLabel?: React.ReactNode
   menuMinWidth?: string
-  menuFooter?: React.ReactNode
-  open?: boolean
   onOpenChange?: (open: boolean) => void
   ariaInvalid?: React.ButtonHTMLAttributes<HTMLButtonElement>["aria-invalid"]
   ariaDescribedBy?: string
@@ -350,8 +348,6 @@ export const SelectMenuControl = ({
   labelFontSize = "1.3rem",
   menuLabel,
   menuMinWidth = "var(--radix-dropdown-menu-trigger-width)",
-  menuFooter,
-  open,
   onOpenChange,
   ariaInvalid,
   ariaDescribedBy,
@@ -371,7 +367,7 @@ export const SelectMenuControl = ({
           .join(": ")
 
   return (
-    <SelectMenuRoot open={open} onOpenChange={onOpenChange}>
+    <SelectMenuRoot onOpenChange={onOpenChange}>
       <FieldTrigger
         id={id}
         className={className}
@@ -409,7 +405,6 @@ export const SelectMenuControl = ({
               </React.Fragment>
             ))}
           </RadixDropdownMenu.RadioGroup>
-          {menuFooter}
         </Content>
       </RadixDropdownMenu.Portal>
     </SelectMenuRoot>

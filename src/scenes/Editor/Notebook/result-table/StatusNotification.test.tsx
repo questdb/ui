@@ -115,6 +115,7 @@ describe("StatusNotification during a refresh round", () => {
         [retry, "query timed out"],
       ]),
       slotFetching: new Set(),
+      slotRefreshTiming: new Map(),
       slotVerifiedAt: new Map(),
       slotVerifiedTimings: new Map(),
       manualGridRefresh: false,
@@ -259,5 +260,77 @@ describe("StatusNotification during a refresh round", () => {
     expect(
       container.querySelector('[data-hook="success-notification"]'),
     ).not.toBeNull()
+  })
+
+  it("shows elapsed time and active timeout during a manual grid refresh", () => {
+    // Given a manual grid refresh admitted at T0 with a 30 minute timeout
+    vi.setSystemTime(10_000)
+    const slot = slotOf({
+      refreshing: "manual",
+      refreshStartedAt: 10_000,
+      refreshTimeoutMs: 1_800_000,
+      result: rowsResult,
+      fetchedAt: 1000,
+      timings,
+    })
+
+    // When StatusNotification renders and 1 second elapses
+    const { container, rerender } = renderComponent(
+      <StatusNotification slot={slot} onCancelQuery={vi.fn()} />,
+    )
+    expect(container.textContent).toContain("Refreshing...")
+    expect(container.textContent).toContain("Elapsed: <1s/30m")
+
+    act(() => {
+      vi.advanceTimersByTime(1000)
+    })
+    expect(container.textContent).toContain("Elapsed: 1s/30m")
+
+    // When the refresh settles, the elapsed clock unmounts cleanly
+    rerender(
+      <StatusNotification
+        slot={{
+          ...slot,
+          refreshing: null,
+          refreshStartedAt: undefined,
+          refreshTimeoutMs: undefined,
+        }}
+        onCancelQuery={vi.fn()}
+      />,
+    )
+    expect(container.textContent).not.toContain("Elapsed:")
+  })
+
+  it("switches immediately from held Refreshing to Queued for a limiter-queued retry", () => {
+    // Given a manual refresh currently showing "Refreshing..."
+    const slot = slotOf({
+      refreshing: "manual",
+      result: rowsResult,
+      fetchedAt: 1000,
+      timings,
+    })
+    const { container, rerender } = renderComponent(
+      <StatusNotification slot={slot} onCancelQuery={vi.fn()} />,
+    )
+    expect(container.textContent).toContain("Refreshing...")
+
+    // When a foreground retry preempts it within the 250ms minimum display window
+    act(() => {
+      vi.advanceTimersByTime(50)
+    })
+    rerender(
+      <StatusNotification
+        slot={slotOf({
+          refreshing: null,
+          result: { type: "queued", query: "select 1", waitingForSlot: true },
+        })}
+        onCancelQuery={vi.fn()}
+      />,
+    )
+
+    // Then Queued and its Stop action show immediately instead of held Refreshing...
+    expect(container.textContent).toContain("Queued")
+    expect(container.textContent).not.toContain("Refreshing...")
+    expect(screen.getByRole("button", { name: "Stop" })).toBeVisible()
   })
 })

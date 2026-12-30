@@ -1,5 +1,4 @@
 import React, { useId, useState } from "react"
-import * as RadixDropdownMenu from "@radix-ui/react-dropdown-menu"
 import styled from "styled-components"
 import { Input } from "../Input"
 import { Button } from "../Button"
@@ -41,10 +40,21 @@ const Hint = styled.span`
 
 type Props = {
   action: "Run" | "Set"
+  inputRef: React.RefObject<HTMLInputElement | null>
+  actionButtonRef: React.RefObject<HTMLButtonElement | null>
   onApply: (timeoutMs: number) => void
+  onArrowUp: () => void
+  onHome: () => void
 }
 
-export const CustomTimeoutInput = ({ action, onApply }: Props) => {
+export const CustomTimeoutInput = ({
+  action,
+  inputRef,
+  actionButtonRef,
+  onApply,
+  onArrowUp,
+  onHome,
+}: Props) => {
   const errorId = useId()
   const [text, setText] = useState("")
   const [invalid, setInvalid] = useState(false)
@@ -53,59 +63,96 @@ export const CustomTimeoutInput = ({ action, onApply }: Props) => {
     const timeoutMs = parseQueryTimeoutMs(text)
     if (timeoutMs === undefined) {
       setInvalid(true)
+      inputRef.current?.focus()
       return
     }
     onApply(timeoutMs)
   }
 
-  // Keep typing and cursor keys in the input. Up returns to the presets.
-  const handleKeyDown = (event: React.KeyboardEvent<HTMLInputElement>) => {
-    if (event.key === "Escape" || event.key === "ArrowUp") return
+  const handleInputKeyDown = (event: React.KeyboardEvent<HTMLInputElement>) => {
+    if (event.key === "Escape") return
     event.stopPropagation()
+    if (event.key === "ArrowUp") {
+      event.preventDefault()
+      onArrowUp()
+      return
+    }
+    if (event.key === "Tab") {
+      event.preventDefault()
+      if (event.shiftKey) {
+        onArrowUp()
+      } else {
+        actionButtonRef.current?.focus()
+      }
+      return
+    }
     if (event.key === "Enter") {
       event.preventDefault()
       apply()
     }
   }
 
+  const handleButtonKeyDown = (
+    event: React.KeyboardEvent<HTMLButtonElement>,
+  ) => {
+    if (event.key === "Escape") return
+    event.stopPropagation()
+    if (event.key === "ArrowUp") {
+      event.preventDefault()
+      onArrowUp()
+      return
+    }
+    if (event.key === "Home" || event.key === "PageUp") {
+      event.preventDefault()
+      onHome()
+      return
+    }
+    if (event.key === "ArrowLeft") {
+      event.preventDefault()
+      inputRef.current?.focus()
+      return
+    }
+    if (event.key === "Tab") {
+      event.preventDefault()
+      if (event.shiftKey) {
+        inputRef.current?.focus()
+      } else {
+        onHome()
+      }
+    }
+  }
+
   return (
     <Root>
       <Row>
-        {/* Join the menu's arrow navigation without selecting on input clicks. */}
-        <RadixDropdownMenu.Item
-          asChild
-          textValue="Custom timeout"
-          onSelect={(event) => event.preventDefault()}
-          onPointerMove={(event) => event.preventDefault()}
-          onPointerLeave={(event) => event.preventDefault()}
-        >
-          <TimeoutInput
-            role="textbox"
-            value={text}
-            onChange={(event) => {
-              setText(event.target.value)
-              setInvalid(false)
-            }}
-            onKeyDown={handleKeyDown}
-            placeholder="Custom (ms)"
-            aria-label="Custom timeout in milliseconds"
-            aria-invalid={invalid}
-            aria-describedby={invalid ? errorId : undefined}
-            variant={invalid ? "error" : undefined}
-            inputMode="numeric"
-            autoComplete="off"
-            spellCheck={false}
-            data-hook={
-              action === "Run"
-                ? "run-with-timeout-custom-input"
-                : "editor-settings-default-query-timeout-custom-input"
-            }
-          />
-        </RadixDropdownMenu.Item>
+        <TimeoutInput
+          ref={inputRef}
+          value={text}
+          onChange={(event) => {
+            setText(event.target.value)
+            setInvalid(false)
+          }}
+          onKeyDown={handleInputKeyDown}
+          placeholder="Custom (ms)"
+          aria-label="Custom timeout in milliseconds"
+          aria-invalid={invalid}
+          aria-describedby={invalid ? errorId : undefined}
+          variant={invalid ? "error" : undefined}
+          inputMode="numeric"
+          autoComplete="off"
+          spellCheck={false}
+          data-hook={
+            action === "Run"
+              ? "run-with-timeout-custom-input"
+              : "editor-settings-default-query-timeout-custom-input"
+          }
+        />
         <ActionButton
+          ref={actionButtonRef}
           variant="secondary"
           size="sm"
           onClick={apply}
+          onKeyDown={handleButtonKeyDown}
           dataHook={
             action === "Run" ? "run-with-timeout-custom-run" : undefined
           }

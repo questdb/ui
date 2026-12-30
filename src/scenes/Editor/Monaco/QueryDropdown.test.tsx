@@ -214,4 +214,50 @@ describe("run with timeout", () => {
     // Then the menu has no server default option
     expect(screen.queryByText("Server default")).not.toBeInTheDocument()
   })
+
+  it("keeps custom controls outside menu roles and supports keyboard editing and navigation", async () => {
+    // Given the Run with timeout submenu is open
+    const user = userEvent.setup()
+    showMenu([{ query: "select 1" }])
+    await openTimeoutOptions("dropdown-item-run-with-timeout")
+    const dialog = getHook("dropdown-item-run-with-timeout-options")
+    const input = getHook("run-with-timeout-custom-input")
+    const runButton = getHook("run-with-timeout-custom-run")
+
+    // Then the submenu is a dialog whose custom controls sit outside role="menu"
+    expect(dialog).toHaveAttribute("role", "dialog")
+    expect(dialog).not.toHaveAttribute("aria-orientation")
+    expect(input.closest('[role="menu"]')).toBeNull()
+    expect(runButton.closest('[role="menu"]')).toBeNull()
+
+    // When typing and pressing Home, End, and Space in the custom input
+    await user.click(input)
+    await user.type(input, "12345")
+    await user.keyboard("{Home}{End} ")
+
+    // Then focus stays in the input and Space reaches the field value
+    expect(input).toHaveFocus()
+    expect(input).toHaveValue("12345 ")
+
+    // When navigating between input, Run button, and presets by keyboard
+    await user.keyboard("{Tab}")
+    expect(runButton).toHaveFocus()
+    await user.keyboard("{Shift>}{Tab}{/Shift}")
+    expect(input).toHaveFocus()
+    await user.keyboard("{Tab}{ArrowUp}")
+    expect(screen.getByRole("menuitem", { name: "1h" })).toHaveFocus()
+    await user.keyboard("{ArrowDown}")
+    expect(input).toHaveFocus()
+    await user.keyboard("{Tab}{Home}")
+    expect(screen.getByRole("menuitem", { name: "5m" })).toHaveFocus()
+
+    // When submitting an invalid custom value via the Run button
+    await user.clear(input)
+    await user.type(input, "0")
+    await user.click(runButton)
+
+    // Then the alert sits outside role="menu" and focus returns to the input
+    expect(screen.getByRole("alert").closest('[role="menu"]')).toBeNull()
+    expect(input).toHaveFocus()
+  })
 })

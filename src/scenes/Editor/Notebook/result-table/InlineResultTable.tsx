@@ -18,7 +18,8 @@ import { useNotebookMode } from "../NotebookProvider"
 import { color } from "../../../../utils"
 
 const PreviewResultWrapper = styled(ResultWrapper)`
-  ${TabSpinner} {
+  ${TabSpinner},
+  [data-hook="result-tab-queued"][data-waiting-for-slot="true"] {
     display: none;
   }
 `
@@ -115,6 +116,7 @@ export const InlineResultTable: React.FC<Props> = ({
   // without timing or execution controls, even when changing tabs mid-run.
   const waitingForResult =
     activeResult?.type === "running" ||
+    (activeResult?.type === "queued" && activeResult.waitingForSlot === true) ||
     (activeResult === null &&
       activeSlot.refreshing !== null &&
       activeSlot.refreshError === undefined)
@@ -152,6 +154,8 @@ export const InlineResultTable: React.FC<Props> = ({
               ? {
                   ...activeSlot,
                   refreshing: null,
+                  refreshStartedAt: undefined,
+                  refreshTimeoutMs: undefined,
                   fetchedAt: undefined,
                   timings: undefined,
                 }

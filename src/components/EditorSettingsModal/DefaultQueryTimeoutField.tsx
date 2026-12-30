@@ -1,7 +1,11 @@
-import React, { useState } from "react"
+import React, { useRef, useState } from "react"
+import * as RadixPopover from "@radix-ui/react-popover"
+import { CheckIcon } from "@phosphor-icons/react"
 import styled from "styled-components"
-import { SelectMenu, SelectMenuControl } from "../SelectMenu"
+import { SelectMenuTriggerButton } from "../SelectMenu"
 import { CustomTimeoutInput } from "../CustomTimeoutInput"
+import { useIsInModalLayer } from "../ModalLayer"
+import { menuContainerStyles, menuItemStyles } from "../menuStyles"
 import {
   formatQueryTimeout,
   QUERY_TIMEOUT_PRESETS_MS,
@@ -10,6 +14,63 @@ import {
 
 const Field = styled.div`
   width: 16rem;
+`
+
+const FieldTrigger = styled(SelectMenuTriggerButton)`
+  &&,
+  &&:hover:not(:disabled):not([aria-disabled="true"]),
+  &&[aria-expanded="true"] {
+    background: ${({ theme }) => theme.color.surfaceInput};
+  }
+`
+
+const Content = styled(RadixPopover.Content)`
+  ${menuContainerStyles}
+  min-width: var(--radix-popover-trigger-width);
+  max-width: min(42rem, calc(100vw - 2rem));
+  max-height: min(50vh, 42rem);
+  overflow-y: auto;
+`
+
+const OptionList = styled.div`
+  display: flex;
+  flex-direction: column;
+  gap: 0.2rem;
+`
+
+const OptionItem = styled.div`
+  ${menuItemStyles}
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) 1.8rem;
+  gap: 0.8rem;
+  padding: 0.7rem 0.8rem;
+
+  &:focus,
+  &:hover {
+    background: ${({ theme }) => theme.color.interactionHover};
+  }
+`
+
+const OptionLabel = styled.span`
+  color: inherit;
+  font-size: 1.3rem;
+  font-weight: 500;
+  line-height: 1.35;
+`
+
+const OptionCheck = styled.span`
+  display: inline-flex;
+  width: 1.8rem;
+  height: 1.8rem;
+  align-items: center;
+  justify-content: center;
+  color: ${({ theme }) => theme.color.contentAccent};
+`
+
+const Divider = styled.div`
+  height: 1px;
+  background: ${({ theme }) => theme.color.interactionNeutral};
+  margin: 0.5rem 0.4rem;
 `
 
 type Props = {
@@ -25,53 +86,176 @@ export const DefaultQueryTimeoutField = ({
   value,
   onChange,
 }: Props) => {
+  const isInModalLayer = useIsInModalLayer()
   const [open, setOpen] = useState(false)
+  const [activeIndex, setActiveIndex] = useState(0)
+  const optionRefs = useRef<Array<HTMLDivElement | null>>([])
+  const customInputRef = useRef<HTMLInputElement>(null)
+  const customButtonRef = useRef<HTMLButtonElement>(null)
+
   const timeouts =
     value === undefined || QUERY_TIMEOUT_PRESETS_MS.includes(value)
       ? QUERY_TIMEOUT_PRESETS_MS
       : [...QUERY_TIMEOUT_PRESETS_MS, value]
+  const options = [
+    {
+      label: "Server default",
+      value: SERVER_DEFAULT_TIMEOUT,
+      timeoutMs: undefined as number | undefined,
+      dataHook: "default-query-timeout-server-default",
+    },
+    ...timeouts.map((ms) => ({
+      label: formatQueryTimeout(ms),
+      value: String(ms),
+      timeoutMs: ms,
+      dataHook: `default-query-timeout-${ms}`,
+    })),
+  ]
+  const selectedValue =
+    value === undefined ? SERVER_DEFAULT_TIMEOUT : String(value)
+  const selectedIndex = Math.max(
+    0,
+    options.findIndex((option) => option.value === selectedValue),
+  )
+  const selectedLabel = options[selectedIndex].label
+
+  const focusOption = (index: number) => {
+    setActiveIndex(index)
+    optionRefs.current[index]?.focus()
+  }
+
+  const handleOpenChange = (nextOpen: boolean) => {
+    if (nextOpen) {
+      setActiveIndex(selectedIndex)
+    }
+    setOpen(nextOpen)
+  }
+
+  const selectOption = (timeoutMs: number | undefined) => {
+    onChange(timeoutMs)
+    setOpen(false)
+  }
+
+  const handleTriggerKeyDown = (
+    event: React.KeyboardEvent<HTMLButtonElement>,
+  ) => {
+    if (open) return
+    if (event.key === "ArrowDown" || event.key === "ArrowUp") {
+      event.preventDefault()
+      handleOpenChange(true)
+    }
+  }
+
+  const handleOptionKeyDown =
+    (index: number) => (event: React.KeyboardEvent<HTMLDivElement>) => {
+      if (event.key === "ArrowDown") {
+        event.preventDefault()
+        if (index === options.length - 1) {
+          customInputRef.current?.focus()
+        } else {
+          focusOption(index + 1)
+        }
+        return
+      }
+      if (event.key === "ArrowUp") {
+        event.preventDefault()
+        if (index > 0) {
+          focusOption(index - 1)
+        }
+        return
+      }
+      if (event.key === "Home" || event.key === "PageUp") {
+        event.preventDefault()
+        focusOption(0)
+        return
+      }
+      if (event.key === "End" || event.key === "PageDown") {
+        event.preventDefault()
+        focusOption(options.length - 1)
+        return
+      }
+      if (event.key === "Enter" || event.key === " ") {
+        event.preventDefault()
+        selectOption(options[index].timeoutMs)
+        return
+      }
+      if (event.key === "Tab") {
+        event.preventDefault()
+        if (event.shiftKey) {
+          customButtonRef.current?.focus()
+        } else {
+          customInputRef.current?.focus()
+        }
+      }
+    }
 
   return (
     <Field>
-      <SelectMenuControl
-        id={id}
-        name="default-query-timeout"
-        ariaLabel="Query timeout"
-        ariaDescribedBy={descriptionId}
-        dataHook={id}
+      <RadixPopover.Root
         open={open}
-        onOpenChange={setOpen}
-        value={value === undefined ? SERVER_DEFAULT_TIMEOUT : String(value)}
-        onValueChange={(choice) =>
-          onChange(
-            choice === SERVER_DEFAULT_TIMEOUT ? undefined : Number(choice),
-          )
-        }
-        options={[
-          {
-            label: "Server default",
-            value: SERVER_DEFAULT_TIMEOUT,
-            dataHook: "default-query-timeout-server-default",
-          },
-          ...timeouts.map((ms) => ({
-            label: formatQueryTimeout(ms),
-            value: String(ms),
-            dataHook: `default-query-timeout-${ms}`,
-          })),
-        ]}
-        menuFooter={
-          <>
-            <SelectMenu.Divider />
+        onOpenChange={handleOpenChange}
+        modal={isInModalLayer}
+      >
+        <RadixPopover.Trigger asChild>
+          <FieldTrigger
+            id={id}
+            dataHook={id}
+            label={selectedLabel}
+            labelFontSize="1.3rem"
+            fullWidth
+            aria-label={`Query timeout: ${selectedLabel}`}
+            aria-describedby={descriptionId}
+            title={selectedLabel}
+            onKeyDown={handleTriggerKeyDown}
+          />
+        </RadixPopover.Trigger>
+        <RadixPopover.Portal>
+          <Content
+            align="start"
+            sideOffset={4}
+            aria-label="Query timeout"
+            onOpenAutoFocus={(event) => {
+              event.preventDefault()
+              focusOption(selectedIndex)
+            }}
+          >
+            <OptionList role="listbox" aria-label="Query timeout">
+              {options.map((option, index) => {
+                const isSelected = option.value === selectedValue
+                return (
+                  <OptionItem
+                    key={option.value}
+                    ref={(node) => {
+                      optionRefs.current[index] = node
+                    }}
+                    role="option"
+                    aria-selected={isSelected}
+                    tabIndex={index === activeIndex ? 0 : -1}
+                    data-hook={option.dataHook}
+                    onClick={() => selectOption(option.timeoutMs)}
+                    onFocus={() => setActiveIndex(index)}
+                    onKeyDown={handleOptionKeyDown(index)}
+                  >
+                    <OptionLabel>{option.label}</OptionLabel>
+                    <OptionCheck aria-hidden="true">
+                      {isSelected && <CheckIcon size={16} weight="bold" />}
+                    </OptionCheck>
+                  </OptionItem>
+                )
+              })}
+            </OptionList>
+            <Divider aria-hidden="true" />
             <CustomTimeoutInput
               action="Set"
-              onApply={(ms) => {
-                onChange(ms)
-                setOpen(false)
-              }}
+              inputRef={customInputRef}
+              actionButtonRef={customButtonRef}
+              onApply={(ms) => selectOption(ms)}
+              onArrowUp={() => focusOption(options.length - 1)}
+              onHome={() => focusOption(0)}
             />
-          </>
-        }
-      />
+          </Content>
+        </RadixPopover.Portal>
+      </RadixPopover.Root>
     </Field>
   )
 }

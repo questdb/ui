@@ -7,6 +7,7 @@ export type SlotRefreshChannel = Pick<
   CellFetchState,
   | "slotFetching"
   | "manualGridRefresh"
+  | "slotRefreshTiming"
   | "slotErrors"
   | "slotVerifiedAt"
   | "slotVerifiedTimings"
@@ -20,6 +21,8 @@ export type StatementSlotView = {
   sql: string
   result: SingleQueryResult | null
   refreshing: "manual" | "background" | null
+  refreshStartedAt?: number
+  refreshTimeoutMs?: number
   refreshError?: string
   // The status line's time: when the slot's rows were fetched, or the later
   // poll that verified them unchanged.
@@ -72,16 +75,28 @@ export const buildStatementSlotViews = (
         : slot.result?.type === "dql"
           ? slot.result.timings
           : undefined
+    const isFetching = fetchState?.slotFetching.has(slot.key) === true
+    const refreshTiming = isFetching
+      ? fetchState.slotRefreshTiming.get(slot.key)
+      : undefined
     return {
       key: slot.key,
       sql: slot.sql,
       result: slot.result,
       timings,
-      refreshing: fetchState?.slotFetching.has(slot.key)
+      refreshing: isFetching
         ? fetchState.manualGridRefresh
           ? "manual"
           : "background"
         : null,
+      ...(refreshTiming !== undefined
+        ? {
+            refreshStartedAt: refreshTiming.startedAt,
+            ...(refreshTiming.statementTimeoutMs !== undefined
+              ? { refreshTimeoutMs: refreshTiming.statementTimeoutMs }
+              : {}),
+          }
+        : {}),
       ...(refreshError !== undefined ? { refreshError } : {}),
       ...(fetchedAt !== undefined ? { fetchedAt } : {}),
     }

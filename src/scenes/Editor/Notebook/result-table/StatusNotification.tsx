@@ -82,8 +82,11 @@ export const StatusNotification: React.FC<Props> = ({
     query: slot.sql,
   }
   const { type } = activeResult
+  const isForegroundActive =
+    type === "running" ||
+    (type === "queued" && activeResult.waitingForSlot === true)
   const showsRefreshing =
-    refreshProgress || (refreshingHeld && type !== "running")
+    refreshProgress || (refreshingHeld && !isForegroundActive)
   const showsBackgroundStop = useDelayedFlag(
     slot.refreshing === "background" && !refreshProgress,
     BACKGROUND_STOP_DELAY_MS,
@@ -145,6 +148,12 @@ export const StatusNotification: React.FC<Props> = ({
         content={
           <Box gap="1rem" align="center">
             <Text color="contentPrimary">Refreshing...</Text>
+            {slot.refreshStartedAt !== undefined && (
+              <QueryElapsedTime
+                startedAt={slot.refreshStartedAt}
+                timeoutMs={slot.refreshTimeoutMs}
+              />
+            )}
             {cancelButton}
           </Box>
         }

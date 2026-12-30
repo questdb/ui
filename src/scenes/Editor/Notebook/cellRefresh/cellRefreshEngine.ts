@@ -1,7 +1,9 @@
 import type {
   ExecuteSingle,
   QueryExecResult,
+  RunExecutionOptions,
 } from "../../../../hooks/useQueryExecution"
+import { getDefaultQueryTimeoutOptions } from "../../../../utils/queryTimeout"
 import { runAdaptivePollLoop } from "../../../../hooks/useAdaptivePoll"
 import { runFixedIntervalPollLoop } from "../../../../utils/runFixedIntervalPollLoop"
 import { sleep } from "../../../../utils/sleep"
@@ -85,6 +87,11 @@ export type CellClassifyBlock =
   | { kind: "write"; queryType: string }
   | { kind: "failed"; message: string }
 
+export type SlotRefreshTiming = {
+  startedAt: number
+  statementTimeoutMs?: number
+}
+
 export type CellFetchState = {
   queries: string[]
   queriesKey: string
@@ -101,6 +108,7 @@ export type CellFetchState = {
   // last_refresh_error surface.
   slotFetching: ReadonlySet<StatementKey>
   manualGridRefresh: boolean
+  slotRefreshTiming: ReadonlyMap<StatementKey, SlotRefreshTiming>
   slotErrors: ReadonlyMap<StatementKey, string>
   cancelledSlots: ReadonlySet<StatementKey>
   // Session overlay: when a poll last returned identical rows for a slot. The
@@ -123,7 +131,7 @@ const REFRESH_READ = { background: true }
 export type CellRefreshDeps = {
   // Called once per round: every statement of the round is sent with the
   // variables read when it starts.
-  executorForRun: () => ExecuteSingle
+  executorForRun: (runOptions?: RunExecutionOptions) => ExecuteSingle
   validateWithGlobals: (
     sql: string,
     signal?: AbortSignal,
@@ -168,6 +176,7 @@ const initialFetchState = (queries: string[]): CellFetchState => ({
   classifiedKey: null,
   slotFetching: new Set(),
   manualGridRefresh: false,
+  slotRefreshTiming: new Map(),
   slotErrors: new Map(),
   cancelledSlots: new Set(),
   slotVerifiedAt: new Map(),
@@ -584,7 +593,13 @@ export class CellRefreshEngine {
     this.holdStopped(entry, [statementKey])
     const cancelledSlots = new Set(entry.state.cancelledSlots)
     cancelledSlots.add(statementKey)
-    this.setState(entry, { cancelledSlots })
+    const patch: Partial<CellFetchState> = { cancelledSlots }
+    if (entry.state.slotRefreshTiming.has(statementKey)) {
+      const slotRefreshTiming = new Map(entry.state.slotRefreshTiming)
+      slotRefreshTiming.delete(statementKey)
+      patch.slotRefreshTiming = slotRefreshTiming
+    }
+    this.setState(entry, patch)
     entry.slotAborts.get(statementKey)?.abort()
   }
 
@@ -1108,11 +1123,18 @@ export class CellRefreshEngine {
     if (entry.unsavedCommit) this.persistGridFrame(entry, true)
     for (const abort of entry.slotAborts.values()) abort.abort()
     entry.slotAborts.clear()
-    if (entry.state.fetching || entry.state.slotFetching.size > 0) {
+    if (
+      entry.state.fetching ||
+      entry.state.slotFetching.size > 0 ||
+      entry.state.slotRefreshTiming.size > 0
+    ) {
       this.setState(entry, {
         fetching: false,
         slotFetching: new Set(),
         manualGridRefresh: false,
+        ...(entry.state.slotRefreshTiming.size > 0
+          ? { slotRefreshTiming: new Map() }
+          : {}),
       })
     }
   }
@@ -1166,6 +1188,9 @@ export class CellRefreshEngine {
       queriesKey,
       fetching: false,
       slotFetching: new Set(),
+      ...(entry.state.slotRefreshTiming.size > 0
+        ? { slotRefreshTiming: new Map() }
+        : {}),
       cancelledSlots: new Set(),
       fetchCancelled: false,
       slotErrors,
@@ -1452,6 +1477,9 @@ export class CellRefreshEngine {
         settledKey: queriesKey,
         classifyBlock: null,
         slotFetching: new Set(),
+        ...(entry.state.slotRefreshTiming.size > 0
+          ? { slotRefreshTiming: new Map() }
+          : {}),
         slotErrors: new Map(),
         cancelledSlots: new Set(),
         fetchCancelled: false,
@@ -1737,7 +1765,8 @@ export class CellRefreshEngine {
     only?: ReadonlySet<StatementKey>,
   ) {
     const deps = this.getDeps()
-    const executeSingle = deps.executorForRun()
+    const runOptions = getDefaultQueryTimeoutOptions()
+    const executeSingle = deps.executorForRun(runOptions)
     const { queries, queriesKey } = entry.state
     try {
       let classified: ClassifiedStatement[]
@@ -1809,16 +1838,24 @@ export class CellRefreshEngine {
           const slotAbort = new AbortController()
           entry.slotAborts.set(key, slotAbort)
           try {
-            const exec = await this.limitRequest(
-              () =>
-                executeSingle(
-                  queries[index],
-                  slotAbort.signal,
-                  NOTEBOOK_ROW_CAP,
-                  REFRESH_READ,
-                ),
-              slotAbort.signal,
-            )
+            const exec = await this.limitRequest(() => {
+              if (
+                manual ||
+                (this.currentSlotResult(entry.cellId, key) === undefined &&
+                  !entry.state.slotErrors.has(key))
+              ) {
+                this.setSlotRefreshTiming(entry, key, {
+                  startedAt: Date.now(),
+                  statementTimeoutMs: runOptions.statementTimeoutMs,
+                })
+              }
+              return executeSingle(
+                queries[index],
+                slotAbort.signal,
+                NOTEBOOK_ROW_CAP,
+                REFRESH_READ,
+              )
+            }, slotAbort.signal)
             if (slotAbort.signal.aborted || round.signal.aborted) return
             // Like a cancelled slot, it keeps its rows, and no error is shown
             // or saved for it.
@@ -1885,6 +1922,9 @@ export class CellRefreshEngine {
       fetching: false,
       slotFetching: new Set(),
       manualGridRefresh: false,
+      ...(entry.state.slotRefreshTiming.size > 0
+        ? { slotRefreshTiming: new Map() }
+        : {}),
     })
     for (const key of [...entry.roundTargets.keys()])
       this.settleTarget(entry, key)
@@ -1992,10 +2032,26 @@ export class CellRefreshEngine {
     this.queueSnapshot(entry, current.results, 0)
   }
 
+  private setSlotRefreshTiming(
+    entry: Entry,
+    key: StatementKey,
+    timing: SlotRefreshTiming,
+  ) {
+    const slotRefreshTiming = new Map(entry.state.slotRefreshTiming)
+    slotRefreshTiming.set(key, timing)
+    this.setState(entry, { slotRefreshTiming })
+  }
+
   private setSlotError(entry: Entry, key: StatementKey, message: string) {
     const slotErrors = new Map(entry.state.slotErrors)
     slotErrors.set(key, message.trim())
-    this.setState(entry, { slotErrors })
+    const patch: Partial<CellFetchState> = { slotErrors }
+    if (entry.state.slotRefreshTiming.has(key)) {
+      const slotRefreshTiming = new Map(entry.state.slotRefreshTiming)
+      slotRefreshTiming.delete(key)
+      patch.slotRefreshTiming = slotRefreshTiming
+    }
+    this.setState(entry, patch)
   }
 
   private recordInitialChartOutcome(
@@ -2042,6 +2098,11 @@ export class CellRefreshEngine {
       slotVerifiedTimings,
       slotFetching,
     }
+    if (entry.state.slotRefreshTiming.has(key)) {
+      const slotRefreshTiming = new Map(entry.state.slotRefreshTiming)
+      slotRefreshTiming.delete(key)
+      patch.slotRefreshTiming = slotRefreshTiming
+    }
     if (entry.state.slotErrors.has(key)) {
       const slotErrors = new Map(entry.state.slotErrors)
       slotErrors.delete(key)
@@ -2054,7 +2115,13 @@ export class CellRefreshEngine {
     const slotFetching = new Set(entry.state.slotFetching)
     if (fetching) slotFetching.add(key)
     else slotFetching.delete(key)
-    this.setState(entry, { slotFetching })
+    const patch: Partial<CellFetchState> = { slotFetching }
+    if (!fetching && entry.state.slotRefreshTiming.has(key)) {
+      const slotRefreshTiming = new Map(entry.state.slotRefreshTiming)
+      slotRefreshTiming.delete(key)
+      patch.slotRefreshTiming = slotRefreshTiming
+    }
+    this.setState(entry, patch)
   }
 
   // Chart refresh failures live inside the settled frame (error results); the

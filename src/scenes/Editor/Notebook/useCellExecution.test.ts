@@ -522,4 +522,102 @@ describe("useCellExecution with a statement timeout", () => {
     )
     unmount()
   })
+
+  it("cancels a per-tab re-run that is still waiting for a request slot", async () => {
+    // Given all request limiter slots are occupied and a cell has a settled result
+    const sql = "select 1"
+    const holds = Array.from({ length: MAX_ACTIVE_STATEMENT_REQUESTS }, () => {
+      let release: () => void = () => {}
+      const promise = new Promise<void>((resolve) => {
+        release = resolve
+      })
+      return { promise, release }
+    })
+    const occupied = holds.map((hold) =>
+      statementRequestLimiter(() => hold.promise),
+    )
+    const cellsRef: { current: NotebookCell[] } = {
+      current: [
+        {
+          id: "c1",
+          position: 0,
+          value: sql,
+          result: {
+            activeResultIndex: 0,
+            timestamp: 1,
+            results: [
+              {
+                type: "dql",
+                query: sql,
+                columns: [{ name: "x", type: "INT" }],
+                dataset: [[1]],
+                count: 1,
+              },
+            ],
+          },
+        },
+      ],
+    }
+    const executeSingle = vi.fn<[], Promise<QueryExecResult>>()
+    let actions!: ReturnType<typeof useCellExecution>
+    const Harness = () => {
+      actions = useCellExecution({
+        bufferId: 1,
+        cellsRef,
+        executorForRun: () => executeSingle,
+        validateWithGlobals: vi.fn(),
+        updateCellResult: (cellId, index, result) => {
+          cellsRef.current = setResultAt(
+            cellsRef.current,
+            cellId,
+            index,
+            result,
+          )
+        },
+        updateCell: (cellId, updates) => {
+          cellsRef.current = cellsRef.current.map((cell) =>
+            cell.id === cellId ? { ...cell, ...updates } : cell,
+          )
+        },
+        updateCells: vi.fn(),
+        setScriptSummary: vi.fn(),
+        onSnapshotPersisted: vi.fn(),
+      })
+      return null
+    }
+    const { unmount } = render(createElement(Harness))
+    try {
+      // When the user starts a per-tab re-run and stops it while queued
+      let rerun!: Promise<{ committed: boolean; ok: boolean }>
+      act(() => {
+        rerun = actions.reRunResultAt("c1", 0)
+      })
+      expect(cellsRef.current[0].result?.results[0]).toEqual({
+        type: "queued",
+        query: sql,
+        waitingForSlot: true,
+      })
+      expect(executeSingle).not.toHaveBeenCalled()
+
+      act(() => {
+        actions.cancelQuery("c1", 0)
+      })
+      holds.forEach((hold) => hold.release())
+      await Promise.all(occupied)
+      const outcome = await rerun
+
+      // Then the slot settles as cancelled by user and the query never executes
+      expect(outcome).toEqual({ committed: false, ok: false })
+      expect(cellsRef.current[0].result?.results[0]).toMatchObject({
+        type: "cancelled",
+        query: sql,
+        reason: "user",
+      })
+      expect(executeSingle).not.toHaveBeenCalled()
+    } finally {
+      holds.forEach((hold) => hold.release())
+      await Promise.all(occupied)
+      unmount()
+    }
+  })
 })

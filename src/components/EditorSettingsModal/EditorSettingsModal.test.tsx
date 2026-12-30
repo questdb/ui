@@ -40,19 +40,19 @@ describe("query timeout", () => {
     screen.getByRole("textbox", { name: /timeout in milliseconds/i })
 
   it("adds a custom timeout in the menu and applies it only after Save", async () => {
-    // Given the current custom timeout is checked alongside the presets
+    // Given the current custom timeout is selected alongside the presets
     localStorage.setItem("editor.queryTimeoutMs", "90000")
     renderSettings()
     await openMenu()
     expect(
-      screen.getByRole("menuitemradio", { name: "1m 30s", checked: true }),
+      screen.getByRole("option", { name: "1m 30s", selected: true }),
     ).toBeVisible()
 
     // When Enter selects a different duration
     await userEvent.type(customInput(), "7200000{Enter}")
 
-    // Then only the menu closes, and the new value is selected but not saved
-    expect(screen.queryByRole("menu")).not.toBeInTheDocument()
+    // Then only the popover closes, and the new value is selected but not saved
+    expect(screen.queryByRole("listbox")).not.toBeInTheDocument()
     expect(
       screen.getByRole("button", { name: "Query timeout: 2h" }),
     ).toBeVisible()
@@ -75,7 +75,7 @@ describe("query timeout", () => {
     // When the user saves Server default
     await openMenu()
     await userEvent.click(
-      screen.getByRole("menuitemradio", { name: "Server default" }),
+      screen.getByRole("option", { name: "Server default" }),
     )
     await userEvent.click(screen.getByRole("button", { name: "Save" }))
 
@@ -90,9 +90,9 @@ describe("query timeout", () => {
     renderSettings()
     await openMenu()
     expect(
-      screen.getByRole("menuitemradio", {
+      screen.getByRole("option", {
         name: "Server default",
-        checked: true,
+        selected: true,
       }),
     ).toBeVisible()
 
@@ -100,8 +100,9 @@ describe("query timeout", () => {
     await userEvent.type(customInput(), "0")
     await userEvent.click(screen.getByRole("button", { name: "Set" }))
 
-    // Then the error stays inside the menu and the default is unchanged
+    // Then the error stays inside the popover, focus returns to input, and default is unchanged
     expect(screen.getByRole("alert")).toHaveTextContent("1 to 2147483647")
+    expect(customInput()).toHaveFocus()
     expect(getDefaultQueryTimeoutMs()).toBeUndefined()
 
     // When the correction is a preset
@@ -110,11 +111,47 @@ describe("query timeout", () => {
     await userEvent.click(screen.getByRole("button", { name: "Set" }))
     await openMenu()
 
-    // Then that preset is checked once, and Cancel discards the change
-    expect(screen.getByRole("menuitemradio", { name: "5m" })).toBeChecked()
+    // Then that preset is selected once, and Cancel discards the change
+    expect(
+      screen.getByRole("option", { name: "5m", selected: true }),
+    ).toBeVisible()
     await userEvent.keyboard("{Escape}")
     await userEvent.click(screen.getByRole("button", { name: "Cancel" }))
     expect(getDefaultQueryTimeoutMs()).toBeUndefined()
     expect(localStorage.getItem("editor.queryTimeoutMs")).toBe("2147483648")
+  })
+
+  it("keeps custom controls outside menu roles and supports keyboard editing and navigation", async () => {
+    // Given the Query timeout popover is open
+    const user = userEvent.setup()
+    renderSettings()
+    await openMenu()
+    const input = customInput()
+    const setButton = screen.getByRole("button", { name: "Set" })
+
+    // Then custom controls live inside the dialog, never inside a menu or listbox
+    expect(input.closest('[role="menu"], [role="listbox"]')).toBeNull()
+    expect(setButton.closest('[role="menu"], [role="listbox"]')).toBeNull()
+
+    // When typing and pressing Home, End, and Space in the custom input
+    await user.click(input)
+    await user.type(input, "12345")
+    await user.keyboard("{Home}{End} ")
+
+    // Then focus stays in the input and Space reaches the field value
+    expect(input).toHaveFocus()
+    expect(input).toHaveValue("12345 ")
+
+    // When moving between input, Set button, and preset options by keyboard
+    await user.keyboard("{Tab}")
+    expect(setButton).toHaveFocus()
+    await user.keyboard("{Shift>}{Tab}{/Shift}")
+    expect(input).toHaveFocus()
+    await user.keyboard("{Tab}{ArrowUp}")
+    expect(screen.getByRole("option", { name: "1h" })).toHaveFocus()
+    await user.keyboard("{ArrowDown}")
+    expect(input).toHaveFocus()
+    await user.keyboard("{Tab}{Home}")
+    expect(screen.getByRole("option", { name: "Server default" })).toHaveFocus()
   })
 })

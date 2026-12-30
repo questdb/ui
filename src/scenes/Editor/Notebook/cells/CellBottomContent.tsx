@@ -40,6 +40,7 @@ const selectSlotChannel = (
   state && {
     slotFetching: state.slotFetching,
     manualGridRefresh: state.manualGridRefresh,
+    slotRefreshTiming: state.slotRefreshTiming,
     slotErrors: state.slotErrors,
     slotVerifiedAt: state.slotVerifiedAt,
     slotVerifiedTimings: state.slotVerifiedTimings,
