@@ -227,7 +227,7 @@ const EditorSettingsForm = ({ onClose }: { onClose: () => void }) => {
         </SettingRow>
         <SettingRow
           label="Query timeout"
-          description="Applies to editor and notebook queries, including auto-refresh."
+          description="Applies to editor, notebook, and AI chat queries, including auto-refresh."
           controlId={DEFAULT_QUERY_TIMEOUT_ID}
         >
           <DefaultQueryTimeoutField

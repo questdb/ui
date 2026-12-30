@@ -1,12 +1,13 @@
-import React, { ReactNode, useRef } from "react"
+import React, { ReactNode, useRef, useState } from "react"
 import { TimerIcon } from "@phosphor-icons/react"
-import styled from "styled-components"
+import styled, { css } from "styled-components"
 import { DropdownMenu } from "../DropdownMenu"
 import { MenuItemIcon } from "../menuStyles"
 import { CustomTimeoutInput } from "../CustomTimeoutInput"
 import {
   formatQueryTimeout,
   QUERY_TIMEOUT_PRESETS_MS,
+  SERVER_DEFAULT_TIMEOUT,
 } from "../../utils/queryTimeout"
 
 const SubContent = styled(DropdownMenu.SubContent)`
@@ -18,6 +19,14 @@ const PresetList = styled.div`
   display: flex;
   flex-direction: column;
   gap: 0.2rem;
+`
+
+const PresetItem = styled(DropdownMenu.Item)<{ $hovered?: boolean }>`
+  ${({ $hovered, theme }) =>
+    $hovered &&
+    css`
+      background: ${theme.color.interactionHover};
+    `}
 `
 
 type Props = {
@@ -33,6 +42,7 @@ export const RunWithTimeoutMenu = ({
   onRunWithServerDefault,
   dataHook,
 }: Props) => {
+  const [hoveredPreset, setHoveredPreset] = useState<string | null>(null)
   const firstItemRef = useRef<HTMLDivElement | null>(null)
   const lastItemRef = useRef<HTMLDivElement | null>(null)
   const customInputRef = useRef<HTMLInputElement>(null)
@@ -42,13 +52,23 @@ export const RunWithTimeoutMenu = ({
     document.activeElement === customInputRef.current ||
     document.activeElement === customButtonRef.current
 
-  const handlePresetPointerEvent = (
-    event: React.PointerEvent<HTMLDivElement>,
-  ) => {
-    if (isCustomFocused()) {
+  const handlePresetPointerMove =
+    (presetKey: string) => (event: React.PointerEvent<HTMLDivElement>) => {
+      if (!isCustomFocused()) return
       event.preventDefault()
+      if (event.pointerType !== "touch" && hoveredPreset !== presetKey) {
+        setHoveredPreset(presetKey)
+      }
     }
-  }
+
+  const handlePresetPointerLeave =
+    (presetKey: string) => (event: React.PointerEvent<HTMLDivElement>) => {
+      if (!isCustomFocused()) return
+      event.preventDefault()
+      if (hoveredPreset === presetKey) {
+        setHoveredPreset(null)
+      }
+    }
 
   const handleContentKeyDown = (event: React.KeyboardEvent<HTMLDivElement>) => {
     if (event.target !== event.currentTarget || event.key !== "Tab") return
@@ -87,7 +107,11 @@ export const RunWithTimeoutMenu = ({
     }
 
   return (
-    <DropdownMenu.Sub>
+    <DropdownMenu.Sub
+      onOpenChange={(open) => {
+        if (!open) setHoveredPreset(null)
+      }}
+    >
       <DropdownMenu.SubTrigger aria-haspopup="dialog" data-hook={dataHook}>
         <MenuItemIcon>
           <TimerIcon size={16} />
@@ -108,38 +132,47 @@ export const RunWithTimeoutMenu = ({
           <PresetList role="menu" aria-label="Timeout presets">
             {onRunWithServerDefault && (
               <>
-                <DropdownMenu.Item
+                <PresetItem
                   ref={bindEdgeRefs(true, false)}
+                  $hovered={hoveredPreset === SERVER_DEFAULT_TIMEOUT}
                   onSelect={onRunWithServerDefault}
-                  onPointerMove={handlePresetPointerEvent}
-                  onPointerLeave={handlePresetPointerEvent}
+                  onFocus={() => setHoveredPreset(null)}
+                  onPointerMove={handlePresetPointerMove(
+                    SERVER_DEFAULT_TIMEOUT,
+                  )}
+                  onPointerLeave={handlePresetPointerLeave(
+                    SERVER_DEFAULT_TIMEOUT,
+                  )}
                   onKeyDown={handlePresetKeyDown(false)}
                   data-hook="run-with-timeout-server-default"
                 >
                   Server default
-                </DropdownMenu.Item>
+                </PresetItem>
                 <DropdownMenu.Divider aria-hidden="true" />
               </>
             )}
             {QUERY_TIMEOUT_PRESETS_MS.map((timeoutMs, index) => {
+              const presetKey = String(timeoutMs)
               const isFirst = !onRunWithServerDefault && index === 0
               const isLast = index === QUERY_TIMEOUT_PRESETS_MS.length - 1
               return (
-                <DropdownMenu.Item
+                <PresetItem
                   key={timeoutMs}
                   ref={
                     isFirst || isLast
                       ? bindEdgeRefs(isFirst, isLast)
                       : undefined
                   }
+                  $hovered={hoveredPreset === presetKey}
                   onSelect={() => onRun(timeoutMs)}
-                  onPointerMove={handlePresetPointerEvent}
-                  onPointerLeave={handlePresetPointerEvent}
+                  onFocus={() => setHoveredPreset(null)}
+                  onPointerMove={handlePresetPointerMove(presetKey)}
+                  onPointerLeave={handlePresetPointerLeave(presetKey)}
                   onKeyDown={handlePresetKeyDown(isLast)}
                   data-hook={`run-with-timeout-${timeoutMs}`}
                 >
                   {formatQueryTimeout(timeoutMs)}
-                </DropdownMenu.Item>
+                </PresetItem>
               )
             })}
           </PresetList>

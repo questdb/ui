@@ -275,20 +275,25 @@ describe("run with timeout", () => {
     // When the user types in Custom (ms), hovers a preset, slides back, and submits
     await user.click(input)
     await user.type(input, "12")
+    const idleBackground = getComputedStyle(preset30m).backgroundColor
     await user.hover(preset30m)
+    expect(input).toHaveFocus()
+    expect(getComputedStyle(preset30m).backgroundColor).not.toBe(idleBackground)
     await user.hover(input)
     expect(input).toHaveFocus()
+    expect(getComputedStyle(preset30m).backgroundColor).toBe(idleBackground)
     await user.type(input, "345{Enter}")
 
     // Then the custom duration runs rather than the hovered preset
     expect(onRunQueryWithTimeout).toHaveBeenCalledWith(queries[0], 12_345)
 
     // When focus lands on the dialog container, Tab and Shift+Tab reach custom controls
-    dialog.focus()
+    await user.click(dialog)
     expect(dialog).toHaveFocus()
     await user.keyboard("{Tab}")
     expect(input).toHaveFocus()
-    dialog.focus()
+    await user.click(dialog)
+    expect(dialog).toHaveFocus()
     await user.keyboard("{Shift>}{Tab}{/Shift}")
     expect(runButton).toHaveFocus()
   })
