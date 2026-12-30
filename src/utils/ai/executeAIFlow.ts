@@ -300,6 +300,7 @@ export type AIFlowResult = {
   sql?: string
   waitingForTransport?: boolean
   agentDisconnected?: boolean
+  notebookDeleted?: boolean
 }
 
 // What a model reads for a tool call its answer made before the user

@@ -537,6 +537,11 @@ const truncateText = (text: string, maxLength: number = 30): string => {
 
 export type ChatInputHandle = {
   focus: () => void
+  restoreIfEmpty: (
+    targetConversationId: string,
+    text: string,
+    images?: AgentPromptImage[],
+  ) => void
 }
 
 // Holds the unsent message, including images still being read. The chat window
@@ -588,11 +593,6 @@ export const ChatInput = forwardRef<ChatInputHandle, ChatInputProps>(
         : null
     const hasContext = Boolean(contextText)
 
-    useImperativeHandle(ref, () => ({
-      focus: () => {
-        textareaRef.current?.focus()
-      },
-    }))
     const {
       status: aiStatus,
       getOperationSignal,
@@ -614,6 +614,25 @@ export const ChatInput = forwardRef<ChatInputHandle, ChatInputProps>(
           ? composerDrafts?.get(composerKey)?.attachments
           : undefined) ?? [],
     )
+    useImperativeHandle(ref, () => ({
+      focus: () => {
+        textareaRef.current?.focus()
+      },
+      restoreIfEmpty: (
+        targetConversationId: string,
+        text: string,
+        images?: AgentPromptImage[],
+      ) => {
+        if (
+          conversationId !== targetConversationId ||
+          input !== "" ||
+          attachments.length > 0
+        )
+          return
+        setInput(text)
+        if (images?.length) setAttachments(images)
+      },
+    }))
     const fileInputRef = useRef<HTMLInputElement>(null)
     const readingAttachment = useRef(false)
     const [isReadingAttachment, setIsReadingAttachment] = useState(false)

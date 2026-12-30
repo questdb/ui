@@ -127,7 +127,8 @@ export const useConversationTurn = () => {
             }
           : { ...config, conversationHistory: history }
 
-      return await executeAIFlow(
+      let notebookDeleted = false
+      const result = await executeAIFlow(
         { ...prepared, canDispatch },
         {
           addMessage: (message) => {
@@ -167,8 +168,8 @@ export const useConversationTurn = () => {
           },
           // Until the message is saved, a Stop or a lost connection drops the
           // turn.
-          saveBeforeSend: (conversationId, message) =>
-            saveBeforeSend(
+          saveBeforeSend: async (conversationId, message) => {
+            const outcome = await saveBeforeSend(
               conversationId,
               // The new copy stands for the same question, also if it never
               // arrives.
@@ -184,7 +185,10 @@ export const useConversationTurn = () => {
                     config.localAgentChannel ?? null,
                   ),
               },
-            ),
+            )
+            if (outcome === "notebookDeleted") notebookDeleted = true
+            return outcome === "saved"
+          },
           updateConversationName,
           getLastRoundMessages: () => Promise.resolve(lastRound(turn.messages)),
           bindConversationToNotebook,
@@ -194,6 +198,7 @@ export const useConversationTurn = () => {
           },
         },
       )
+      return notebookDeleted ? { ...result, notebookDeleted: true } : result
     } finally {
       turn.release()
     }

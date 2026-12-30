@@ -773,6 +773,15 @@ const AIChatWindow: React.FC = () => {
         .finally(() => {
           if (accepted) return
           preparingQueued.current.delete(id)
+          if (turnResult?.notebookDeleted) {
+            setChatQueue((current) => {
+              if (current[id] !== submission) return current
+              const { [id]: _dropped, ...rest } = current
+              return rest
+            })
+            chatInputRef.current?.restoreIfEmpty(id, entry.text, entry.images)
+            return
+          }
           const transientLocalAgent =
             turnResult?.waitingForTransport === true ||
             turnResult?.agentDisconnected === true

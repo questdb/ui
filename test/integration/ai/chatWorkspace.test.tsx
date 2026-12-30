@@ -309,7 +309,8 @@ describe("the first prompt in a monitoring dashboard chat", () => {
     // When the user sends a first prompt from the still-open chat panel
     await sendMessage("What does this dashboard show?")
 
-    // Then the chat explains the notebook is gone and lets the user start a new chat
+    // Then the chat explains the notebook is gone, keeps the draft text for
+    // copying without holding a dead queue entry, and lets the user start a new chat
     await waitFor(() =>
       expect(document.body).toHaveTextContent(
         "The notebook no longer exists. Start a new chat.",
@@ -317,17 +318,27 @@ describe("the first prompt in a monitoring dashboard chat", () => {
     )
     expect(server.requests).toHaveLength(0)
     expect(await aiConversationStore.getMessages(conversationId)).toEqual([])
+    expect(queryByHook("chat-queued-message")).not.toBeInTheDocument()
+    expect(getByHook("chat-input-textarea")).toHaveValue(
+      "What does this dashboard show?",
+    )
     expect(getByHook("chat-window-new")).toBeEnabled()
 
     // When the user clicks New chat and sends a prompt
     await userEvent.click(getByHook("chat-window-new"))
+    expect(getByHook("chat-input-textarea")).toHaveValue(
+      "What does this dashboard show?",
+    )
     await sendMessage("List my tables")
 
-    // Then the fresh unbound chat sends cleanly
+    // Then the fresh unbound chat sends cleanly and the discarded draft does not leak into History
     await waitFor(() => expect(server.requests).toHaveLength(1))
     expect(
       await screen.findByText("Ready in a fresh chat."),
     ).toBeInTheDocument()
+    await waitFor(() => expect(getByHook("chat-window-history")).toBeEnabled())
+    await userEvent.click(getByHook("chat-window-history"))
+    expect(getAllByHook("chat-history-item")).toHaveLength(1)
   })
 })
 

@@ -61,6 +61,8 @@ export type CommitResult =
   | "conflict"
   | "storageError"
 
+export type SaveBeforeSendResult = "saved" | "failed" | "notebookDeleted"
+
 // One loaded transcript per chat per drawer. Switching evicts a session only
 // after its queue has drained. Stop releases the turn as soon as its final
 // write is queued; a late completion cannot release a newer turn.
@@ -300,9 +302,9 @@ export class ConversationSession {
       replaced?: ReadonlySet<string>
       canSend: () => boolean
     },
-  ) {
-    return this.enqueue(async () => {
-      if (this.deleted) return false
+  ): Promise<SaveBeforeSendResult> {
+    return this.enqueue(async (): Promise<SaveBeforeSendResult> => {
+      if (this.deleted) return "failed"
       const first: [ConversationMessage] = [message]
       const isNewChat = this.messages.length === 0
       const withMessage = (messages: ConversationMessage[]) => [
@@ -315,19 +317,19 @@ export class ConversationSession {
             !(await aiConversationStore.saveFirstMessage(this.id, first, draft))
           ) {
             toast.error("The conversation changed. Reopen it before sending.")
-            return false
+            return "failed"
           }
           this.base = first
           this.edit(() => first)
-          return !this.deleted
+          return this.deleted ? "failed" : "saved"
         }
         await this.saveLocalAgentAccess(
           mergeLocalAgentAccess(this.localAgentAccess, [first]),
         )
-        if (this.deleted || !canSend()) return false
+        if (this.deleted || !canSend()) return "failed"
         if (replaced) {
           this.edit(withMessage)
-          return true
+          return "saved"
         }
         const shown = this.messages
         const next = withMessage(shown)
@@ -340,7 +342,7 @@ export class ConversationSession {
         })
         if (saved === "deleted") {
           this.invalidate()
-          return false
+          return "failed"
         }
         if (pendingSQL && this._pendingCurrentSQL === pendingSQL)
           this.setPendingCurrentSQL(undefined)
@@ -348,16 +350,16 @@ export class ConversationSession {
           current === shown ? next : withMessage(current),
         )
         this.rebase(next, saved === "unchanged" ? next : saved)
-        return !this.deleted
+        return this.deleted ? "failed" : "saved"
       } catch (error) {
         if (error instanceof MessageConflictError) {
           toast.error(CHANGED_IN_ANOTHER_TAB)
           await this.reloadSaved()
-          return false
+          return "failed"
         }
         if (error instanceof DeletedNotebookError) {
           toast.error("The notebook no longer exists. Start a new chat.")
-          return false
+          return "notebookDeleted"
         }
         // An API model has nothing to mark. Its turn runs unsaved, and the
         // save at its end reports what it could not store.
@@ -366,12 +368,12 @@ export class ConversationSession {
           message.addressedToLocalAgentSessionId === undefined
         ) {
           this.edit(withMessage)
-          return !this.deleted
+          return this.deleted ? "failed" : "saved"
         }
         toast.error(
           isStorageFull(error) ? STORAGE_FULL : "Failed to save conversation",
         )
-        return false
+        return "failed"
       }
     })
   }

@@ -23,6 +23,7 @@ import { actions, selectors } from "../../store"
 import {
   ConversationSession,
   findUnchangedSuggestion,
+  type SaveBeforeSendResult,
   type SuggestionDecision,
 } from "./conversationSession"
 import type {
@@ -167,7 +168,7 @@ type AIConversationContextType = {
     conversationId: ConversationId,
     message: ConversationMessage,
     options: { replaced?: ReadonlySet<string>; canSend: () => boolean },
-  ) => Promise<boolean>
+  ) => Promise<SaveBeforeSendResult>
 }
 
 // The name of a chat until its first message gives it one.
@@ -490,17 +491,20 @@ export const AIConversationProvider: React.FC<{
   >(
     async (id, message, options) => {
       const session = sessionRef.current
-      if (session?.id !== id) return false
+      if (session?.id !== id) return "failed"
       const draft = draftsRef.current.get(id)
-      if (!(await session.saveBeforeSend(message, { ...options, draft })))
-        return false
+      const outcome = await session.saveBeforeSend(message, {
+        ...options,
+        draft,
+      })
+      if (outcome !== "saved") return outcome
       if (draft && draftsRef.current.has(id))
         setDraft(id, {
           ...draft,
           ...mergeLocalAgentAccess(draft, [[message]]),
           hasMessages: true,
         })
-      return session === sessionRef.current
+      return session === sessionRef.current ? "saved" : "failed"
     },
     [setDraft],
   )
