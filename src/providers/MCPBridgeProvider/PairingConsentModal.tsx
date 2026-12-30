@@ -420,11 +420,9 @@ export const PairingConsentModal: React.FC<Props> = ({
                     ? `Connecting to ${agent.label}…`
                     : `Connecting to ${names.inline}…`}
                 </span>
-                {/* -1 on both sides so the counter shows retries-allowed,
-                    not total attempts (the first attempt isn't a retry). */}
-                {retryAttempt > 1 && (
+                {retryAttempt > 0 && (
                   <StatusDetail data-hook="mcp-pair-consent-retries">
-                    (Retry {retryAttempt - 1} of {MAX_RECONNECT_ATTEMPTS - 1})
+                    (Retry {retryAttempt} of {MAX_RECONNECT_ATTEMPTS})
                   </StatusDetail>
                 )}
               </StatusText>

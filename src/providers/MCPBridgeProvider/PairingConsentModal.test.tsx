@@ -15,6 +15,7 @@ const renderConsent = (
   mcpClient?: string,
   onCancel = vi.fn(),
   isConnecting = false,
+  retryAttempt = 0,
 ) =>
   renderComponent(
     <PairingConsentModal
@@ -26,7 +27,7 @@ const renderConsent = (
       }}
       isConnecting={isConnecting}
       succeeded={false}
-      retryAttempt={0}
+      retryAttempt={retryAttempt}
       error={null}
       versionMismatch={null}
       permissions={PERMISSIONS}
@@ -162,6 +163,31 @@ describe("PairingConsentModal", () => {
     // Then
     expect(whileConnecting).not.toHaveBeenCalled()
   })
+
+  it.each([
+    { retryAttempt: 0, expected: null },
+    { retryAttempt: 1, expected: "(Retry 1 of 5)" },
+    { retryAttempt: 5, expected: "(Retry 5 of 5)" },
+  ])(
+    "displays retry progress accurately while connecting (retryAttempt=$retryAttempt)",
+    ({ retryAttempt, expected }) => {
+      // Given a pairing consent modal that is connecting
+      renderConsent(
+        { label: "Claude Code", cwd: "/tmp/work" },
+        undefined,
+        vi.fn(),
+        true,
+        retryAttempt,
+      )
+
+      // Then the retry counter matches the 1..5 reconnect attempts
+      if (expected === null) {
+        expect(queryHook("mcp-pair-consent-retries")).not.toBeInTheDocument()
+      } else {
+        expect(getHook("mcp-pair-consent-retries")).toHaveTextContent(expected)
+      }
+    },
+  )
 })
 
 describe("evaluateHelloAck consent contract", () => {

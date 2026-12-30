@@ -906,8 +906,7 @@ export const AIConversationProvider: React.FC<{
           previousConversationId: null,
           activeConversationId: conversationId,
           composerKey:
-            (isNewChat && drawerWasOpen && !prev.isHistoryOpen) ||
-            (reopening && !isNewChat)
+            (isNewChat && drawerWasOpen && !prev.isHistoryOpen) || reopening
               ? prev.composerKey
               : prev.composerKey + 1,
         }))

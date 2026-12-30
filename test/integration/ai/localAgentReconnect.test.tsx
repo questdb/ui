@@ -361,8 +361,23 @@ it("preserves unsent image and text drafts across chat history and reopening the
   // When opening History and clicking New chat, the saved chat's draft does not leak into the new chat
   await userEvent.click(getByHook("chat-window-history"))
   await userEvent.click(getByHook("chat-window-new"))
-  expect(getByHook("chat-input-textarea")).toHaveValue("")
+  await waitFor(() => expect(getByHook("chat-input-textarea")).toHaveValue(""))
   expect(queryByHook("chat-image-attachments")).toBeNull()
+
+  // When typing and attaching an image in the new unsent chat, then returning to it from History
+  await userEvent.upload(
+    getByHook("chat-attach-image-input"),
+    new File(["unsent"], "unsent.png", { type: "image/png" }),
+  )
+  await screen.findByRole("img", { name: "Attachment 1" })
+  await userEvent.type(getByHook("chat-input-textarea"), "Unsent new draft")
+  await userEvent.click(getByHook("chat-window-history"))
+  await waitFor(() => expect(queryByHook("chat-input-textarea")).toBeNull())
+  await userEvent.click(screen.getByText("AI Assistant"))
+
+  // Then returning to the same unsent new chat preserves both the image and draft text
+  expect(await screen.findByRole("img", { name: "Attachment 1" })).toBeVisible()
+  expect(getByHook("chat-input-textarea")).toHaveValue("Unsent new draft")
 })
 
 it("keeps Escape textarea refocus working after a question card mounts and clears", async () => {
