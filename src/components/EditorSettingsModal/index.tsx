@@ -39,6 +39,8 @@ const Form = styled.form`
 `
 
 const Body = styled.div`
+  min-height: 0;
+  overflow-y: auto;
   display: flex;
   flex-direction: column;
   gap: 2rem;

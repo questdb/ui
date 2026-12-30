@@ -22,6 +22,7 @@ import {
   noteNotebookRemoval,
 } from "../../../utils/notebooks/notebookController"
 import { persistCellSnapshot } from "./persistCellSnapshot"
+import { setResultAt } from "./notebookUtils"
 import {
   abortCellRunsOnUnmount,
   launchStatement,
@@ -479,7 +480,14 @@ describe("useCellExecution with a statement timeout", () => {
         cellsRef,
         executorForRun,
         validateWithGlobals: vi.fn(),
-        updateCellResult: vi.fn(),
+        updateCellResult: (cellId, index, result) => {
+          cellsRef.current = setResultAt(
+            cellsRef.current,
+            cellId,
+            index,
+            result,
+          )
+        },
         updateCell,
         updateCells: vi.fn(),
         setScriptSummary: vi.fn(),

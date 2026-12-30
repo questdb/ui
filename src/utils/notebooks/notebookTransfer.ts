@@ -38,7 +38,6 @@ export type NotebookBatch = {
   cells: Array<{ id: string; sql: string }>
   stopAfterFailure: boolean
   sharedSql?: string
-  statementTimeoutMs?: number
 }
 
 export const toTransferResult = (

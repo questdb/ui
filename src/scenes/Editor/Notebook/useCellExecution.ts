@@ -162,6 +162,12 @@ export const launchStatement = async (
   }
 }
 
+const waitingForSlot = (query: string): SingleQueryResult => ({
+  type: "queued",
+  query,
+  waitingForSlot: true,
+})
+
 const runningQueryResult = (
   query: string,
   statementTimeoutMs?: number,
@@ -378,16 +384,21 @@ export const useCellExecution = ({
           }
 
           const sql = queries[i]
-          const isAuto = autoFocusRef.current.get(cellId)
           updateCellResult(
             cellId,
             i,
-            runningQueryResult(sql, statementTimeoutMs),
-            isAuto ? i : undefined,
+            waitingForSlot(sql),
+            autoFocusRef.current.get(cellId) ? i : undefined,
           )
-
           const launch = await launchStatement(
-            () => executeSingle(sql, perQuery.signal, NOTEBOOK_ROW_CAP),
+            () => {
+              updateCellResult(
+                cellId,
+                i,
+                runningQueryResult(sql, statementTimeoutMs),
+              )
+              return executeSingle(sql, perQuery.signal, NOTEBOOK_ROW_CAP)
+            },
             perQuery.signal,
             sql,
           )
@@ -576,7 +587,7 @@ export const useCellExecution = ({
       const startTime = Date.now()
       updateCell(cellId, {
         result: {
-          results: buildInitialScriptResults(queries),
+          results: queries.map(waitingForSlot),
           activeResultIndex: 0,
           timestamp: Date.now(),
         },
@@ -613,13 +624,15 @@ export const useCellExecution = ({
               cancelStatement(index, sql)
               return
             }
-            updateCellResult(
-              cellId,
-              index,
-              runningQueryResult(sql, statementTimeoutMs),
-            )
             const launch = await launchStatement(
-              () => executeSingle(sql, perQuery.signal, NOTEBOOK_ROW_CAP),
+              () => {
+                updateCellResult(
+                  cellId,
+                  index,
+                  runningQueryResult(sql, statementTimeoutMs),
+                )
+                return executeSingle(sql, perQuery.signal, NOTEBOOK_ROW_CAP)
+              },
               perQuery.signal,
               sql,
             )
@@ -736,7 +749,6 @@ export const useCellExecution = ({
       expectFullValue: boolean = false,
       gate?: RunCellGate,
       fromEdit = false,
-      runOptions: RunExecutionOptions = getDefaultQueryTimeoutOptions(),
     ): Promise<CellRunOutcome> => {
       const notRun: CellRunOutcome = { ok: false, superseded: false }
       const cell = cellsRef.current.find((c) => c.id === cellId)
@@ -778,7 +790,9 @@ export const useCellExecution = ({
           ? "first-edit"
           : "first-other"
         : "refresh"
-      // Every statement of the run is sent with the variables read here.
+      // Each cell in an editor batch starts its own run. Capture its timeout
+      // alongside the variables before validation, not during transfer.
+      const runOptions = getDefaultQueryTimeoutOptions()
       const executeSingle = executorForRun(runOptions)
       const claim = claimBarrier(cellId, externalSignal, presentation)
       const bail = (outcome: CellRunOutcome): CellRunOutcome => {
@@ -874,9 +888,7 @@ export const useCellExecution = ({
       // statement would orphan the frame. Execution still sends queryText.
       const recordedQuery = queries[0]
       const runningResult: CellResult = {
-        results: [
-          runningQueryResult(recordedQuery, runOptions.statementTimeoutMs),
-        ],
+        results: [waitingForSlot(recordedQuery)],
         activeResultIndex: 0,
         timestamp: Date.now(),
       }
@@ -885,7 +897,14 @@ export const useCellExecution = ({
       const session = authSessionState.capture()
       try {
         const launch = await launchStatement(
-          () => executeSingle(queryText, ac.signal, NOTEBOOK_ROW_CAP),
+          () => {
+            updateCellResult(
+              cellId,
+              0,
+              runningQueryResult(recordedQuery, runOptions.statementTimeoutMs),
+            )
+            return executeSingle(queryText, ac.signal, NOTEBOOK_ROW_CAP)
+          },
           ac.signal,
           queryText,
         )
@@ -947,6 +966,7 @@ export const useCellExecution = ({
       executorForRun,
       validateWithGlobals,
       updateCell,
+      updateCellResult,
       runScript,
       runParallel,
       persistSnapshot,
@@ -986,19 +1006,19 @@ export const useCellExecution = ({
       controllers[index] = ac
       registerRequest(cellId, controllers, "refresh")
 
-      updateCellResult(
-        cellId,
-        index,
-        runningQueryResult(sql, runOptions.statementTimeoutMs),
-      )
+      updateCellResult(cellId, index, waitingForSlot(sql))
 
       try {
         let execResult: QueryExecResult
         try {
-          execResult = await statementRequestLimiter(
-            () => executeSingle(sql, ac.signal, NOTEBOOK_ROW_CAP),
-            ac.signal,
-          )
+          execResult = await statementRequestLimiter(() => {
+            updateCellResult(
+              cellId,
+              index,
+              runningQueryResult(sql, runOptions.statementTimeoutMs),
+            )
+            return executeSingle(sql, ac.signal, NOTEBOOK_ROW_CAP)
+          }, ac.signal)
         } catch {
           execResult = {
             type: "error",
@@ -1129,7 +1149,9 @@ export const useCellExecution = ({
       controllers[index].abort()
       const target = cellsRef.current.find((c) => c.id === cellId)?.result
         ?.results[index]
-      if (target?.type === "running") {
+      if (target?.type === "queued" && target.waitingForSlot) {
+        updateCellResult(cellId, index, cancelledResult(target.query, "user"))
+      } else if (target?.type === "running") {
         updateCellResult(cellId, index, {
           ...errorResult(target.query, "Cancelled by user"),
           stoppedByUser: true,

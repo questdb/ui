@@ -36,11 +36,7 @@ import type {
   CellType,
 } from "../../../store/notebook"
 import type { HighlightConfig } from "../../../components/ResultGrid/highlight"
-import {
-  useQueryExecution,
-  type RunExecutionOptions,
-} from "../../../hooks/useQueryExecution"
-import { getDefaultQueryTimeoutMs } from "../../../utils/queryTimeout"
+import { useQueryExecution } from "../../../hooks/useQueryExecution"
 import { useCellsStore, type CellSettingsPatch } from "./useCellsStore"
 import { useCellExecution } from "./useCellExecution"
 import type { DrawGateOutcome } from "./useCellExecution"
@@ -412,7 +408,6 @@ export const NotebookProvider: React.FC<{
   const dispatch = useDispatch()
   const batchExecutionRef = useRef<{
     controller: AbortController
-    runOptions: RunExecutionOptions
     cellIds: ReadonlySet<string>
     activeCellIds: Set<string>
   } | null>(null)
@@ -1158,8 +1153,6 @@ export const NotebookProvider: React.FC<{
       cellRefreshEngineRef.current?.noteRunStarted(cellId)
 
       try {
-        // Only runs owned by this batch use its original timeout.
-        const batch = batchExecutionRef.current
         const outcome = await execution.runCell(
           cellId,
           sql,
@@ -1167,9 +1160,6 @@ export const NotebookProvider: React.FC<{
           expectFullValue,
           gate,
           fromEdit,
-          batch && batch.controller.signal === signal
-            ? batch.runOptions
-            : undefined,
         )
         if (outcome.sessionEndedError) return outcome
         if (outcome.result) {
@@ -1592,10 +1582,6 @@ export const NotebookProvider: React.FC<{
     const cellIds = plan.cells.map(({ id }) => id)
     const batch: NonNullable<typeof batchExecutionRef.current> = {
       controller,
-      runOptions: {
-        statementTimeoutMs:
-          plan.statementTimeoutMs ?? getDefaultQueryTimeoutMs(),
-      },
       cellIds: new Set(cellIds),
       activeCellIds: new Set(),
     }

@@ -669,7 +669,7 @@ describe("MonacoEditor: query timeout", () => {
     await vi.waitFor(() => expect(execTimeoutHeaders).toEqual([undefined]))
   })
 
-  it("hands the editor default timeout to the notebook that runs selected queries", async () => {
+  it("hands off selected queries without freezing the editor timeout", async () => {
     // Given an editor default timeout of 5 minutes and two queries
     setDefaultQueryTimeoutMs(300_000)
     await renderTabWith("select 1;\nselect 2;")
@@ -681,7 +681,7 @@ describe("MonacoEditor: query timeout", () => {
       await Promise.resolve()
     })
 
-    // Then their notebook runs each query with that timeout
+    // Then the notebook receives both statements, not a stale preference
     await vi.waitFor(async () =>
       expect(await openTabLabels()).toContain("Script – notebook"),
     )
@@ -689,9 +689,10 @@ describe("MonacoEditor: query timeout", () => {
       (buffer) => buffer.label === "Script – notebook",
     )!
     await vi.waitFor(() =>
-      expect(
-        editorContext.takeNotebookBatch(notebook.id!)?.statementTimeoutMs,
-      ).toBe(300_000),
+      expect(editorContext.getActiveBufferId()).toBe(notebook.id),
     )
+    const batch = editorContext.takeNotebookBatch(notebook.id!)
+    expect(batch?.cells.map(({ sql }) => sql)).toEqual(["select 1", "select 2"])
+    expect(batch).not.toHaveProperty("statementTimeoutMs")
   })
 })

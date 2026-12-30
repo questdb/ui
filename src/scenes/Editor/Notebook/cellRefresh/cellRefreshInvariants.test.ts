@@ -1250,6 +1250,11 @@ describe("variable refresh invariants", () => {
   const found = new Map<number, Array<{ seed: number } & Violation>>()
 
   beforeAll(async () => {
+    // Node 26's storage can shadow jsdom's before the first scenario runs.
+    const { jsdom } = globalThis as typeof globalThis & {
+      jsdom: { window: Window }
+    }
+    vi.stubGlobal("localStorage", jsdom.window.localStorage)
     for (let seed = FIRST_SEED; seed < FIRST_SEED + SEEDS; seed++) {
       const violations = await runScenario(generateScenario(seed))
       for (const violation of violations) {
@@ -1259,6 +1264,10 @@ describe("variable refresh invariants", () => {
       }
     }
   }, 600_000)
+
+  afterAll(() => {
+    vi.unstubAllGlobals()
+  })
 
   afterAll(async () => {
     if (!process.env.REFRESH_INVARIANT_REPORT) return

@@ -206,6 +206,7 @@ export const StatusNotification: React.FC<Props> = ({
           <Box gap="1rem" align="center">
             <Queue size={16} />
             <Text color="contentPrimary">Queued</Text>
+            {activeResult.waitingForSlot && cancelButton}
           </Box>
         }
         type={NotificationType.INFO}

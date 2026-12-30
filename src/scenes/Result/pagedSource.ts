@@ -18,6 +18,7 @@ export type PaginationFn = (
   lo: number,
   hi: number,
   rendererFn: (data: QueryRawResult) => void,
+  statementTimeoutMs?: number,
 ) => void
 
 export type SeedResult = {
@@ -26,6 +27,7 @@ export type SeedResult = {
   count: number
   query: string
   timestamp?: number
+  statementTimeoutMs?: number
 }
 
 export type PagedMeta = {
@@ -34,6 +36,7 @@ export type PagedMeta = {
   query: string
   sampleRows: ResultGridRow[]
   designatedTimestamp: number
+  statementTimeoutMs?: number
 }
 
 export const EMPTY_META: PagedMeta = {
@@ -69,7 +72,6 @@ export const createPagedSource = (
   let loPage = 0
   let hiPage = 0
   let currentPage = 0
-  let sql = ""
   let generation = 0
   let timer: ReturnType<typeof setTimeout> | null = null
   let meta: PagedMeta = EMPTY_META
@@ -94,7 +96,13 @@ export const createPagedSource = (
     }
 
     if (paginationFn) {
-      paginationFn(sql, range.lo, range.hi, onPageResponse)
+      paginationFn(
+        meta.query,
+        range.lo,
+        range.hi,
+        onPageResponse,
+        meta.statementTimeoutMs,
+      )
       onScroll?.(range.hi)
     }
   }
@@ -117,12 +125,12 @@ export const createPagedSource = (
     loPage = 0
     hiPage = 0
     currentPage = 0
-    sql = result.query
     generation += 1
     meta = {
       columns: result.columns,
       rowCount: result.count,
       query: result.query,
+      statementTimeoutMs: result.statementTimeoutMs,
       sampleRows: result.dataset,
       designatedTimestamp: result.timestamp ?? -1,
     }
@@ -150,7 +158,7 @@ export const createPagedSource = (
     setResult,
     onVisibleRowsChange,
     getRow: (index) => getRowFromCache(cache, index),
-    getSQL: () => sql,
+    getSQL: () => meta.query,
     getCurrentPageRows: () => cache.get(currentPage) ?? [],
     getMeta: () => meta,
     dispose: () => {

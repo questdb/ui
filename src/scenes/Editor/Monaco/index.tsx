@@ -7,7 +7,7 @@ import type { editor } from "monaco-editor"
 import { useNotebookTransfer } from "../../../hooks/useNotebookTransfer"
 import React, { useContext, useEffect, useRef, useState } from "react"
 import type { ReactNode } from "react"
-import { useDispatch, useSelector } from "react-redux"
+import { useDispatch, useSelector, useStore } from "react-redux"
 import styled, { useTheme } from "styled-components"
 import type { ExecutionInfo } from ".."
 import {
@@ -38,7 +38,7 @@ import { actions, selectors } from "../../../store"
 import { RunningType } from "../../../store/Query/types"
 import { MAX_CELL_LINES, MAX_NOTEBOOK_CELLS } from "../../../store/notebook"
 import type { NotificationShape } from "../../../store/Query/types"
-import { NotificationType } from "../../../types"
+import { NotificationType, type StoreShape } from "../../../types"
 import type { ErrorResult } from "../../../utils"
 import { color } from "../../../utils"
 import { getMonacoThemeName } from "../../../utils/monacoInit"
@@ -336,6 +336,7 @@ const MonacoEditor = ({
   const editorQueryIdRef = useRef<QuestDB.QueryId | null>(null)
   const scriptQueryKeyRef = useRef<QueryKey | null>(null)
   const dispatch = useDispatch()
+  const store = useStore<StoreShape>()
   const running = useSelector(selectors.query.getRunning)
   const tables = useSelector(selectors.query.getTables)
   const activeNotification = useSelector(selectors.query.getActiveNotification)
@@ -796,7 +797,6 @@ const MonacoEditor = ({
           isCurrentScriptRunPlan(plan) && !scriptConfirmationOpenRef.current,
         runBatch: {
           stopAfterFailure: plan.runAll && plan.stopAfterFailure === true,
-          statementTimeoutMs: getDefaultQueryTimeoutMs(),
         },
         // The model is still the plan's version (isCurrentScriptRunPlan).
         ...(plan.runAll ? { runAllScript: plan.model.getValue() } : {}),
@@ -1611,6 +1611,8 @@ const MonacoEditor = ({
       validationTimeoutRef.current = null
     }
 
+    const statementTimeoutMs = getDefaultQueryTimeoutMs()
+    const startedAt = Date.now()
     dispatch(
       actions.query.setActiveNotification({
         type: NotificationType.LOADING,
@@ -1624,6 +1626,10 @@ const MonacoEditor = ({
                 : effectiveQueryText}
               &quot;
             </Text>
+            <QueryElapsedTime
+              startedAt={startedAt}
+              timeoutMs={statementTimeoutMs}
+            />
           </Box>
         ),
         createdAt: new Date(),
@@ -1636,7 +1642,7 @@ const MonacoEditor = ({
           limit: "0,1000",
           explain: true,
           cancellable: true,
-          statementTimeoutMs: getDefaultQueryTimeoutMs(),
+          statementTimeoutMs,
         })
       editorQueryIdRef.current = scriptQueryId
 
@@ -2183,6 +2189,7 @@ const MonacoEditor = ({
               getDefaultQueryTimeoutMs(),
             )
         const runStartedAt = Date.now()
+        let loadingAt: Date | undefined
 
         // give the notification a slight delay to prevent flashing for fast queries
         notificationTimeoutRef.current = window.setTimeout(() => {
@@ -2192,10 +2199,12 @@ const MonacoEditor = ({
             requestRef.current &&
             editor
           ) {
+            loadingAt = new Date()
             dispatch(
               actions.query.addNotification(
                 {
                   type: NotificationType.LOADING,
+                  createdAt: loadingAt,
                   query: inflightQueryRef.current?.queryKey ?? parentQueryKey,
                   isExplain: isRunningExplain,
                   content: (
@@ -2391,6 +2400,7 @@ const MonacoEditor = ({
               return
             }
 
+            let updateActiveNotification = true
             if (editorRef?.current && monacoRef?.current) {
               const model = editorRef.current.getModel()
               const anchoredQuery = getAnchoredInflightQuery(
@@ -2472,20 +2482,33 @@ const MonacoEditor = ({
                   })
                 }
               }
-
-              dispatch(
-                actions.query.addNotification(
-                  {
-                    query: currentQueryKey,
-                    isExplain: isRunningExplain,
-                    content: <Text color="statusDanger">{error.error}</Text>,
-                    sideContent: <QueryInNotification query={queryToRun} />,
-                    type: NotificationType.ERROR,
-                  },
-                  outputBufferId,
-                ),
-              )
+            } else {
+              // Switching to a notebook unmounts Monaco before the abort
+              // settles. Retire only this run's loading entry in the shared Log.
+              const state = store.getState().query
+              const latest =
+                outputBufferId === undefined
+                  ? state.activeNotification
+                  : state.queryNotifications[outputBufferId]?.[currentQueryKey]
+                      ?.latest
+              if (!loadingAt || latest?.createdAt !== loadingAt) return
+              updateActiveNotification =
+                state.activeNotification?.createdAt === loadingAt
             }
+
+            dispatch(
+              actions.query.addNotification(
+                {
+                  query: currentQueryKey,
+                  isExplain: isRunningExplain,
+                  content: <Text color="statusDanger">{error.error}</Text>,
+                  sideContent: <QueryInNotification query={queryToRun} />,
+                  type: NotificationType.ERROR,
+                  updateActiveNotification,
+                },
+                outputBufferId,
+              ),
+            )
           })
           .finally(() => {
             if (isCurrentRun()) {

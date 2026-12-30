@@ -809,6 +809,7 @@ export class Client {
             fetch: fetchTime,
           },
           type: Type.DQL,
+          statementTimeoutMs,
         }
       }
 

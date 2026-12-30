@@ -131,7 +131,11 @@ export type NoticeResult = RawNoticeResult & {
 }
 
 export type QueryRawResult =
-  | (Omit<RawDqlResult, "ddl" | "dml"> & { type: Type.DQL })
+  | (Omit<RawDqlResult, "ddl" | "dml"> & {
+      type: Type.DQL
+      // Local request metadata for subsequent pages of the same result.
+      statementTimeoutMs?: number
+    })
   | DmlResult
   | DdlResult
   | ErrorResult

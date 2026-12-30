@@ -40,7 +40,7 @@ const showMenu = (queries: Partial<Request>[]) => {
 }
 
 describe("query menu", () => {
-  it("lists each query and runs the selected request", () => {
+  it("groups context actions by query for more than two statements", async () => {
     // Given
     const queries = [
       { query: "select 11" },
@@ -48,16 +48,22 @@ describe("query menu", () => {
       { query: "select 33" },
     ]
     const { onRunQuery } = showMenu(queries)
-    expect(getHook("dropdown-item-run-query-0")).toHaveTextContent(
-      'Run "select 11"',
-    )
-    expect(getHook("dropdown-item-run-query-1")).toHaveTextContent(
-      'Run "select 22"',
-    )
-    expect(getHook("dropdown-item-run-query-2")).toHaveTextContent(
-      'Run "select 33"',
-    )
+    expect(
+      screen.getAllByRole("menuitem").map((item) => item.textContent),
+    ).toEqual(["select 11", "select 22", "select 33"])
     // When
+    await userEvent
+      .setup()
+      .click(screen.getByRole("menuitem", { name: "select 22" }))
+    expect(getHook("dropdown-item-run-with-timeout-1")).toHaveTextContent(
+      "Run with timeout",
+    )
+    expect(getHook("dropdown-item-explain-query-1")).toHaveTextContent(
+      "Get query plan",
+    )
+    expect(getHook("dropdown-item-copy-query-link-1")).toHaveTextContent(
+      "Copy link",
+    )
     fireEvent.click(getHook("dropdown-item-run-query-1"))
     // Then
     expect(onRunQuery).toHaveBeenCalledTimes(1)

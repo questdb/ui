@@ -235,12 +235,13 @@ const Result = ({ canRerun }: { canRerun: boolean }) => {
   // On a failed fetch it surfaces a notification and never calls the renderer,
   // leaving the failing page unloaded.
   const paginationFn = useCallback<PaginationFn>(
-    async (sql, lo, hi, rendererFn) => {
+    async (sql, lo, hi, rendererFn, statementTimeoutMs) => {
       try {
         const result = await quest.queryRaw(sql, {
           limit: `${lo},${hi}`,
           nm: true,
           background: true,
+          statementTimeoutMs,
         })
         if (result.type === QuestDB.Type.DQL) {
           rendererFn(result)
