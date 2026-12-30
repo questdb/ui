@@ -21,21 +21,23 @@ const KNOWN_QUESTDB_TOOLS = new Set(sharedDefinitions.map(({ name }) => name))
 // and mcp_questdb_console_<8hex>_x (Antigravity).
 const QUESTDB_MCP_NAME_PATTERN =
   /^(?:mcp__questdb_console__|mcp\.questdb_console\.|mcp_questdb_console_(?:[0-9a-fA-F]{8}_)?)([a-z][a-z_]*)$/
-// OpenCode uses questdb_console_x without an `mcp` prefix; require a known
-// console tool name so unrelated tools starting with questdb_console_ stay own.
-const OPENCODE_TOOL_NAME_PATTERN = /^questdb_console_([a-z][a-z_]*)$/
+// OpenCode uses questdb_console_x and Grok Build uses questdb_console__x
+// without an `mcp` prefix; require a known console tool name so unrelated
+// tools starting with questdb_console_ stay own.
+const DIRECT_TOOL_NAME_PATTERN = /^questdb_console__?([a-z][a-z_]*)$/
 // Fallback for agents that leave `name` empty and put the qualified MCP tool
-// name in `title` (Codex, OpenCode, Antigravity "Run …", and Copilot's
-// questdb_console-x). Anchored and validated against known console tools so
-// commands and file paths never match.
+// name in `title` (Codex, OpenCode, Grok Build, Antigravity "Run …", and
+// Copilot's questdb_console-x). Anchored and validated against known console
+// tools so commands and file paths never match.
 const QUESTDB_TOOL_TITLE_PATTERN =
-  /^(?:mcp__questdb_console__|mcp\.questdb_console\.|(?:Run )?mcp_questdb_console_(?:[0-9a-fA-F]{8}_)?|questdb_console[_-])([a-z][a-z_]*)$/
+  /^(?:mcp__questdb_console__|mcp\.questdb_console\.|(?:Run )?mcp_questdb_console_(?:[0-9a-fA-F]{8}_)?|questdb_console(?:__?|-))([a-z][a-z_]*)$/
 
 // Cursor titles every MCP call "MCP: …" without the server's name. The bridge
 // gives it no MCP server but QuestDB's, and the console shows the call's own
 // status, so the step itself is not shown.
 const CURSOR_MCP_TITLE_PATTERN = /^MCP:\s/
-const TOOL_LOOKUP_PATTERN = /^tool_search\b/
+const TOOL_LOOKUP_NAME_PATTERN = /^(?:tool_search|search_tool)\b/
+const TOOL_LOOKUP_TITLE_PATTERN = /^tool_search\b/
 
 const GUARDIAN_REVIEW_ID_PREFIX = "guardian_assessment:"
 
@@ -54,9 +56,9 @@ export const questdbToolName = (toolCall: AgentToolCall): string | null => {
     ) {
       return mcpMatch
     }
-    const openCodeMatch = OPENCODE_TOOL_NAME_PATTERN.exec(name)?.[1]
-    return openCodeMatch && KNOWN_QUESTDB_TOOLS.has(openCodeMatch)
-      ? openCodeMatch
+    const directMatch = DIRECT_TOOL_NAME_PATTERN.exec(name)?.[1]
+    return directMatch && KNOWN_QUESTDB_TOOLS.has(directMatch)
+      ? directMatch
       : null
   }
   const titleMatch = QUESTDB_TOOL_TITLE_PATTERN.exec(toolCall.title.trim())?.[1]
@@ -70,8 +72,8 @@ export const classifyAgentToolCall = (
     return "review"
   }
   if (
-    TOOL_LOOKUP_PATTERN.test(toolCall.name ?? "") ||
-    TOOL_LOOKUP_PATTERN.test(toolCall.title)
+    TOOL_LOOKUP_NAME_PATTERN.test(toolCall.name?.trim() ?? "") ||
+    TOOL_LOOKUP_TITLE_PATTERN.test(toolCall.title)
   ) {
     return "lookup"
   }

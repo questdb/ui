@@ -3,10 +3,9 @@ import { useTheme } from "styled-components"
 import antigravityIcon from "./antigravity-color.svg?url"
 import type { ChatAgent } from "../../utils/localAgent/chatAgents"
 
-// Marks: Claude, Gemini, GitHub
-// Copilot, Cursor and OpenCode from Simple Icons (CC0), Codex from the
-// console's OpenAI icon, Antigravity from Google's full-color press asset,
-// and Pi from pi.dev.
+// Marks: Claude, Gemini, GitHub Copilot and OpenCode from Simple Icons (CC0),
+// Codex from the console's OpenAI icon, Grok Build from grok.com/build,
+// Antigravity from Google's full-color press asset, and Pi from pi.dev.
 
 type MonochromeLogoProps = { fill: string; size?: number }
 type BrandLogoProps = { active: boolean; size?: number }
@@ -35,10 +34,11 @@ const Copilot = ({ fill, size }: MonochromeLogoProps) => (
   </svg>
 )
 
-const Cursor = ({ fill, size }: MonochromeLogoProps) => (
-  <svg width={size} height={size} viewBox="0 0 24 24" aria-hidden>
+const GrokBuild = ({ fill, size }: MonochromeLogoProps) => (
+  <svg width={size} height={size} viewBox="0 0 34 32" aria-hidden>
     <g fill={fill}>
-      <path d="M11.503.131 1.891 5.678a.84.84 0 0 0-.42.726v11.188c0 .3.162.575.42.724l9.609 5.55a1 1 0 0 0 .998 0l9.61-5.55a.84.84 0 0 0 .42-.724V6.404a.84.84 0 0 0-.42-.726L12.497.131a1.01 1.01 0 0 0-.996 0M2.657 6.338h18.55c.263 0 .43.287.297.515L12.23 22.918c-.062.107-.229.064-.229-.06V12.335a.59.59 0 0 0-.295-.51l-9.11-5.257c-.109-.063-.064-.23.061-.23" />
+      <path d="M13.374 20.5407L24.4555 12.3506C24.9988 11.9491 25.7753 12.1057 26.0342 12.7294C27.3966 16.0185 26.7879 19.9712 24.0772 22.6851C21.3666 25.3989 17.595 25.9941 14.1477 24.6386L10.3818 26.3843C15.7832 30.0806 22.3422 29.1665 26.4409 25.0601C29.692 21.8051 30.6989 17.3683 29.7574 13.3673L29.7659 13.3758C28.4006 7.49809 30.1016 5.14871 33.5859 0.344576C33.6683 0.230667 33.7508 0.116757 33.8333 0L29.2482 4.59055V4.57631L13.3712 20.5436" />
+      <path d="M11.0867 22.5312C7.20979 18.8234 7.87821 13.0852 11.1862 9.77618C13.6323 7.3271 17.64 6.32755 21.1385 7.79698L24.8959 6.05986C24.219 5.57005 23.3514 5.04322 22.3559 4.67301C17.8562 2.81914 12.469 3.7418 8.81115 7.40114C5.29271 10.9238 4.18626 16.3402 6.08628 20.9621C7.5056 24.4164 5.17893 26.8597 2.8352 29.3259C2.00465 30.2001 1.17126 31.0744 0.5 31.9999L11.0838 22.534" />
     </g>
   </svg>
 )
@@ -128,8 +128,9 @@ export const AgentLogo = ({
       return <Codex fill={neutralFill} size={size} />
     case "copilot":
       return <Copilot fill={neutralFill} size={size} />
+    case "grok":
     case "cursor":
-      return <Cursor fill={neutralFill} size={size} />
+      return <GrokBuild fill={neutralFill} size={size} />
     case "opencode":
       return <OpenCode fill={neutralFill} size={size} />
     case "pi":

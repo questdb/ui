@@ -2,10 +2,13 @@ import React, { useEffect, useRef, useState } from "react"
 import styled, { css } from "styled-components"
 import { ButtonBase } from "../Button"
 import { color } from "../../utils"
-import { CHAT_AGENTS, type ChatAgent } from "../../utils/localAgent/chatAgents"
+import {
+  CHAT_AGENTS,
+  type GalleryChatAgent,
+} from "../../utils/localAgent/chatAgents"
 import { AgentLogo } from "../AgentLogo"
 
-export type PromoAgentId = ChatAgent["id"]
+export type PromoAgentId = GalleryChatAgent["id"]
 const PROMO_AGENT_IDS = CHAT_AGENTS.map((agent) => agent.id)
 
 // The agents the promo works with, as overlapping badges across the panel.

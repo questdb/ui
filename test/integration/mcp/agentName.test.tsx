@@ -158,6 +158,8 @@ describe("naming the coding agent that works from the terminal", () => {
 
   it.each([
     { pairing: "link", id: "claude", label: "Claude Code", flag: "claude" },
+    { pairing: "link", id: "grok", label: "Grok Build", flag: "grok" },
+    { pairing: "link", id: "cursor", label: "Grok Build", flag: "cursor" },
     {
       pairing: "manual",
       id: "antigravity",

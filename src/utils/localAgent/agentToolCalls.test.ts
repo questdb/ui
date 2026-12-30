@@ -73,6 +73,23 @@ describe("classifyAgentToolCall", () => {
       call: toolCall("questdb_console_backup"),
     },
     {
+      label: "unknown double-underscore questdb_console tool",
+      call: toolCall("Backup", "questdb_console__backup"),
+    },
+    {
+      label: "triple-underscore questdb_console tool",
+      call: toolCall("Tables", "questdb_console___get_tables"),
+    },
+    {
+      label:
+        "free-text title starting with search_tool without structured name",
+      call: toolCall("search_tool --help", null, "execute"),
+    },
+    {
+      label: "named Bash call with search_tool title",
+      call: toolCall("search_tool --help", "Bash", "execute"),
+    },
+    {
       label: "non-QuestDB structured name with Cursor-like title",
       call: toolCall("MCP: tool", "Bash"),
     },
@@ -118,8 +135,10 @@ describe("classifyAgentToolCall", () => {
         toolCall(tool, `mcp__questdb_console__${tool}`, "execute"),
         toolCall(tool, `mcp__questdb_console__${tool}`, null),
         toolCall(tool, `questdb_console_${tool}`, "execute"),
+        toolCall(tool, `questdb_console__${tool}`, "execute"),
         toolCall(`mcp.questdb_console.${tool}`, null, "execute"),
         toolCall(`questdb_console_${tool}`, null, "execute"),
+        toolCall(`questdb_console__${tool}`, null, "execute"),
         toolCall(`questdb_console-${tool}`, null, "execute"),
         toolCall(`Run mcp_questdb_console_2650da13_${tool}`, null, "execute"),
       ]
@@ -133,4 +152,14 @@ describe("classifyAgentToolCall", () => {
       expect(names).toEqual(calls.map(() => tool))
     },
   )
+
+  it("classifies Grok Build's structured search_tool call as lookup", () => {
+    // When
+    const kind = classifyAgentToolCall(
+      toolCall("Search tools", "search_tool", "search"),
+    )
+
+    // Then
+    expect(kind).toBe("lookup")
+  })
 })

@@ -8,7 +8,13 @@ import { darkTheme, lightTheme } from "../../theme"
 import { CHAT_AGENTS } from "../../utils/localAgent/chatAgents"
 import { AgentLogo } from "./index"
 
-const MONOCHROME_IDS = ["codex", "copilot", "cursor", "opencode"] as const
+const MONOCHROME_IDS = [
+  "codex",
+  "copilot",
+  "grok",
+  "cursor",
+  "opencode",
+] as const
 
 const THEMES = {
   dark: darkTheme,
@@ -107,5 +113,22 @@ describe("AgentLogo", () => {
     expect(antigravity.container.querySelector("img")).toHaveStyle({
       filter: "none",
     })
+  })
+
+  it("renders the same monochrome Grok Build mark for native grok and legacy cursor ids", () => {
+    // Given
+    const grok = render(
+      <ThemeProvider theme={darkTheme}>
+        <AgentLogo id="grok" size={20} />
+      </ThemeProvider>,
+    )
+    const cursor = render(
+      <ThemeProvider theme={darkTheme}>
+        <AgentLogo id="cursor" size={20} />
+      </ThemeProvider>,
+    )
+
+    // Then
+    expect(cursor.container.innerHTML).toBe(grok.container.innerHTML)
   })
 })
