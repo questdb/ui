@@ -202,7 +202,6 @@ export type CellToolbarMenuFlags = {
   showViewChart: boolean
   showEditorToggleItem: boolean
   showResetZoom: boolean
-  showRunWithTimeout: boolean
   showAutoRefreshItem: boolean
   showRefreshItem: boolean
   showChartSettings: boolean
@@ -269,8 +268,6 @@ export const cellToolbarMenuFlags = (params: {
   const showViewChart = isCompact && !isMarkdown
   const showEditorToggleItem = isCompact && !isNoneView && !isMarkdown
   const showResetZoom = isCompact && isChartView && chartZoomed
-  // A chart draws through the refresh engine, which sends no timeout.
-  const showRunWithTimeout = !isMarkdown && !isChartView
   // Auto-refresh applies to any cell showing a view, not just charts.
   const showAutoRefreshItem = !hasToolbarInterval && !isNoneView
   const showRefreshItem = !hasToolbarRefresh && !isNoneView
@@ -294,7 +291,6 @@ export const cellToolbarMenuFlags = (params: {
   const groupAHasItems = showViewTable || showViewChart || showEditorToggleItem
   const groupBHasItems =
     showResetZoom ||
-    showRunWithTimeout ||
     showAutoRefreshItem ||
     showRefreshItem ||
     showChartSettings ||
@@ -313,7 +309,6 @@ export const cellToolbarMenuFlags = (params: {
     showViewChart,
     showEditorToggleItem,
     showResetZoom,
-    showRunWithTimeout,
     showAutoRefreshItem,
     showRefreshItem,
     showChartSettings,

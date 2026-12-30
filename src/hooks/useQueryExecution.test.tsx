@@ -5,6 +5,7 @@ import { renderComponent } from "../test/component"
 import type { NotebookVariable } from "../store/notebook"
 import { executeSingleRaw } from "../utils/executeSingleRaw"
 import { useQueryExecution } from "./useQueryExecution"
+import { setDefaultQueryTimeoutMs } from "../utils/queryTimeout"
 
 vi.mock("../utils/executeSingleRaw", async (importOriginal) => ({
   ...(await importOriginal<typeof import("../utils/executeSingleRaw")>()),
@@ -29,6 +30,32 @@ beforeEach(() => {
 })
 
 describe("useQueryExecution", () => {
+  it("captures the editor timeout for each notebook run and refresh", async () => {
+    // Given a run started after changing the editor timeout
+    renderComponent(<Probe />)
+    setDefaultQueryTimeoutMs(90_000)
+    const run = probe.executorForRun?.()
+
+    // When the default changes before the next refresh, then resets
+    setDefaultQueryTimeoutMs(300_000)
+    const refresh = probe.executorForRun?.()
+    setDefaultQueryTimeoutMs(undefined)
+    await run?.("SELECT 1")
+    await refresh?.("SELECT 1", undefined, undefined, { background: true })
+    await probe.executorForRun?.()("SELECT 1")
+
+    // Then each request uses its own run's default, not the latest setting
+    const options = vi
+      .mocked(executeSingleRaw)
+      .mock.calls.map((call) => call[5])
+    expect(options.map((option) => option?.statementTimeoutMs)).toEqual([
+      90_000,
+      300_000,
+      undefined,
+    ])
+    expect(options[1]?.background).toBe(true)
+  })
+
   it("sends variables added after the last render", async () => {
     // Given a hook rendered while the notebook had no variables
     variables = []

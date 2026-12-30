@@ -10,6 +10,7 @@ import type {
   QueryExecResult,
   RunExecutionOptions,
 } from "../../../hooks/useQueryExecution"
+import { getDefaultQueryTimeoutOptions } from "../../../utils/queryTimeout"
 import { eventBus } from "../../../modules/EventBus"
 import { EventType } from "../../../modules/EventBus/types"
 import { getQueriesFromText } from "../Monaco/utils"
@@ -735,7 +736,7 @@ export const useCellExecution = ({
       expectFullValue: boolean = false,
       gate?: RunCellGate,
       fromEdit = false,
-      runOptions: RunExecutionOptions = {},
+      runOptions: RunExecutionOptions = getDefaultQueryTimeoutOptions(),
     ): Promise<CellRunOutcome> => {
       const notRun: CellRunOutcome = { ok: false, superseded: false }
       const cell = cellsRef.current.find((c) => c.id === cellId)
@@ -972,7 +973,8 @@ export const useCellExecution = ({
       const target = cell.result.results[index]
       if (!target || !target.query.trim()) return notCommitted
       const sql = target.query
-      const executeSingle = executorForRun()
+      const runOptions = getDefaultQueryTimeoutOptions()
+      const executeSingle = executorForRun(runOptions)
       const session = authSessionState.capture()
       const startedAt = performance.now()
       let executionOutcome: NotebookExecutionOutcome = "not_started"
@@ -984,7 +986,11 @@ export const useCellExecution = ({
       controllers[index] = ac
       registerRequest(cellId, controllers, "refresh")
 
-      updateCellResult(cellId, index, runningQueryResult(sql))
+      updateCellResult(
+        cellId,
+        index,
+        runningQueryResult(sql, runOptions.statementTimeoutMs),
+      )
 
       try {
         let execResult: QueryExecResult

@@ -1,26 +1,27 @@
 import { useSyncExternalStore } from "react"
-import { authSessionState } from "../../modules/OAuth2/authSessionState"
-
-let defaultQueryTimeoutMs: number | undefined
-const listeners = new Set<() => void>()
+import {
+  getValue,
+  onQueryTimeoutChanged,
+  removeValue,
+  setValue,
+} from "../localStorage"
+import { StoreKey } from "../localStorage/types"
+import { parseQueryTimeoutMs } from "./queryTimeout"
 
 export const getDefaultQueryTimeoutMs = (): number | undefined =>
-  defaultQueryTimeoutMs
+  parseQueryTimeoutMs(getValue(StoreKey.QUERY_TIMEOUT_MS))
+
+export const getDefaultQueryTimeoutOptions = () => ({
+  statementTimeoutMs: getDefaultQueryTimeoutMs(),
+})
 
 export const setDefaultQueryTimeoutMs = (ms: number | undefined): void => {
-  if (defaultQueryTimeoutMs === ms) return
-  defaultQueryTimeoutMs = ms
-  listeners.forEach((listener) => listener())
-}
-
-authSessionState.onEnd(() => setDefaultQueryTimeoutMs(undefined))
-
-const subscribe = (listener: () => void): (() => void) => {
-  listeners.add(listener)
-  return () => {
-    listeners.delete(listener)
+  if (ms === undefined) {
+    removeValue(StoreKey.QUERY_TIMEOUT_MS)
+  } else {
+    setValue(StoreKey.QUERY_TIMEOUT_MS, String(ms))
   }
 }
 
 export const useDefaultQueryTimeoutMs = (): number | undefined =>
-  useSyncExternalStore(subscribe, getDefaultQueryTimeoutMs)
+  useSyncExternalStore(onQueryTimeoutChanged, getDefaultQueryTimeoutMs)

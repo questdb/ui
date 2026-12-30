@@ -1,7 +1,7 @@
 // @vitest-environment jsdom
 import "../../../../test/fakeBroadcastChannel"
 import React from "react"
-import { act, fireEvent, screen } from "@testing-library/react"
+import { act, screen } from "@testing-library/react"
 import userEvent from "@testing-library/user-event"
 import { beforeEach, describe, expect, it, vi } from "vitest"
 import { renderComponent } from "../../../../test/component"
@@ -11,8 +11,6 @@ import { authSessionState } from "../../../../modules/OAuth2/authSessionState"
 import { setCopiedCells } from "../cellEditing/copiedCellsStore"
 import type { CellToolbarTier } from "../notebookUtils"
 import { CellToolbar } from "./CellToolbar"
-import { eventBus } from "../../../../modules/EventBus"
-import { EventType } from "../../../../modules/EventBus/types"
 
 // The wiring from the toolbar's inputs to the menu it renders. Which items
 // and dividers each state offers is cellToolbarMenuFlags's rule, proved on
@@ -140,15 +138,7 @@ describe("CellToolbar menu", () => {
         cellIndex: 0,
         totalCells: 1,
       },
-      [
-        "Run",
-        "Draw",
-        DIVIDER,
-        "Run with timeout",
-        DIVIDER,
-        "Duplicate",
-        "Copy cell",
-      ],
+      ["Run", "Draw", DIVIDER, "Duplicate", "Copy cell"],
     ],
     [
       "leaves Paste out while the copied cells do not fit",
@@ -164,8 +154,6 @@ describe("CellToolbar menu", () => {
       [
         "Run",
         "Draw",
-        DIVIDER,
-        "Run with timeout",
         DIVIDER,
         "Move down",
         "Duplicate",
@@ -210,20 +198,14 @@ describe("CellToolbar menu", () => {
       false,
       1,
       SQL_TABLE_ONLY_CELL_IN_GRID,
-      [
-        "Run with timeout",
-        "Grid settings",
-        DIVIDER,
-        "Duplicate",
-        "Paste cell below",
-      ],
+      ["Grid settings", DIVIDER, "Duplicate", "Paste cell below"],
     ],
     [
       "leaves the cell edit items out of an archived preview",
       true,
       1,
       SQL_TABLE_ONLY_CELL_IN_GRID,
-      ["Run with timeout", "Grid settings"],
+      ["Grid settings"],
     ],
     [
       "shows no ⋮ in an archived preview where no item applies",
@@ -274,27 +256,5 @@ describe("CellToolbar Copy button", () => {
     expect(screen.queryByRole("button", { name: "Copy cell" }) !== null).toBe(
       shown,
     )
-  })
-})
-
-describe("CellToolbar Run with timeout", () => {
-  it("runs the cell with the chosen timeout and closes the menu", async () => {
-    // Given a SQL cell whose run requests the toolbar publishes
-    const runRequests: unknown[] = []
-    const onRun = (payload: unknown) => runRequests.push(payload)
-    eventBus.subscribe(EventType.NOTEBOOK_CELL_RUN, onRun)
-    renderToolbar(SQL_TABLE_ONLY_CELL_IN_GRID)
-
-    // When the user runs it with a one hour timeout from the ⋮ menu
-    await userEvent.click(screen.getByRole("button", { name: "More actions" }))
-    await userEvent.click(screen.getByText("Run with timeout"))
-    fireEvent.click(await screen.findByText("1h"))
-
-    // Then the cell runs once with that timeout, and the menu closes
-    expect(runRequests).toEqual([
-      { cellId: "a", statementTimeoutMs: 3_600_000 },
-    ])
-    expect(screen.queryByRole("menu")).not.toBeInTheDocument()
-    eventBus.unsubscribe(EventType.NOTEBOOK_CELL_RUN, onRun)
   })
 })

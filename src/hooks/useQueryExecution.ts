@@ -1,10 +1,10 @@
 import { useCallback, useContext } from "react"
 import { QuestContext } from "../providers/QuestProvider"
 import type { NotebookVariable } from "../store/notebook"
+import { getDefaultQueryTimeoutOptions } from "../utils/queryTimeout"
 import {
   executeSingleRaw,
   RESULT_DISPLAY_LIMIT,
-  type ExecuteSingleOptions,
   type QueryExecResult,
 } from "../utils/executeSingleRaw"
 
@@ -18,13 +18,13 @@ export type ExecuteSingle = (
   sql: string,
   signal?: AbortSignal,
   limit?: number,
-  options?: ExecuteSingleOptions,
+  options?: { background?: boolean },
 ) => Promise<QueryExecResult>
 
-export type RunExecutionOptions = { statementTimeoutMs?: number }
+export type RunExecutionOptions = { statementTimeoutMs: number | undefined }
 
-// `executorForRun` reads the variables once, when a run starts, and every
-// statement sent through the executor it returns carries those values, so a
+// Capture the variables and timeout once per run (including auto-refresh).
+// Every statement sent through the executor carries those values, so a
 // change applied mid-run reaches the next run only. It reads them live, not
 // from the last render, so a run started in the same event that changed them
 // still carries them.
@@ -34,7 +34,9 @@ export const useQueryExecution = (
   const { quest } = useContext(QuestContext)
 
   const executorForRun = useCallback(
-    (runOptions: RunExecutionOptions = {}): ExecuteSingle => {
+    (
+      runOptions: RunExecutionOptions = getDefaultQueryTimeoutOptions(),
+    ): ExecuteSingle => {
       const globals = getGlobals()
       return (sql, signal, limit = RESULT_DISPLAY_LIMIT, options) =>
         executeSingleRaw(quest, sql, globals, signal, limit, {

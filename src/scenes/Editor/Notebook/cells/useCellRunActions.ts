@@ -22,7 +22,6 @@ import { eventBus } from "../../../../modules/EventBus"
 import { EventType } from "../../../../modules/EventBus/types"
 import { useNotebookTelemetry } from "../useNotebookTelemetry"
 import { ConsoleEvent } from "../../../../modules/ConsoleEventTracker/events"
-import type { RunExecutionOptions } from "../../../../hooks/useQueryExecution"
 
 type Options = {
   cell: NotebookCell
@@ -144,31 +143,28 @@ export const useCellRunActions = ({
     [bufferIdForEvents, cell.id],
   )
 
-  const handleRunAll = useCallback(
-    async (runOptions?: RunExecutionOptions) => {
-      void trackEvent(ConsoleEvent.NOTEBOOK_CELL_RUN, {
-        phase: "requested",
-        trigger: "manual",
-      })
-      if (editorRef.current) clearHighlight()
+  const handleRunAll = useCallback(async () => {
+    void trackEvent(ConsoleEvent.NOTEBOOK_CELL_RUN, {
+      phase: "requested",
+      trigger: "manual",
+    })
+    if (editorRef.current) clearHighlight()
 
-      const priorResult =
-        getCellsSnapshot().find((c) => c.id === cell.id)?.result ?? null
-      const outcome = await runCellFromEdit(cell.id, undefined, runOptions)
-      const freshResult =
-        getCellsSnapshot().find((c) => c.id === cell.id)?.result ?? null
-      emitRanEvent(createRunStatus(priorResult, freshResult, outcome))
-    },
-    [
-      trackEvent,
-      cell.id,
-      runCellFromEdit,
-      editorRef,
-      clearHighlight,
-      emitRanEvent,
-      getCellsSnapshot,
-    ],
-  )
+    const priorResult =
+      getCellsSnapshot().find((c) => c.id === cell.id)?.result ?? null
+    const outcome = await runCellFromEdit(cell.id)
+    const freshResult =
+      getCellsSnapshot().find((c) => c.id === cell.id)?.result ?? null
+    emitRanEvent(createRunStatus(priorResult, freshResult, outcome))
+  }, [
+    trackEvent,
+    cell.id,
+    runCellFromEdit,
+    editorRef,
+    clearHighlight,
+    emitRanEvent,
+    getCellsSnapshot,
+  ])
 
   const handleRunSingle = useCallback(
     (source: SingleRunSource): boolean => {
@@ -310,15 +306,8 @@ export const useCellRunActions = ({
   // "View chart" enters draw mode — both routed here so they reuse the same
   // run / validated-draw logic as the Run / Draw toggle buttons.
   useEffect(() => {
-    const runHandler = (payload?: {
-      cellId?: string
-      statementTimeoutMs?: number
-    }) => {
+    const runHandler = (payload?: { cellId?: string }) => {
       if (payload?.cellId !== cell.id) return
-      if (payload.statementTimeoutMs !== undefined) {
-        void handleRunAll({ statementTimeoutMs: payload.statementTimeoutMs })
-        return
-      }
       refreshRun()
     }
     const drawHandler = (payload?: { cellId?: string }) => {
@@ -331,7 +320,7 @@ export const useCellRunActions = ({
       eventBus.unsubscribe(EventType.NOTEBOOK_CELL_RUN, runHandler)
       eventBus.unsubscribe(EventType.NOTEBOOK_CELL_DRAW, drawHandler)
     }
-  }, [cell.id, refreshRun, handleRunAll, handleDrawClick])
+  }, [cell.id, refreshRun, handleDrawClick])
 
   return {
     runAll,

@@ -1,10 +1,12 @@
 // @vitest-environment jsdom
+import "../../../test/component"
 import { createElement } from "react"
 import { act, render, type RenderResult } from "@testing-library/react"
 import { beforeEach, describe, expect, it, vi } from "vitest"
 import { trackNotebookExecution } from "../../../modules/ConsoleEventTracker/notebookExecutionEvents"
 import type { QueryExecResult } from "../../../hooks/useQueryExecution"
 import { authSessionState } from "../../../modules/OAuth2/authSessionState"
+import { setDefaultQueryTimeoutMs } from "../../../utils/queryTimeout"
 import {
   SESSION_ENDED_MESSAGE,
   sessionEndedQueryMessage,
@@ -31,8 +33,12 @@ vi.mock("../../../modules/ConsoleEventTracker/notebookExecutionEvents", () => ({
 }))
 
 vi.mock("./persistCellSnapshot", () => ({
-  persistCellSnapshot: vi.fn().mockResolvedValue(true),
+  persistCellSnapshot: vi.fn(),
 }))
+
+beforeEach(() => {
+  vi.mocked(persistCellSnapshot).mockResolvedValue(true)
+})
 
 describe("useCellExecution at session end", () => {
   it.each([false, true])(
@@ -483,13 +489,13 @@ describe("useCellExecution with a statement timeout", () => {
     }
     const { unmount } = render(createElement(Harness))
 
-    // When the user runs it with a 30 minute timeout
+    // When the user runs it with the editor's 30 minute default
+    setDefaultQueryTimeoutMs(1_800_000)
     await act(async () => {
-      void runCell("c1", undefined, undefined, false, undefined, true, {
-        statementTimeoutMs: 1_800_000,
-      })
+      void runCell("c1")
       await Promise.resolve()
     })
+    setDefaultQueryTimeoutMs(undefined)
 
     // Then its statements are sent with that timeout, and the running query
     // shows it with its start time

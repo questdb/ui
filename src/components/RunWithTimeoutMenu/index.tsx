@@ -2,7 +2,7 @@ import React, { ReactNode } from "react"
 import { TimerIcon } from "@phosphor-icons/react"
 import { DropdownMenu } from "../DropdownMenu"
 import { MenuItemIcon } from "../menuStyles"
-import { CustomTimeoutInput } from "./CustomTimeoutInput"
+import { CustomTimeoutInput } from "../CustomTimeoutInput"
 import {
   formatQueryTimeout,
   QUERY_TIMEOUT_PRESETS_MS,
@@ -13,7 +13,6 @@ type Props = {
   onRun: (timeoutMs: number) => void
   onRunWithServerDefault?: () => void
   dataHook: string
-  disabled?: boolean
 }
 
 export const RunWithTimeoutMenu = ({
@@ -21,17 +20,22 @@ export const RunWithTimeoutMenu = ({
   onRun,
   onRunWithServerDefault,
   dataHook,
-  disabled,
 }: Props) => (
   <DropdownMenu.Sub>
-    <DropdownMenu.SubTrigger data-hook={dataHook} disabled={disabled}>
+    <DropdownMenu.SubTrigger data-hook={dataHook}>
       <MenuItemIcon>
         <TimerIcon size={16} />
       </MenuItemIcon>
       {label}
     </DropdownMenu.SubTrigger>
     <DropdownMenu.Portal>
-      <DropdownMenu.SubContent data-hook={`${dataHook}-options`}>
+      {/* Clear the parent surface and align the first preset with its trigger. */}
+      <DropdownMenu.SubContent
+        data-hook={`${dataHook}-options`}
+        sideOffset={8}
+        alignOffset={-9}
+        collisionPadding={8}
+      >
         {onRunWithServerDefault && (
           <>
             <DropdownMenu.Item
@@ -53,7 +57,7 @@ export const RunWithTimeoutMenu = ({
           </DropdownMenu.Item>
         ))}
         <DropdownMenu.Divider />
-        <CustomTimeoutInput onRun={onRun} />
+        <CustomTimeoutInput action="Run" onApply={onRun} />
       </DropdownMenu.SubContent>
     </DropdownMenu.Portal>
   </DropdownMenu.Sub>

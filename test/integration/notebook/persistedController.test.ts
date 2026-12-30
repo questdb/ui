@@ -29,6 +29,7 @@ import {
   generateId,
   UNVERIFIED_RUN_NOTE,
 } from "../../../src/scenes/Editor/Notebook/notebookUtils"
+import { setDefaultQueryTimeoutMs } from "../../../src/utils/queryTimeout"
 import { MAX_ACTIVE_STATEMENT_REQUESTS } from "../../../src/utils/questdb/requestLimiter"
 import { cancelHeadlessBufferRuns } from "../../../src/utils/notebooks/notebookHeadlessRun"
 import type { DexieControllerDeps } from "../../../src/utils/notebooks/notebookHeadlessRun"
@@ -837,6 +838,32 @@ describe("createDexieNotebookController — runCell", () => {
     expect(view.cells[0].result).toBeUndefined()
     const snapshot = await loadCellSnapshot(BUFFER_ID, "a")
     expect(snapshot?.results?.[0]).toMatchObject({ type: "dql" })
+  })
+
+  it("uses the editor timeout for each statement of a background notebook run", async () => {
+    // Given a notebook running while its tab is not active
+    await seedNotebook({ cells: [cell("a", "SELECT 1; SELECT 2")] })
+    const { quest, respondNext } = makeQuest()
+    const requests = vi.spyOn(quest, "queryRaw")
+    const controller = makeController({}, quest)
+
+    // When the default is reset while the first statement is running
+    setDefaultQueryTimeoutMs(90_000)
+    try {
+      const run = controller.runCell("a")
+      await vi.waitFor(() => expect(requests).toHaveBeenCalledOnce())
+      setDefaultQueryTimeoutMs(undefined)
+      respondNext(dqlResult)
+      await vi.waitFor(() => respondNext(dqlResult))
+      await run
+
+      // Then both statements keep the timeout captured at the start
+      expect(
+        requests.mock.calls.map(([, options]) => options?.statementTimeoutMs),
+      ).toEqual([90_000, 90_000])
+    } finally {
+      setDefaultQueryTimeoutMs(undefined)
+    }
   })
 
   it("falls back to a sequential stop-on-error script when classification is unavailable", async () => {

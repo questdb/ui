@@ -2,7 +2,7 @@
 import React from "react"
 import { act, fireEvent, screen } from "@testing-library/react"
 import userEvent from "@testing-library/user-event"
-import { afterEach, describe, expect, it, vi } from "vitest"
+import { describe, expect, it, vi } from "vitest"
 import { renderComponent, getHook } from "../../../test/component"
 import { QueryDropdown } from "./QueryDropdown"
 import type { Request } from "./utils"
@@ -103,10 +103,6 @@ describe("query menu", () => {
 })
 
 describe("run with timeout", () => {
-  afterEach(() => {
-    act(() => setDefaultQueryTimeoutMs(undefined))
-  })
-
   const openTimeoutOptions = async (dataHook: string) => {
     await userEvent.setup().click(getHook(dataHook))
     await screen.findByText("30m")

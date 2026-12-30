@@ -14,7 +14,6 @@ import { RunningType } from "../../../store/Query/types"
 import { useQueryExecutionState } from "../../../hooks/useQueryExecutionState"
 import { NotebookActionIcon } from "../../Result/ResultToolbarAction"
 import { NotebookFromEditorButton } from "../Monaco/NotebookFromEditorMenu"
-import { DefaultQueryTimeoutIndicator } from "./DefaultQueryTimeoutIndicator"
 
 type ButtonBarProps = {
   onRunQuery: () => void
@@ -428,7 +427,6 @@ const ButtonBar = ({
 
   return (
     <ButtonBarWrapper $searchWidgetType={searchWidgetType}>
-      <DefaultQueryTimeoutIndicator />
       {hasMultipleStatements && <NotebookFromEditorButton />}
       {running === RunningType.SCRIPT
         ? renderRunScriptButton()

@@ -85,7 +85,7 @@ export const QueryDropdown: React.FC<QueryDropdownProps> = ({
         />
       </DropdownMenu.Trigger>
       <DropdownMenu.Portal>
-        <DropdownMenu.Content>
+        <DropdownMenu.Content collisionPadding={8}>
           {isAIDropdownRef.current
             ? // AI dropdown - show "Ask AI about query X" options
               queriesRef.current.map((query, index) => (

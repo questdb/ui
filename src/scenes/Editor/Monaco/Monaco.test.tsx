@@ -630,7 +630,6 @@ describe("MonacoEditor: query timeout", () => {
       }
       return Promise.resolve(Response.json({ ddl: "OK" }))
     })
-    return () => setDefaultQueryTimeoutMs(undefined)
   })
 
   const renderTabWith = async (value: string) => {

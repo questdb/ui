@@ -53,6 +53,7 @@ export enum StoreKey {
   CLIENT_ID = "client.id",
   NOTEBOOK_ONBOARDING = "notebook.onboarding",
   RUN_WITH_SELECTION = "editor.runWithSelection",
+  QUERY_TIMEOUT_MS = "editor.queryTimeoutMs",
   CAPITALIZE_KEYWORDS_ON_FORMAT = "editor.capitalizeKeywordsOnFormat",
   MAX_COLUMN_WIDTH = "grid.maxColumnWidth",
   THEME_PREFERENCE = "appearance.themePreference",

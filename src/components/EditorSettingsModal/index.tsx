@@ -21,10 +21,6 @@ import {
   setDefaultQueryTimeoutMs,
 } from "../../utils/queryTimeout"
 import { DefaultQueryTimeoutField } from "./DefaultQueryTimeoutField"
-import {
-  draftFromDefaultQueryTimeout,
-  resolveDefaultQueryTimeoutDraft,
-} from "./defaultQueryTimeoutDraft"
 
 type Props = {
   open: boolean
@@ -175,26 +171,18 @@ const EditorSettingsForm = ({ onClose }: { onClose: () => void }) => {
     maxColumnWidth === "auto" ? "" : String(maxColumnWidth),
   )
   const [maxColumnWidthError, setMaxColumnWidthError] = useState(false)
-  const [queryTimeoutDraft, setQueryTimeoutDraft] = useState(() =>
-    draftFromDefaultQueryTimeout(getDefaultQueryTimeoutMs()),
+  const [queryTimeoutDraft, setQueryTimeoutDraft] = useState(
+    getDefaultQueryTimeoutMs,
   )
-  const [queryTimeoutError, setQueryTimeoutError] = useState(false)
   const widthInputRef = useRef<HTMLInputElement>(null)
-  const queryTimeoutInputRef = useRef<HTMLInputElement>(null)
 
   const handleSave = () => {
-    const queryTimeout = resolveDefaultQueryTimeoutDraft(queryTimeoutDraft)
-    if (!queryTimeout.valid) {
-      setQueryTimeoutError(true)
-      queryTimeoutInputRef.current?.focus()
-      return
-    }
     if (!isMaxColumnWidthDraftValid(maxColumnWidthDraft)) {
       setMaxColumnWidthError(true)
       widthInputRef.current?.focus()
       return
     }
-    setDefaultQueryTimeoutMs(queryTimeout.timeoutMs)
+    setDefaultQueryTimeoutMs(queryTimeoutDraft)
     updateSettings(StoreKey.RUN_WITH_SELECTION, runWithSelectionModeDraft)
     updateSettings(
       StoreKey.CAPITALIZE_KEYWORDS_ON_FORMAT,
@@ -236,20 +224,15 @@ const EditorSettingsForm = ({ onClose }: { onClose: () => void }) => {
           </ModeSelectField>
         </SettingRow>
         <SettingRow
-          label="Default query timeout"
-          description="Applies to queries you run from the editor. Resets when you reload the page."
+          label="Query timeout"
+          description="Applies to editor and notebook queries, including auto-refresh."
           controlId={DEFAULT_QUERY_TIMEOUT_ID}
         >
           <DefaultQueryTimeoutField
             id={DEFAULT_QUERY_TIMEOUT_ID}
             descriptionId={settingDescriptionId(DEFAULT_QUERY_TIMEOUT_ID)}
-            draft={queryTimeoutDraft}
-            invalid={queryTimeoutError}
-            customInputRef={queryTimeoutInputRef}
-            onChange={(draft) => {
-              setQueryTimeoutDraft(draft)
-              setQueryTimeoutError(false)
-            }}
+            value={queryTimeoutDraft}
+            onChange={setQueryTimeoutDraft}
           />
         </SettingRow>
         <SettingRow

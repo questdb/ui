@@ -40,6 +40,7 @@ import {
   useQueryExecution,
   type RunExecutionOptions,
 } from "../../../hooks/useQueryExecution"
+import { getDefaultQueryTimeoutMs } from "../../../utils/queryTimeout"
 import { useCellsStore, type CellSettingsPatch } from "./useCellsStore"
 import { useCellExecution } from "./useCellExecution"
 import type { DrawGateOutcome } from "./useCellExecution"
@@ -226,14 +227,8 @@ export type NotebookActions = {
     signal?: AbortSignal,
     expectFullValue?: boolean,
     gate?: RunCellGate,
-    fromEdit?: boolean,
-    runOptions?: RunExecutionOptions,
   ) => Promise<CellRunOutcome>
-  runCellFromEdit: (
-    cellId: string,
-    sql?: string,
-    runOptions?: RunExecutionOptions,
-  ) => Promise<CellRunOutcome>
+  runCellFromEdit: (cellId: string, sql?: string) => Promise<CellRunOutcome>
   validateForDraw: (cellId: string) => Promise<DrawGateOutcome>
   reRunResultAt: (cellId: string, index: number) => Promise<boolean>
   cancelCell: (cellId: string) => void
@@ -417,6 +412,7 @@ export const NotebookProvider: React.FC<{
   const dispatch = useDispatch()
   const batchExecutionRef = useRef<{
     controller: AbortController
+    runOptions: RunExecutionOptions
     cellIds: ReadonlySet<string>
     activeCellIds: Set<string>
   } | null>(null)
@@ -1155,7 +1151,6 @@ export const NotebookProvider: React.FC<{
       expectFullValue: boolean = false,
       gate?: RunCellGate,
       fromEdit = false,
-      runOptions?: RunExecutionOptions,
     ) => {
       activeCellQueryKeysRef.current.set(cellId, queryKey)
       // A manual run always wins: cancel the cell's refresh round up front so
@@ -1163,6 +1158,8 @@ export const NotebookProvider: React.FC<{
       cellRefreshEngineRef.current?.noteRunStarted(cellId)
 
       try {
+        // Only runs owned by this batch use its original timeout.
+        const batch = batchExecutionRef.current
         const outcome = await execution.runCell(
           cellId,
           sql,
@@ -1170,7 +1167,9 @@ export const NotebookProvider: React.FC<{
           expectFullValue,
           gate,
           fromEdit,
-          runOptions,
+          batch && batch.controller.signal === signal
+            ? batch.runOptions
+            : undefined,
         )
         if (outcome.sessionEndedError) return outcome
         if (outcome.result) {
@@ -1231,7 +1230,6 @@ export const NotebookProvider: React.FC<{
       expectFullValue: boolean = false,
       gate?: RunCellGate,
       fromEdit = false,
-      runOptions?: RunExecutionOptions,
     ): Promise<CellRunOutcome> => {
       if (isBatchOwned(cellId, signal))
         return {
@@ -1282,7 +1280,6 @@ export const NotebookProvider: React.FC<{
                 expectFullValue,
                 gate,
                 fromEdit,
-                runOptions,
               ).then(finish, (error: unknown) => {
                 track("error")
                 reject(error)
@@ -1473,8 +1470,8 @@ export const NotebookProvider: React.FC<{
     redo: () => stepHistory("redo"),
     canEditStructure,
     runCell,
-    runCellFromEdit: (cellId, sql, runOptions) =>
-      runCell(cellId, sql, undefined, false, undefined, true, runOptions),
+    runCellFromEdit: (cellId, sql) =>
+      runCell(cellId, sql, undefined, false, undefined, true),
     validateForDraw: execution.validateForDraw,
     reRunResultAt: (cellId, index) => {
       if (isBatchOwned(cellId)) return Promise.resolve(false)
@@ -1595,6 +1592,10 @@ export const NotebookProvider: React.FC<{
     const cellIds = plan.cells.map(({ id }) => id)
     const batch: NonNullable<typeof batchExecutionRef.current> = {
       controller,
+      runOptions: {
+        statementTimeoutMs:
+          plan.statementTimeoutMs ?? getDefaultQueryTimeoutMs(),
+      },
       cellIds: new Set(cellIds),
       activeCellIds: new Set(),
     }
@@ -1626,8 +1627,6 @@ export const NotebookProvider: React.FC<{
           signal,
           true,
           gate,
-          false,
-          { statementTimeoutMs: plan.statementTimeoutMs },
         )
         if (outcome.sessionEndedError) {
           void persistInterruptedRun(

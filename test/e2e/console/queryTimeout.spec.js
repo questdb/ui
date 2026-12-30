@@ -10,21 +10,25 @@ const runQuery = () => cy.getByDataHook("button-run-query").click()
 const sentTimeout = () =>
   cy.wait("@run").its("request.headers.statement-timeout")
 
+const setQueryTimeout = (option) => {
+  cy.getByDataHook("editor-tabs-menu-button").click()
+  cy.getByDataHook("editor-tabs-menu-settings").click()
+  cy.getByDataHook("editor-settings-default-query-timeout").click()
+  cy.getByDataHook(`default-query-timeout-${option}`).click()
+  cy.getByDataHook("editor-settings-save").click()
+}
+
 describe("query timeout", () => {
-  it("applies the editor default, a one-off glyph timeout, and Reset", () => {
+  it("applies the saved timeout, overrides it once, then restores the server default", () => {
     // Given an editor with one query
     loadEditorWithQuery("select 1")
     cy.intercept(editorExecution).as("run")
 
     // When the user sets an editor default of 5 minutes
-    cy.getByDataHook("editor-tabs-menu-button").click()
-    cy.getByDataHook("editor-tabs-menu-settings").click()
-    cy.getByDataHook("editor-settings-default-query-timeout").click()
-    cy.getByDataHook("default-query-timeout-300000").click()
-    cy.getByDataHook("editor-settings-save").click()
+    setQueryTimeout("300000")
 
-    // Then the editor shows it and sends it with a run
-    cy.getByDataHook("default-query-timeout").should("contain", "Timeout: 5m")
+    // Then runs use it without adding a permanent toolbar control
+    cy.contains("Timeout: 5m").should("not.exist")
     runQuery()
     sentTimeout().should("eq", "300000")
 
@@ -38,11 +42,10 @@ describe("query timeout", () => {
     runQuery()
     sentTimeout().should("eq", "300000")
 
-    // When the user resets the default
-    cy.getByDataHook("default-query-timeout-reset").click()
+    // When the user restores the server default in Editor Settings
+    setQueryTimeout("server-default")
 
     // Then a run sends no timeout, and the server default applies
-    cy.getByDataHook("default-query-timeout").should("not.exist")
     runQuery()
     sentTimeout().should("be.undefined")
   })
