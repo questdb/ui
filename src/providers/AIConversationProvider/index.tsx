@@ -857,6 +857,7 @@ export const AIConversationProvider: React.FC<{
         return true
 
       openingConversationIdRef.current = conversationId
+      const drawerWasOpen = activeSidebar?.type === "aiChat"
       // A new chat has nothing to load, and takes over the open composer.
       const isNewChat =
         draftsRef.current.get(conversationId)?.hasMessages === false
@@ -905,7 +906,10 @@ export const AIConversationProvider: React.FC<{
           previousConversationId: null,
           activeConversationId: conversationId,
           composerKey:
-            isNewChat || reopening ? prev.composerKey : prev.composerKey + 1,
+            (isNewChat && drawerWasOpen && !prev.isHistoryOpen) ||
+            (reopening && !isNewChat)
+              ? prev.composerKey
+              : prev.composerKey + 1,
         }))
         dispatch(actions.console.pushSidebarHistory({ type: "aiChat" }))
         void trackEvent(ConsoleEvent.AI_CHAT_OPEN)

@@ -357,6 +357,12 @@ it("preserves unsent image and text drafts across chat history and reopening the
   // Then the unsent image attachment and draft text are still preserved
   expect(await screen.findByRole("img", { name: "Attachment 1" })).toBeVisible()
   expect(getByHook("chat-input-textarea")).toHaveValue("Follow-up draft")
+
+  // When opening History and clicking New chat, the saved chat's draft does not leak into the new chat
+  await userEvent.click(getByHook("chat-window-history"))
+  await userEvent.click(getByHook("chat-window-new"))
+  expect(getByHook("chat-input-textarea")).toHaveValue("")
+  expect(queryByHook("chat-image-attachments")).toBeNull()
 })
 
 it("keeps Escape textarea refocus working after a question card mounts and clears", async () => {
