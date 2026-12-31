@@ -548,12 +548,6 @@ const AIChatWindow: React.FC = () => {
                   content: (
                     <Box gap="1rem" align="center">
                       <Text color="contentPrimary">Running...</Text>
-                      {statementTimeoutMs !== undefined && (
-                        <QueryElapsedTime
-                          startedAt={runStartedAt}
-                          timeoutMs={statementTimeoutMs}
-                        />
-                      )}
                       <CancelButton
                         variant="dangerGhost"
                         onClick={() => {
@@ -562,6 +556,12 @@ const AIChatWindow: React.FC = () => {
                       >
                         <Stop size="18px" />
                       </CancelButton>
+                      {statementTimeoutMs !== undefined && (
+                        <QueryElapsedTime
+                          startedAt={runStartedAt}
+                          timeoutMs={statementTimeoutMs}
+                        />
+                      )}
                     </Box>
                   ),
                   sideContent: <QueryInNotification query={normalizedSQL} />,

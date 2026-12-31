@@ -189,13 +189,13 @@ export const StatusNotification: React.FC<Props> = ({
         content={
           <Box gap="1rem" align="center">
             <Text color="contentPrimary">Refreshing...</Text>
+            {cancelButton}
             {displayedRefreshTiming !== undefined && (
               <QueryElapsedTime
                 startedAt={displayedRefreshTiming.startedAt}
                 timeoutMs={displayedRefreshTiming.timeoutMs}
               />
             )}
-            {cancelButton}
           </Box>
         }
         type={NotificationType.LOADING}
@@ -208,6 +208,7 @@ export const StatusNotification: React.FC<Props> = ({
         content={
           <Box gap="1rem" align="center">
             <Text color="contentPrimary">Running...</Text>
+            {cancelButton}
             {activeResult.startedAt !== undefined &&
               activeResult.statementTimeoutMs !== undefined && (
                 <QueryElapsedTime
@@ -215,7 +216,6 @@ export const StatusNotification: React.FC<Props> = ({
                   timeoutMs={activeResult.statementTimeoutMs}
                 />
               )}
-            {cancelButton}
           </Box>
         }
         type={NotificationType.LOADING}

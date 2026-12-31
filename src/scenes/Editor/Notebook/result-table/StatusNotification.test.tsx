@@ -280,6 +280,12 @@ describe("StatusNotification during a refresh round", () => {
     )
     expect(container.textContent).toContain("Refreshing...")
     expect(container.textContent).toContain("Elapsed: <1s/30m")
+    const stopButton = screen.getByRole("button", { name: "Stop" })
+    const elapsed = container.querySelector('[data-hook="query-elapsed-time"]')!
+    expect(
+      stopButton.compareDocumentPosition(elapsed) &
+        Node.DOCUMENT_POSITION_FOLLOWING,
+    ).toBeTruthy()
 
     act(() => {
       vi.advanceTimersByTime(1000)
@@ -412,5 +418,27 @@ describe("StatusNotification during a refresh round", () => {
     // Then Refreshing... also omits the elapsed time readout
     expect(container.textContent).toContain("Refreshing...")
     expect(container.textContent).not.toContain("Elapsed:")
+
+    // When a timeout override is active on a running slot, Stop renders before elapsed time
+    rerender(
+      <StatusNotification
+        slot={slotOf({
+          result: {
+            type: "running",
+            query: "select 1",
+            startedAt: 10_000,
+            statementTimeoutMs: 1_800_000,
+          },
+        })}
+        onCancelQuery={vi.fn()}
+      />,
+    )
+    expect(container.textContent).toContain("Elapsed: <1s/30m")
+    const stopButton = screen.getByRole("button", { name: "Stop" })
+    const elapsed = container.querySelector('[data-hook="query-elapsed-time"]')!
+    expect(
+      stopButton.compareDocumentPosition(elapsed) &
+        Node.DOCUMENT_POSITION_FOLLOWING,
+    ).toBeTruthy()
   })
 })

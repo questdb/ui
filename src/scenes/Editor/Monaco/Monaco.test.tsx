@@ -696,52 +696,24 @@ describe("MonacoEditor: query timeout", () => {
     expect(batch).not.toHaveProperty("statementTimeoutMs")
   })
 
-  it("retires the loading notification if Monaco unmounts right as a query resolves", async () => {
-    // Given a slow SQL query whose HTTP response body finishes after unmount
-    const sql = "select 1"
-    const store = createStore(rootReducer)
-    let resolveBody!: (text: string) => void
-    vi.stubGlobal("fetch", (input: RequestInfo | URL) => {
-      if (!requestUrl(input).pathname.endsWith("/exec")) {
-        return Promise.resolve(Response.json([]))
-      }
-      const bodyPromise = new Promise<string>((resolve) => {
-        resolveBody = resolve
-      })
-      return Promise.resolve({
-        ok: true,
-        status: 200,
-        headers: new Headers({ "content-type": "application/json" }),
-        text: () => bodyPromise,
-      } as unknown as Response)
-    })
-    const scriptId = (await db.buffers.toArray())[0].id!
-    await db.buffers.update(scriptId, { value: sql })
-    const view = renderEditor(store)
-    await findHook("editor-ready")
-    await vi.waitFor(() => expect(editorActions).not.toHaveLength(0))
-
-    vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] })
-    try {
-      // When the query passes 1s, Monaco unmounts, and the HTTP 200 body then resolves
-      act(() => {
-        runEditorAction("Execute command")
-      })
-      act(() => {
-        vi.advanceTimersByTime(1000)
-      })
-      expect(store.getState().query.activeNotification?.type).toBe(
-        NotificationType.LOADING,
-      )
-
-      view.unmount()
-      await act(async () => {
-        resolveBody(
-          JSON.stringify({
-            query: sql,
-            columns: [{ name: "1", type: "INT" }],
-            dataset: [[1]],
+  it.each(["dql", "ddl"] as const)(
+    "retires the loading notification and commits %s outcome if Monaco unmounts right as a query resolves",
+    async (kind) => {
+      // Given a prior DQL result and a slow query whose HTTP 200 body finishes after unmount
+      const sql =
+        kind === "dql" ? "select 200 as new_val" : "create table t (x int)"
+      const store = createStore(rootReducer)
+      const scriptId = (await db.buffers.toArray())[0].id!
+      store.dispatch(
+        queryActions.setResult(
+          {
+            type: Type.DQL,
+            query: "select 100 as old_val",
+            columns: [{ name: "old_val", type: "INT" }],
+            dataset: [[100]],
             count: 1,
+            error: undefined,
+            notice: undefined,
             timings: {
               compiler: 0,
               authentication: 0,
@@ -749,17 +721,91 @@ describe("MonacoEditor: query timeout", () => {
               execute: 0,
               fetch: 0,
             },
-          }),
-        )
-        await Promise.resolve()
-      })
-
-      // Then the shared Log retires the loading notification instead of leaking its timer
-      expect(store.getState().query.activeNotification?.type).toBe(
-        NotificationType.SUCCESS,
+          },
+          scriptId,
+        ),
       )
-    } finally {
-      vi.useRealTimers()
-    }
-  })
+      const onSchema = vi.fn()
+      eventBus.subscribe(EventType.MSG_QUERY_SCHEMA, onSchema)
+      let resolveBody!: (text: string) => void
+      vi.stubGlobal("fetch", (input: RequestInfo | URL) => {
+        if (!requestUrl(input).pathname.endsWith("/exec")) {
+          return Promise.resolve(Response.json([]))
+        }
+        const bodyPromise = new Promise<string>((resolve) => {
+          resolveBody = resolve
+        })
+        return Promise.resolve({
+          ok: true,
+          status: 200,
+          headers: new Headers({ "content-type": "application/json" }),
+          text: () => bodyPromise,
+        } as unknown as Response)
+      })
+      await db.buffers.update(scriptId, { value: sql })
+      const view = renderEditor(store)
+      await findHook("editor-ready")
+      await vi.waitFor(() => expect(editorActions).not.toHaveLength(0))
+
+      vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] })
+      try {
+        // When the query passes 1s, Monaco unmounts, and the HTTP 200 body then resolves
+        act(() => {
+          runEditorAction("Execute command")
+        })
+        act(() => {
+          vi.advanceTimersByTime(1000)
+        })
+        expect(store.getState().query.activeNotification?.type).toBe(
+          NotificationType.LOADING,
+        )
+
+        view.unmount()
+        await act(async () => {
+          resolveBody(
+            JSON.stringify(
+              kind === "dql"
+                ? {
+                    query: sql,
+                    columns: [{ name: "new_val", type: "INT" }],
+                    dataset: [[200]],
+                    count: 1,
+                    timings: {
+                      compiler: 0,
+                      authentication: 0,
+                      count: 0,
+                      execute: 0,
+                      fetch: 0,
+                    },
+                  }
+                : { ddl: "OK" },
+            ),
+          )
+          await Promise.resolve()
+        })
+
+        // Then the shared Log, Result store, and schema event reflect the completed query
+        expect(store.getState().query.activeNotification?.type).toBe(
+          NotificationType.SUCCESS,
+        )
+        expect(store.getState().query.resultSource?.bufferId).toBe(scriptId)
+        if (kind === "dql") {
+          expect(store.getState().query.result).toMatchObject({
+            type: Type.DQL,
+            query: sql,
+            dataset: [[200]],
+          })
+          expect(onSchema).not.toHaveBeenCalled()
+        } else {
+          expect(store.getState().query.result).toMatchObject({
+            type: Type.DDL,
+          })
+          expect(onSchema).toHaveBeenCalledTimes(1)
+        }
+      } finally {
+        eventBus.unsubscribe(EventType.MSG_QUERY_SCHEMA, onSchema)
+        vi.useRealTimers()
+      }
+    },
+  )
 })

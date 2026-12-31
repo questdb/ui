@@ -2212,18 +2212,18 @@ const MonacoEditor = ({
                   content: (
                     <Box gap="1rem" align="center">
                       <Text color="contentPrimary">Running...</Text>
-                      {statementTimeoutMs !== undefined && (
-                        <QueryElapsedTime
-                          startedAt={runStartedAt}
-                          timeoutMs={statementTimeoutMs}
-                        />
-                      )}
                       <CancelButton
                         variant="dangerGhost"
                         onClick={() => toggleRunning()}
                       >
                         <Stop size="18px" />
                       </CancelButton>
+                      {statementTimeoutMs !== undefined && (
+                        <QueryElapsedTime
+                          startedAt={runStartedAt}
+                          timeoutMs={statementTimeoutMs}
+                        />
+                      )}
                     </Box>
                   ),
                   sideContent: <QueryInNotification query={queryToRun} />,
@@ -2338,6 +2338,22 @@ const MonacoEditor = ({
             if (!editorRef.current) {
               const target = retiredLoadingTarget(currentQueryKey)
               if (!target) return
+              const targetBufferIdStr = targetBufferId.toString()
+              if (executionRefs.current[targetBufferIdStr]) {
+                delete executionRefs.current[targetBufferIdStr][currentQueryKey]
+                if (
+                  Object.keys(executionRefs.current[targetBufferIdStr])
+                    .length === 0
+                ) {
+                  cleanupExecutionRefs(targetBufferId)
+                }
+              }
+              if (target.updateActiveNotification) {
+                if (result.type === QuestDB.Type.DQL && !isRunningExplain) {
+                  dispatch(actions.query.recordQueryExecution(result.query))
+                }
+                dispatch(actions.query.setResult(result, outputBufferId))
+              }
               dispatch(
                 actions.query.addNotification(
                   buildSuccessNotification(
@@ -2348,6 +2364,13 @@ const MonacoEditor = ({
                   outputBufferId,
                 ),
               )
+              if (
+                result.type === QuestDB.Type.DDL ||
+                result.type === QuestDB.Type.DML ||
+                result.type === QuestDB.Type.NOTICE
+              ) {
+                eventBus.publish(EventType.MSG_QUERY_SCHEMA)
+              }
               return
             }
 
