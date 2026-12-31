@@ -90,6 +90,18 @@ describe("classifyAgentToolCall", () => {
       call: toolCall("search_tool --help", "Bash", "execute"),
     },
     {
+      label: "local execute command whose title starts with tool_search",
+      call: toolCall("tool_search --help", null, "execute"),
+    },
+    {
+      label: "named edit call whose file path starts with tool_search",
+      call: toolCall("tool_search.ts", "Edit", "edit"),
+    },
+    {
+      label: "named non-lookup call with tool_search title",
+      call: toolCall("tool_search", "Bash", "other"),
+    },
+    {
       label: "non-QuestDB structured name with Cursor-like title",
       call: toolCall("MCP: tool", "Bash"),
     },
@@ -153,13 +165,17 @@ describe("classifyAgentToolCall", () => {
     },
   )
 
-  it("classifies Grok Build's structured search_tool call as lookup", () => {
+  it("classifies Grok Build's structured search_tool call and unnamed non-local tool_search call as lookup", () => {
     // When
-    const kind = classifyAgentToolCall(
+    const structured = classifyAgentToolCall(
       toolCall("Search tools", "search_tool", "search"),
+    )
+    const unnamedSearch = classifyAgentToolCall(
+      toolCall("tool_search query", null, "search"),
     )
 
     // Then
-    expect(kind).toBe("lookup")
+    expect(structured).toBe("lookup")
+    expect(unnamedSearch).toBe("lookup")
   })
 })

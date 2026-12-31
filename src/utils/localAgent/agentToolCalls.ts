@@ -71,8 +71,13 @@ export const classifyAgentToolCall = (
   if (toolCall.toolCallId.startsWith(GUARDIAN_REVIEW_ID_PREFIX)) {
     return "review"
   }
+  const name = toolCall.name?.trim() ?? ""
+  if (TOOL_LOOKUP_NAME_PATTERN.test(name)) {
+    return "lookup"
+  }
   if (
-    TOOL_LOOKUP_NAME_PATTERN.test(toolCall.name?.trim() ?? "") ||
+    !name &&
+    !isLocalActionKind(toolCall.toolKind) &&
     TOOL_LOOKUP_TITLE_PATTERN.test(toolCall.title)
   ) {
     return "lookup"
@@ -83,7 +88,7 @@ export const classifyAgentToolCall = (
   if (isLocalActionKind(toolCall.toolKind)) {
     return "own"
   }
-  return !toolCall.name?.trim() && CURSOR_MCP_TITLE_PATTERN.test(toolCall.title)
+  return !name && CURSOR_MCP_TITLE_PATTERN.test(toolCall.title)
     ? "questdb"
     : "own"
 }

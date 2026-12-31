@@ -706,6 +706,10 @@ const QuestionForm = ({
       ? "Review"
       : "Next"
   const hasCustomDraft = editing && draft.trim() !== ""
+  const choiceDigitCount =
+    field?.kind === "choice"
+      ? Math.min(9, field.options.length + (field.otherFieldId ? 1 : 0))
+      : 0
   const showPrimary =
     // A listed single choice moves on by itself; optional or already-answered
     // multi-question tabs and custom drafts still offer an explicit button.
@@ -947,16 +951,17 @@ const QuestionForm = ({
         >
           {multi ? "Skip all" : empty ? "Cancel" : "Skip"}
         </Button>
-        {field?.kind === "choice" && !onReview && !answered && digitHint && (
-          <KeyHint aria-hidden="true">
-            {digitHint === "tab" && "Tab, then "}
-            1–{Math.min(
-              9,
-              field.options.length + (field.otherFieldId ? 1 : 0),
-            )}{" "}
-            to pick{multi ? " · ←/→ questions" : ""}
-          </KeyHint>
-        )}
+        {field?.kind === "choice" &&
+          !onReview &&
+          !answered &&
+          digitHint &&
+          choiceDigitCount > 0 && (
+            <KeyHint aria-hidden="true">
+              {digitHint === "tab" && "Tab, then "}
+              {choiceDigitCount === 1 ? "1" : `1–${choiceDigitCount}`} to pick
+              {multi ? " · ←/→ questions" : ""}
+            </KeyHint>
+          )}
       </Footer>
     </Card>
   )

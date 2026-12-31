@@ -3,8 +3,9 @@ import React from "react"
 import { screen, within } from "@testing-library/react"
 import userEvent from "@testing-library/user-event"
 import { describe, expect, it, vi } from "vitest"
-import { getHook, renderComponent } from "../../../test/component"
+import { getHook, queryHook, renderComponent } from "../../../test/component"
 import { EXPECTED_MCP_VERSION } from "../../../utils/mcp/protocolVersion"
+import { CONNECTED_ELSEWHERE_ERROR } from "../../../utils/mcp/MCPBridgeClient"
 import { ChatAgentPopover } from "./ChatAgentPopover"
 import { NEVER_SAID, wordingOf } from "../../../test/wording"
 import type { AgentChanges } from "./useAgentChanges"
@@ -17,6 +18,7 @@ const bridge = vi.hoisted(() => ({
   retryAttempt: 0,
   permissions: { grantSchemaAccess: true, read: true, write: false },
   setPermissions: vi.fn(),
+  retry: vi.fn(),
   disconnect: vi.fn(),
 }))
 
@@ -29,6 +31,7 @@ vi.mock("../../../providers/MCPBridgeProvider", () => ({
     retryAttempt: bridge.retryAttempt,
     url: "ws://127.0.0.1:52253",
     token: "pairing-token",
+    retry: bridge.retry,
     disconnect: bridge.disconnect,
     permissions: bridge.permissions,
     setPermissions: bridge.setPermissions,
@@ -418,6 +421,41 @@ describe("ChatAgentPopover", () => {
     } finally {
       agentSpy.mockRestore()
       channelSpy.mockRestore()
+    }
+  })
+
+  it("promotes Try again to the footer primary button without an empty info band when connected in another tab", async () => {
+    // Given a paired chat agent that is currently connected in another browser tab
+    bridge.status = "disconnected"
+    bridge.versionMismatch = null
+    bridge.lastError = CONNECTED_ELSEWHERE_ERROR
+    bridge.permissions = { grantSchemaAccess: true, read: true, write: true }
+    bridge.setPermissions.mockClear()
+    bridge.retry.mockClear()
+    try {
+      renderPopover("Claude Code", "claude")
+
+      // Then no empty reconnect info band renders and footer offers Try again instead of Save
+      expect(queryHook("agent-popover-reconnect")).not.toBeInTheDocument()
+      expect(queryHook("agent-popover-save")).not.toBeInTheDocument()
+      expect(getHook("agent-popover-retry")).toHaveTextContent("Try again")
+
+      // When the user lowers permissions to Read and clicks Try again
+      await userEvent.click(getHook("permissions-trigger"))
+      await userEvent.click(getHook("permission-level-read"))
+      await userEvent.click(getHook("agent-popover-retry"))
+
+      // Then dirty permissions commit before reconnecting
+      expect(bridge.setPermissions).toHaveBeenCalledWith({
+        grantSchemaAccess: true,
+        read: true,
+        write: false,
+      })
+      expect(bridge.retry).toHaveBeenCalledOnce()
+    } finally {
+      bridge.status = "connected"
+      bridge.lastError = null
+      bridge.permissions = { grantSchemaAccess: true, read: true, write: false }
     }
   })
 })

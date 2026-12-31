@@ -152,6 +152,26 @@ describe("QuestionCard", () => {
     expect(onAnswer).toHaveBeenCalledWith({ question_0: "Postgres" })
   })
 
+  it("formats a single-option choice hint as 1 to pick rather than 1–1 to pick", async () => {
+    // Given a choice question with exactly one selectable option
+    const singleOption: AgentQuestionField = {
+      kind: "choice",
+      id: "confirm",
+      title: "Continue?",
+      prompt: null,
+      required: true,
+      multiple: false,
+      otherFieldId: null,
+      options: [{ value: "yes", label: "Yes", description: null }],
+    }
+    renderCard(question([singleOption]), true)
+
+    // Then both tab and direct hints format as 1 to pick
+    expect(screen.getByText("Tab, then 1 to pick")).toBeVisible()
+    await userEvent.tab()
+    expect(screen.getByText("1 to pick")).toBeVisible()
+  })
+
   it("lets the user send a choice again after a failed delivery", async () => {
     // Given
     const { onAnswer } = renderCard(question([database]))

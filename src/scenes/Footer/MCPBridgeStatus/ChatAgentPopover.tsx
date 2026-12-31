@@ -140,6 +140,7 @@ export const ChatAgentPopover = forwardRef<HTMLDivElement, Props>(
       lastError,
       url,
       token,
+      retry,
       disconnect,
       permissions,
       setPermissions,
@@ -180,6 +181,11 @@ export const ChatAgentPopover = forwardRef<HTMLDivElement, Props>(
     const savePermissions = () => {
       commitPermissions()
       onClose()
+    }
+
+    const retryAgent = () => {
+      if (permissionsDirty) commitPermissions()
+      retry()
     }
 
     const disconnectAgent = () => {
@@ -291,19 +297,11 @@ export const ChatAgentPopover = forwardRef<HTMLDivElement, Props>(
           </StatusRow>
         )}
 
-        {isDisconnected && (
+        {isDisconnected && !agentStatus.inAnotherTab && (
           <StatusRow $tone="info" data-hook="agent-popover-reconnect">
             <ChatsCircleIcon size={16} weight="duotone" />
             <StatusText>
-              {agentStatus.inAnotherTab ? (
-                <RetryAgentButton
-                  onBeforeRetry={
-                    permissionsDirty ? commitPermissions : undefined
-                  }
-                />
-              ) : (
-                <AgentRestartInstructions agentInfo={agentInfo} />
-              )}
+              <AgentRestartInstructions agentInfo={agentInfo} />
             </StatusText>
           </StatusRow>
         )}
@@ -339,14 +337,24 @@ export const ChatAgentPopover = forwardRef<HTMLDivElement, Props>(
             >
               Cancel
             </Button>
-            <Button
-              variant="primary"
-              onClick={savePermissions}
-              disabled={!permissionsDirty}
-              dataHook="agent-popover-save"
-            >
-              Save
-            </Button>
+            {agentStatus.inAnotherTab ? (
+              <Button
+                variant="primary"
+                onClick={retryAgent}
+                dataHook="agent-popover-retry"
+              >
+                Try again
+              </Button>
+            ) : (
+              <Button
+                variant="primary"
+                onClick={savePermissions}
+                disabled={!permissionsDirty}
+                dataHook="agent-popover-save"
+              >
+                Save
+              </Button>
+            )}
           </RightActions>
         </Footer>
       </Root>
