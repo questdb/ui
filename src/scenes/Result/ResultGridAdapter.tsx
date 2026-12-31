@@ -11,11 +11,11 @@ import {
   ResultGrid,
   buildResultPageMarkdown,
   type ResultGridHandle,
-  type ResultGridRow,
 } from "../../components/ResultGrid"
 import { color } from "../../utils"
 import type { ColumnDefinition } from "../../utils/questdb/types"
 import { usePagedDataSource, type PaginationFn } from "./usePagedDataSource"
+import type { SeedResult } from "./pagedSource"
 import { useLocalStorage } from "../../providers/LocalStorageProvider"
 import { trackEvent } from "../../modules/ConsoleEventTracker"
 import { ConsoleEvent } from "../../modules/ConsoleEventTracker/events"
@@ -34,14 +34,6 @@ const AdapterRoot = styled.div`
   min-height: 0;
 `
 
-type DqlResultInput = {
-  columns: ColumnDefinition[]
-  dataset: ResultGridRow[]
-  count: number
-  query: string
-  timestamp?: number
-}
-
 export type ResultGridAdapterHandle = {
   focus: () => void
   getSQL: () => string | undefined
@@ -53,7 +45,7 @@ export type ResultGridAdapterHandle = {
 
 type ResultGridAdapterProps = {
   // Each new result object starts a new run, even when its query is the same.
-  result: DqlResultInput | null
+  result: SeedResult | null
   isFocused?: boolean
   paginationFn?: PaginationFn
   onSelectionChange: (hasSelection: boolean) => void
@@ -118,13 +110,7 @@ export const ResultGridAdapter = forwardRef<
 
     useEffect(() => {
       if (!result) return
-      setResult({
-        columns: result.columns,
-        dataset: result.dataset,
-        count: result.count,
-        query: result.query,
-        timestamp: result.timestamp,
-      })
+      setResult(result)
       setRunToken((token) => token + 1)
       columnsRef.current = result.columns
       const layout = loadColumnLayout(result.columns)

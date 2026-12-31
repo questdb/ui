@@ -1,4 +1,4 @@
-import React from "react"
+import React, { useEffect, useState } from "react"
 import { Stop } from "../../../../components/icons"
 import { Queue } from "@phosphor-icons/react"
 import { Box, Text } from "../../../../components"
@@ -7,6 +7,7 @@ import Notification from "../../../Notifications/Notification"
 import { NotificationType } from "../../../../store/Query/types"
 import type { SingleQueryResult } from "../../../../store/notebook"
 import QueryResult from "../../QueryResult"
+import { QueryElapsedTime } from "../../../../components/QueryElapsedTime"
 import { QueryInNotification } from "../../Monaco/query-in-notification"
 import {
   showsRefreshProgress,
@@ -59,6 +60,11 @@ const liveRegionMessage = (
   }
 }
 
+type HeldRefreshTiming = {
+  startedAt: number
+  timeoutMs: number
+}
+
 type Props = {
   // Labels this cell's telemetry.
   cellId?: string
@@ -76,18 +82,57 @@ export const StatusNotification: React.FC<Props> = ({
   const trackEvent = useNotebookTelemetry(cellId)
   const refreshProgress = showsRefreshProgress(slot)
   const refreshingHeld = useHeldFlag(refreshProgress, REFRESHING_MIN_VISIBLE_MS)
+  const [heldRefreshTiming, setHeldRefreshTiming] = useState<
+    HeldRefreshTiming | undefined
+  >(undefined)
   const activeResult: SingleQueryResult = slot.result ?? {
     type: "queued",
     query: slot.sql,
   }
   const { type } = activeResult
+  const isForegroundActive =
+    type === "running" ||
+    (type === "queued" && activeResult.waitingForSlot === true)
   const showsRefreshing =
-    refreshProgress || (refreshingHeld && type !== "running")
+    refreshProgress || (refreshingHeld && !isForegroundActive)
   const showsBackgroundStop = useDelayedFlag(
     slot.refreshing === "background" && !refreshProgress,
     BACKGROUND_STOP_DELAY_MS,
     BACKGROUND_STOP_MIN_VISIBLE_MS,
   )
+  const displayedRefreshTiming = refreshProgress
+    ? slot.refreshStartedAt !== undefined && slot.refreshTimeoutMs !== undefined
+      ? {
+          startedAt: slot.refreshStartedAt,
+          timeoutMs: slot.refreshTimeoutMs,
+        }
+      : undefined
+    : showsRefreshing
+      ? heldRefreshTiming
+      : undefined
+
+  useEffect(() => {
+    if (refreshProgress) {
+      setHeldRefreshTiming(
+        slot.refreshStartedAt !== undefined &&
+          slot.refreshTimeoutMs !== undefined
+          ? {
+              startedAt: slot.refreshStartedAt,
+              timeoutMs: slot.refreshTimeoutMs,
+            }
+          : undefined,
+      )
+      return
+    }
+    if (!showsRefreshing) {
+      setHeldRefreshTiming(undefined)
+    }
+  }, [
+    refreshProgress,
+    showsRefreshing,
+    slot.refreshStartedAt,
+    slot.refreshTimeoutMs,
+  ])
   const displayedStatus =
     retainedResultStatus !== undefined && slot.result?.type === "dql"
       ? `${retainedResultStatus} Showing previous results.`
@@ -145,12 +190,18 @@ export const StatusNotification: React.FC<Props> = ({
           <Box gap="1rem" align="center">
             <Text color="contentPrimary">Refreshing...</Text>
             {cancelButton}
+            {displayedRefreshTiming !== undefined && (
+              <QueryElapsedTime
+                startedAt={displayedRefreshTiming.startedAt}
+                timeoutMs={displayedRefreshTiming.timeoutMs}
+              />
+            )}
           </Box>
         }
         type={NotificationType.LOADING}
       />
     )
-  } else if (type === "running") {
+  } else if (activeResult.type === "running") {
     body = (
       <Notification
         {...baseProps}
@@ -158,6 +209,13 @@ export const StatusNotification: React.FC<Props> = ({
           <Box gap="1rem" align="center">
             <Text color="contentPrimary">Running...</Text>
             {cancelButton}
+            {activeResult.startedAt !== undefined &&
+              activeResult.statementTimeoutMs !== undefined && (
+                <QueryElapsedTime
+                  startedAt={activeResult.startedAt}
+                  timeoutMs={activeResult.statementTimeoutMs}
+                />
+              )}
           </Box>
         }
         type={NotificationType.LOADING}
@@ -199,6 +257,7 @@ export const StatusNotification: React.FC<Props> = ({
           <Box gap="1rem" align="center">
             <Queue size={16} />
             <Text color="contentPrimary">Queued</Text>
+            {activeResult.waitingForSlot && cancelButton}
           </Box>
         }
         type={NotificationType.INFO}

@@ -25,6 +25,7 @@ import {
   type EditorContext,
 } from "../../../providers/EditorProvider"
 import { toast } from "../../../components/Toast"
+import { setDefaultQueryTimeoutMs } from "../../../utils/queryTimeout"
 import MonacoEditor from "."
 
 // jsdom cannot run Monaco: the editor is a stand-in that mounts with an empty
@@ -615,4 +616,196 @@ describe("MonacoEditor: Run all of a script", () => {
       "You are about to run all queries of this tab in a notebook. This action may modify or delete your data permanently.",
     )
   })
+})
+
+describe("MonacoEditor: query timeout", () => {
+  const execTimeoutHeaders: (string | undefined)[] = []
+
+  beforeEach(() => {
+    execTimeoutHeaders.length = 0
+    vi.stubGlobal("fetch", (input: RequestInfo | URL, init?: RequestInit) => {
+      if (requestUrl(input).pathname.endsWith("/exec")) {
+        const headers = (init?.headers ?? {}) as Record<string, string>
+        execTimeoutHeaders.push(headers["Statement-Timeout"])
+      }
+      return Promise.resolve(Response.json({ ddl: "OK" }))
+    })
+  })
+
+  const renderTabWith = async (value: string) => {
+    const scriptId = (await db.buffers.toArray())[0].id!
+    await db.buffers.update(scriptId, { value })
+    renderEditor()
+    await findHook("editor-ready")
+    await vi.waitFor(() => expect(editorActions).not.toHaveLength(0))
+  }
+
+  it("sends the editor default timeout with a query run from the editor", async () => {
+    // Given an editor default timeout of 5 minutes
+    setDefaultQueryTimeoutMs(300_000)
+    await renderTabWith("select 1")
+
+    // When the user runs the query
+    await act(async () => {
+      runEditorAction("Execute command")
+      await Promise.resolve()
+    })
+
+    // Then the request carries the timeout
+    await vi.waitFor(() => expect(execTimeoutHeaders).toEqual(["300000"]))
+  })
+
+  it("sends no timeout without an editor default", async () => {
+    // Given no editor default timeout
+    await renderTabWith("select 1")
+
+    // When the user runs the query
+    await act(async () => {
+      runEditorAction("Execute command")
+      await Promise.resolve()
+    })
+
+    // Then the server applies its own default
+    await vi.waitFor(() => expect(execTimeoutHeaders).toEqual([undefined]))
+  })
+
+  it("hands off selected queries without freezing the editor timeout", async () => {
+    // Given an editor default timeout of 5 minutes and two queries
+    setDefaultQueryTimeoutMs(300_000)
+    await renderTabWith("select 1;\nselect 2;")
+
+    // When the user runs both queries
+    await act(async () => {
+      mountedEditor.selectAll()
+      runEditorAction("Execute command")
+      await Promise.resolve()
+    })
+
+    // Then the notebook receives both statements, not a stale preference
+    await vi.waitFor(async () =>
+      expect(await openTabLabels()).toContain("Script – notebook"),
+    )
+    const notebook = (await db.buffers.toArray()).find(
+      (buffer) => buffer.label === "Script – notebook",
+    )!
+    await vi.waitFor(() =>
+      expect(editorContext.getActiveBufferId()).toBe(notebook.id),
+    )
+    const batch = editorContext.takeNotebookBatch(notebook.id!)
+    expect(batch?.cells.map(({ sql }) => sql)).toEqual(["select 1", "select 2"])
+    expect(batch).not.toHaveProperty("statementTimeoutMs")
+  })
+
+  it.each(["dql", "ddl"] as const)(
+    "retires the loading notification and commits %s outcome if Monaco unmounts right as a query resolves",
+    async (kind) => {
+      // Given a prior DQL result and a slow query whose HTTP 200 body finishes after unmount
+      const sql =
+        kind === "dql" ? "select 200 as new_val" : "create table t (x int)"
+      const store = createStore(rootReducer)
+      const scriptId = (await db.buffers.toArray())[0].id!
+      store.dispatch(
+        queryActions.setResult(
+          {
+            type: Type.DQL,
+            query: "select 100 as old_val",
+            columns: [{ name: "old_val", type: "INT" }],
+            dataset: [[100]],
+            count: 1,
+            error: undefined,
+            notice: undefined,
+            timings: {
+              compiler: 0,
+              authentication: 0,
+              count: 0,
+              execute: 0,
+              fetch: 0,
+            },
+          },
+          scriptId,
+        ),
+      )
+      const onSchema = vi.fn()
+      eventBus.subscribe(EventType.MSG_QUERY_SCHEMA, onSchema)
+      let resolveBody!: (text: string) => void
+      vi.stubGlobal("fetch", (input: RequestInfo | URL) => {
+        if (!requestUrl(input).pathname.endsWith("/exec")) {
+          return Promise.resolve(Response.json([]))
+        }
+        const bodyPromise = new Promise<string>((resolve) => {
+          resolveBody = resolve
+        })
+        return Promise.resolve({
+          ok: true,
+          status: 200,
+          headers: new Headers({ "content-type": "application/json" }),
+          text: () => bodyPromise,
+        } as unknown as Response)
+      })
+      await db.buffers.update(scriptId, { value: sql })
+      const view = renderEditor(store)
+      await findHook("editor-ready")
+      await vi.waitFor(() => expect(editorActions).not.toHaveLength(0))
+
+      vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] })
+      try {
+        // When the query passes 1s, Monaco unmounts, and the HTTP 200 body then resolves
+        act(() => {
+          runEditorAction("Execute command")
+        })
+        act(() => {
+          vi.advanceTimersByTime(1000)
+        })
+        expect(store.getState().query.activeNotification?.type).toBe(
+          NotificationType.LOADING,
+        )
+
+        view.unmount()
+        await act(async () => {
+          resolveBody(
+            JSON.stringify(
+              kind === "dql"
+                ? {
+                    query: sql,
+                    columns: [{ name: "new_val", type: "INT" }],
+                    dataset: [[200]],
+                    count: 1,
+                    timings: {
+                      compiler: 0,
+                      authentication: 0,
+                      count: 0,
+                      execute: 0,
+                      fetch: 0,
+                    },
+                  }
+                : { ddl: "OK" },
+            ),
+          )
+          await Promise.resolve()
+        })
+
+        // Then the shared Log, Result store, and schema event reflect the completed query
+        expect(store.getState().query.activeNotification?.type).toBe(
+          NotificationType.SUCCESS,
+        )
+        expect(store.getState().query.resultSource?.bufferId).toBe(scriptId)
+        if (kind === "dql") {
+          expect(store.getState().query.result).toMatchObject({
+            type: Type.DQL,
+            query: sql,
+            dataset: [[200]],
+          })
+          expect(onSchema).not.toHaveBeenCalled()
+        } else {
+          expect(store.getState().query.result).toMatchObject({
+            type: Type.DDL,
+          })
+          expect(onSchema).toHaveBeenCalledTimes(1)
+        }
+      } finally {
+        eventBus.unsubscribe(EventType.MSG_QUERY_SCHEMA, onSchema)
+        vi.useRealTimers()
+      }
+    },
+  )
 })

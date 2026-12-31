@@ -24,15 +24,20 @@
 
 import { StoreKey } from "./types"
 
-export const getValue = (key: StoreKey) => localStorage.getItem(key) ?? ""
+export const getValue = (key: StoreKey) =>
+  typeof localStorage !== "undefined" &&
+  typeof localStorage.getItem === "function"
+    ? (localStorage.getItem(key) ?? "")
+    : ""
 
 const announceSettingsChange = (key: StoreKey) => {
   if (
-    key === StoreKey.AI_ASSISTANT_SETTINGS &&
+    (key === StoreKey.AI_ASSISTANT_SETTINGS ||
+      key === StoreKey.QUERY_TIMEOUT_MS) &&
     typeof window !== "undefined" &&
     typeof window.dispatchEvent === "function"
   )
-    window.dispatchEvent(new Event(StoreKey.AI_ASSISTANT_SETTINGS))
+    window.dispatchEvent(new Event(key))
 }
 
 export const setValue = (key: StoreKey, value: string) => {
@@ -45,19 +50,25 @@ export const removeValue = (key: StoreKey) => {
   announceSettingsChange(key)
 }
 
-export const onAiAssistantSettingsChanged = (listener: () => void) => {
+const onSettingChanged = (key: StoreKey, listener: () => void) => {
   if (
     typeof window === "undefined" ||
     typeof window.addEventListener !== "function"
   )
     return () => undefined
-  window.addEventListener(StoreKey.AI_ASSISTANT_SETTINGS, listener)
+  window.addEventListener(key, listener)
   const onStorage = (event: StorageEvent) => {
-    if (!event.key || event.key === StoreKey.AI_ASSISTANT_SETTINGS) listener()
+    if (!event.key || event.key === key) listener()
   }
   window.addEventListener("storage", onStorage)
   return () => {
-    window.removeEventListener(StoreKey.AI_ASSISTANT_SETTINGS, listener)
+    window.removeEventListener(key, listener)
     window.removeEventListener("storage", onStorage)
   }
 }
+
+export const onAiAssistantSettingsChanged = (listener: () => void) =>
+  onSettingChanged(StoreKey.AI_ASSISTANT_SETTINGS, listener)
+
+export const onQueryTimeoutChanged = (listener: () => void) =>
+  onSettingChanged(StoreKey.QUERY_TIMEOUT_MS, listener)

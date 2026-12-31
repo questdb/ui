@@ -7,7 +7,7 @@ import type { editor } from "monaco-editor"
 import { useNotebookTransfer } from "../../../hooks/useNotebookTransfer"
 import React, { useContext, useEffect, useRef, useState } from "react"
 import type { ReactNode } from "react"
-import { useDispatch, useSelector } from "react-redux"
+import { useDispatch, useSelector, useStore } from "react-redux"
 import styled, { useTheme } from "styled-components"
 import type { ExecutionInfo } from ".."
 import {
@@ -38,7 +38,7 @@ import { actions, selectors } from "../../../store"
 import { RunningType } from "../../../store/Query/types"
 import { MAX_CELL_LINES, MAX_NOTEBOOK_CELLS } from "../../../store/notebook"
 import type { NotificationShape } from "../../../store/Query/types"
-import { NotificationType } from "../../../types"
+import { NotificationType, type StoreShape } from "../../../types"
 import type { ErrorResult } from "../../../utils"
 import { color } from "../../../utils"
 import { getMonacoThemeName } from "../../../utils/monacoInit"
@@ -102,6 +102,12 @@ import { SharedSqlConfirmationDialog } from "../SharedSqlConfirmationDialog"
 import { type SharedSqlConfirmation, validateSharedSql } from "../sharedSql"
 import { NotebookActionIcon } from "../../Result/ResultToolbarAction"
 import { QueryDropdown } from "./QueryDropdown"
+import { QueryElapsedTime } from "../../../components/QueryElapsedTime"
+import {
+  getDefaultQueryTimeoutMs,
+  resolveStatementTimeoutMs,
+  type QueryTimeoutOverride,
+} from "../../../utils/queryTimeout"
 import {
   createGlyphWidget,
   createGlyphWidgetId,
@@ -330,6 +336,7 @@ const MonacoEditor = ({
   const editorQueryIdRef = useRef<QuestDB.QueryId | null>(null)
   const scriptQueryKeyRef = useRef<QueryKey | null>(null)
   const dispatch = useDispatch()
+  const store = useStore<StoreShape>()
   const running = useSelector(selectors.query.getRunning)
   const tables = useSelector(selectors.query.getTables)
   const activeNotification = useSelector(selectors.query.getActiveNotification)
@@ -345,6 +352,7 @@ const MonacoEditor = ({
   const pendingQueryRequestRef = useRef<{
     request: Request
     resultSource?: { bufferId?: number }
+    timeoutOverride?: QueryTimeoutOverride
   }>(undefined)
   const queriesToRunRef = useRef<Request[]>([])
   const scriptStopRef = useRef(false)
@@ -574,6 +582,14 @@ const MonacoEditor = ({
     runQueryAction(query, RunningType.QUERY, preserveSelection)
   }
 
+  const handleRunQueryWithTimeout = (
+    query: Request,
+    timeoutOverride: QueryTimeoutOverride,
+  ) => {
+    setDropdownOpen(false)
+    runQueryAction(query, RunningType.QUERY, false, timeoutOverride)
+  }
+
   const handleExplainQuery = (query: Request) => {
     void trackEvent(ConsoleEvent.EDITOR_GLYPH_CONTEXT_QUERY_PLAN)
     setDropdownOpen(false)
@@ -699,6 +715,7 @@ const MonacoEditor = ({
     query: Request,
     type: RunningType.QUERY | RunningType.EXPLAIN,
     preserveSelection = false,
+    timeoutOverride?: QueryTimeoutOverride,
   ) => {
     const editor = editorRef.current
     const model = editor?.getModel()
@@ -741,7 +758,7 @@ const MonacoEditor = ({
           )
           return
         }
-        pendingQueryRequestRef.current = { request: query }
+        pendingQueryRequestRef.current = { request: query, timeoutOverride }
         if (!preserveSelection) {
           setCursorBeforeRunning(query)
         }
@@ -1594,6 +1611,8 @@ const MonacoEditor = ({
       validationTimeoutRef.current = null
     }
 
+    const statementTimeoutMs = getDefaultQueryTimeoutMs()
+    const startedAt = Date.now()
     dispatch(
       actions.query.setActiveNotification({
         type: NotificationType.LOADING,
@@ -1607,6 +1626,12 @@ const MonacoEditor = ({
                 : effectiveQueryText}
               &quot;
             </Text>
+            {statementTimeoutMs !== undefined && (
+              <QueryElapsedTime
+                startedAt={startedAt}
+                timeoutMs={statementTimeoutMs}
+              />
+            )}
           </Box>
         ),
         createdAt: new Date(),
@@ -1619,6 +1644,7 @@ const MonacoEditor = ({
           limit: "0,1000",
           explain: true,
           cancellable: true,
+          statementTimeoutMs,
         })
       editorQueryIdRef.current = scriptQueryId
 
@@ -2158,6 +2184,14 @@ const MonacoEditor = ({
         if (isRunningExplain) {
           queryToRun = `EXPLAIN ${originalQueryText}`
         }
+        const statementTimeoutMs = isRunningExplain
+          ? undefined
+          : resolveStatementTimeoutMs(
+              captured?.timeoutOverride,
+              getDefaultQueryTimeoutMs(),
+            )
+        const runStartedAt = Date.now()
+        let loadingAt: Date | undefined
 
         // give the notification a slight delay to prevent flashing for fast queries
         notificationTimeoutRef.current = window.setTimeout(() => {
@@ -2167,10 +2201,12 @@ const MonacoEditor = ({
             requestRef.current &&
             editor
           ) {
+            loadingAt = new Date()
             dispatch(
               actions.query.addNotification(
                 {
                   type: NotificationType.LOADING,
+                  createdAt: loadingAt,
                   query: inflightQueryRef.current?.queryKey ?? parentQueryKey,
                   isExplain: isRunningExplain,
                   content: (
@@ -2182,6 +2218,12 @@ const MonacoEditor = ({
                       >
                         <Stop size="18px" />
                       </CancelButton>
+                      {statementTimeoutMs !== undefined && (
+                        <QueryElapsedTime
+                          startedAt={runStartedAt}
+                          timeoutMs={statementTimeoutMs}
+                        />
+                      )}
                     </Box>
                   ),
                   sideContent: <QueryInNotification query={queryToRun} />,
@@ -2223,12 +2265,69 @@ const MonacoEditor = ({
             ? inflightQuery
             : null
 
+        const retiredLoadingTarget = (currentQueryKey: QueryKey) => {
+          const state = store.getState().query
+          const latest =
+            outputBufferId === undefined
+              ? state.activeNotification
+              : state.queryNotifications[outputBufferId]?.[currentQueryKey]
+                  ?.latest
+          if (!loadingAt || latest?.createdAt !== loadingAt) return null
+          return {
+            updateActiveNotification:
+              state.activeNotification?.createdAt === loadingAt,
+          }
+        }
+
+        const buildSuccessNotification = (
+          result: QuestDB.QueryRawResult,
+          currentQueryKey: QueryKey,
+          updateActiveNotification?: boolean,
+        ) => {
+          if (result.type === QuestDB.Type.DQL) {
+            return {
+              query: currentQueryKey,
+              isExplain: isRunningExplain,
+              jitCompiled: result.explain?.jitCompiled ?? false,
+              content: (
+                <QueryResult {...result.timings} rowCount={result.count} />
+              ),
+              sideContent: <QueryInNotification query={queryToRun} />,
+              updateActiveNotification,
+            }
+          }
+          if (result.type === QuestDB.Type.NOTICE) {
+            return {
+              query: currentQueryKey,
+              isExplain: isRunningExplain,
+              content: (
+                <Text color="contentPrimary" ellipsis title={queryToRun}>
+                  {result.notice}
+                  {queryToRun !== undefined &&
+                    queryToRun !== "" &&
+                    `: ${queryToRun}`}
+                </Text>
+              ),
+              sideContent: <QueryInNotification query={queryToRun} />,
+              type: NotificationType.NOTICE,
+              updateActiveNotification,
+            }
+          }
+          return {
+            query: currentQueryKey,
+            isExplain: isRunningExplain,
+            content: <QueryInNotification query={queryToRun} />,
+            updateActiveNotification,
+          }
+        }
+
         const { promise: queryPromise, queryId } = quest.queryRaw(
           normalizeQueryText(queryToRun),
           {
             limit: "0,1000",
             explain: true,
             cancellable: true,
+            statementTimeoutMs,
           },
         )
         editorQueryIdRef.current = queryId
@@ -2236,7 +2335,44 @@ const MonacoEditor = ({
         void queryPromise
           .then((result) => {
             const { inflightQuery, currentQueryKey } = settleExecution()
-            if (!editorRef.current) return
+            if (!editorRef.current) {
+              const target = retiredLoadingTarget(currentQueryKey)
+              if (!target) return
+              const targetBufferIdStr = targetBufferId.toString()
+              if (executionRefs.current[targetBufferIdStr]) {
+                delete executionRefs.current[targetBufferIdStr][currentQueryKey]
+                if (
+                  Object.keys(executionRefs.current[targetBufferIdStr])
+                    .length === 0
+                ) {
+                  cleanupExecutionRefs(targetBufferId)
+                }
+              }
+              if (target.updateActiveNotification) {
+                if (result.type === QuestDB.Type.DQL && !isRunningExplain) {
+                  dispatch(actions.query.recordQueryExecution(result.query))
+                }
+                dispatch(actions.query.setResult(result, outputBufferId))
+              }
+              dispatch(
+                actions.query.addNotification(
+                  buildSuccessNotification(
+                    result,
+                    currentQueryKey,
+                    target.updateActiveNotification,
+                  ),
+                  outputBufferId,
+                ),
+              )
+              if (
+                result.type === QuestDB.Type.DDL ||
+                result.type === QuestDB.Type.DML ||
+                result.type === QuestDB.Type.NOTICE
+              ) {
+                eventBus.publish(EventType.MSG_QUERY_SCHEMA)
+              }
+              return
+            }
 
             const targetBufferIdStr = targetBufferId.toString()
             if (executionRefs.current[targetBufferIdStr]) {
@@ -2273,38 +2409,12 @@ const MonacoEditor = ({
 
             if (
               result.type === QuestDB.Type.DDL ||
-              result.type === QuestDB.Type.DML
+              result.type === QuestDB.Type.DML ||
+              result.type === QuestDB.Type.NOTICE
             ) {
               dispatch(
                 actions.query.addNotification(
-                  {
-                    query: currentQueryKey,
-                    isExplain: isRunningExplain,
-                    content: <QueryInNotification query={queryToRun} />,
-                  },
-                  outputBufferId,
-                ),
-              )
-              eventBus.publish(EventType.MSG_QUERY_SCHEMA)
-            }
-
-            if (result.type === QuestDB.Type.NOTICE) {
-              dispatch(
-                actions.query.addNotification(
-                  {
-                    query: currentQueryKey,
-                    isExplain: isRunningExplain,
-                    content: (
-                      <Text color="contentPrimary" ellipsis title={queryToRun}>
-                        {result.notice}
-                        {queryToRun !== undefined &&
-                          queryToRun !== "" &&
-                          `: ${queryToRun}`}
-                      </Text>
-                    ),
-                    sideContent: <QueryInNotification query={queryToRun} />,
-                    type: NotificationType.NOTICE,
-                  },
+                  buildSuccessNotification(result, currentQueryKey),
                   outputBufferId,
                 ),
               )
@@ -2315,18 +2425,7 @@ const MonacoEditor = ({
               setLastExecutedQuery(queryToRun)
               dispatch(
                 actions.query.addNotification(
-                  {
-                    query: currentQueryKey,
-                    isExplain: isRunningExplain,
-                    jitCompiled: result.explain?.jitCompiled ?? false,
-                    content: (
-                      <QueryResult
-                        {...result.timings}
-                        rowCount={result.count}
-                      />
-                    ),
-                    sideContent: <QueryInNotification query={queryToRun} />,
-                  },
+                  buildSuccessNotification(result, currentQueryKey),
                   outputBufferId,
                 ),
               )
@@ -2361,6 +2460,7 @@ const MonacoEditor = ({
               return
             }
 
+            let updateActiveNotification = true
             if (editorRef?.current && monacoRef?.current) {
               const model = editorRef.current.getModel()
               const anchoredQuery = getAnchoredInflightQuery(
@@ -2442,20 +2542,27 @@ const MonacoEditor = ({
                   })
                 }
               }
-
-              dispatch(
-                actions.query.addNotification(
-                  {
-                    query: currentQueryKey,
-                    isExplain: isRunningExplain,
-                    content: <Text color="statusDanger">{error.error}</Text>,
-                    sideContent: <QueryInNotification query={queryToRun} />,
-                    type: NotificationType.ERROR,
-                  },
-                  outputBufferId,
-                ),
-              )
+            } else {
+              // Switching to a notebook unmounts Monaco before the abort
+              // settles. Retire only this run's loading entry in the shared Log.
+              const target = retiredLoadingTarget(currentQueryKey)
+              if (!target) return
+              updateActiveNotification = target.updateActiveNotification
             }
+
+            dispatch(
+              actions.query.addNotification(
+                {
+                  query: currentQueryKey,
+                  isExplain: isRunningExplain,
+                  content: <Text color="statusDanger">{error.error}</Text>,
+                  sideContent: <QueryInNotification query={queryToRun} />,
+                  type: NotificationType.ERROR,
+                  updateActiveNotification,
+                },
+                outputBufferId,
+              ),
+            )
           })
           .finally(() => {
             if (isCurrentRun()) {
@@ -2711,6 +2818,7 @@ const MonacoEditor = ({
         isContextMenuRef={isContextMenuDropdownRef}
         isAIDropdownRef={isAIDropdownRef}
         onRunQuery={handleRunQuery}
+        onRunQueryWithTimeout={handleRunQueryWithTimeout}
         onExplainQuery={handleExplainQuery}
         onCopyQueryLink={handleCopyQueryLink}
         onAskAIRef={handleAskAIRef}

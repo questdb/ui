@@ -121,6 +121,10 @@ export type ErrorQueryResult = SessionFailure & {
 export type TransientQueryResult = {
   type: "running" | "queued"
   query: string
+  // Unlike a later statement in a script, a limiter waiter can be stopped.
+  waitingForSlot?: true
+  startedAt?: number
+  statementTimeoutMs?: number
 }
 
 export type CancelReason = "user" | "priorFailure"

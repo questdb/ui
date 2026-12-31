@@ -131,7 +131,11 @@ export type NoticeResult = RawNoticeResult & {
 }
 
 export type QueryRawResult =
-  | (Omit<RawDqlResult, "ddl" | "dml"> & { type: Type.DQL })
+  | (Omit<RawDqlResult, "ddl" | "dml"> & {
+      type: Type.DQL
+      // Local request metadata for subsequent pages of the same result.
+      statementTimeoutMs?: number
+    })
   | DmlResult
   | DdlResult
   | ErrorResult
@@ -393,6 +397,8 @@ export type Options = {
    * Never sent on the wire.
    */
   background?: boolean
+  /** Sent as the Statement-Timeout header, not as a query parameter. */
+  statementTimeoutMs?: number
 }
 
 // In-process lifecycle hooks are not SQL wire parameters.

@@ -16,7 +16,12 @@ import type { RunCellSummary } from "./notebookController"
 import { NotebookToolError } from "./notebookToolError"
 import { enqueueBufferTask } from "./notebookBufferQueue"
 import { emitAgentEdit } from "./agentActivity"
-import { executeSingleRaw, type QueryExecResult } from "../executeSingleRaw"
+import {
+  executeSingleRaw,
+  type ExecuteSingleOptions,
+  type QueryExecResult,
+} from "../executeSingleRaw"
+import { getDefaultQueryTimeoutOptions } from "../queryTimeout"
 import { getQueriesFromText } from "../../scenes/Editor/Monaco/utils"
 import { createValidateWithGlobals } from "../../scenes/Editor/Notebook/declareUtils"
 import {
@@ -258,9 +263,17 @@ const executeInSession = (
   query: string,
   variables: NotebookVariable[] | undefined,
   signal: AbortSignal,
+  options: ExecuteSingleOptions,
 ): Promise<QueryExecResult> =>
   session.isCurrent()
-    ? executeSingleRaw(quest, query, variables, signal, NOTEBOOK_ROW_CAP)
+    ? executeSingleRaw(
+        quest,
+        query,
+        variables,
+        signal,
+        NOTEBOOK_ROW_CAP,
+        options,
+      )
     : Promise.resolve({
         type: "error",
         query,
@@ -309,6 +322,7 @@ const executeCellQueries = async (args: {
   }
 
   const isScript = queries.length > 1
+  const runOptions = getDefaultQueryTimeoutOptions()
   const startTime = Date.now()
   const results: SingleQueryResult[] = isScript
     ? buildInitialScriptResults(queries)
@@ -335,6 +349,7 @@ const executeCellQueries = async (args: {
         queries[i],
         variables,
         runAbort.signal,
+        runOptions,
       )
       if (exec.type === "ddl" || exec.type === "dml") {
         eventBus.publish(EventType.MSG_QUERY_SCHEMA)
@@ -404,6 +419,7 @@ const executeCellQueriesParallel = async (args: {
     else abortSignal.addEventListener("abort", onAbort, { once: true })
   }
 
+  const runOptions = getDefaultQueryTimeoutOptions()
   const startTime = Date.now()
   const results: SingleQueryResult[] = buildInitialScriptResults(queries)
   let successCount = 0
@@ -432,6 +448,7 @@ const executeCellQueriesParallel = async (args: {
                 query,
                 variables,
                 runAbort.signal,
+                runOptions,
               ),
             runAbort.signal,
           )

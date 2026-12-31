@@ -4,6 +4,7 @@ import {
   sessionFailureOf,
   type SessionFailure,
 } from "../../modules/OAuth2/session"
+import { getDefaultQueryTimeoutMs } from "../queryTimeout"
 
 export const RUN_QUERY_DEFAULT_LIMIT = 100
 export const RUN_QUERY_MAX_LIMIT = 10_000
@@ -106,9 +107,11 @@ export const mapQueryRawToResult = async (
     if (signal?.aborted) {
       return { type: "error", error: "Query aborted before execution." }
     }
+    const statementTimeoutMs = getDefaultQueryTimeoutMs()
     const { promise, queryId } = questClient.queryRaw(sql, {
       limit: `0,${limit}`,
       cancellable: true,
+      ...(statementTimeoutMs !== undefined ? { statementTimeoutMs } : {}),
     })
     if (signal) {
       const onAbort = () => questClient.abort(queryId)

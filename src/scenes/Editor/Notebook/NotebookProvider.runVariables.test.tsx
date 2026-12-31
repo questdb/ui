@@ -16,6 +16,7 @@ import { useCellRefresh } from "./cellRefresh/CellRefreshContext"
 import {
   NotebookProvider,
   useNotebookActions,
+  useNotebookState,
   type NotebookActions,
 } from "./NotebookProvider"
 
@@ -47,11 +48,15 @@ vi.mock("./useNotebookPersistence", () => ({
 
 const BUFFER_ID = 9071
 
-const probe: { actions?: NotebookActions; engine?: CellRefreshEngine | null } =
-  {}
+const probe: {
+  actions?: NotebookActions
+  engine?: CellRefreshEngine | null
+  result?: CellResult | null
+} = {}
 
 const Probe = () => {
   probe.actions = useNotebookActions()
+  probe.result = useNotebookState().cells[0]?.result
   probe.engine = useCellRefresh()
   return null
 }
@@ -233,6 +238,38 @@ beforeEach(() => {
 })
 
 describe("NotebookProvider run variables", () => {
+  it("starts a statement's clock only after the limiter admits it", async () => {
+    // Given more reads than the limiter can send at once
+    mountCell(pastLimiter)
+    const last = () => probe.result?.results[MAX_ACTIVE_STATEMENT_REQUESTS]
+    let ended = false
+    await act(async () => {
+      void probe.actions?.runCell("c").then(() => (ended = true))
+      await flushMicrotasks()
+    })
+    await waitFor(() =>
+      expect(server.sent).toHaveLength(MAX_ACTIVE_STATEMENT_REQUESTS),
+    )
+
+    // When the last statement is still queued, then a slot opens
+    const waiting = last()
+    await answerHeldQueries()
+    await waitFor(() => expect(server.sent).toHaveLength(pastLimiter.length))
+    const running = last()
+    await finishRun(() => ended)
+
+    // Then only the admitted statement has a start time
+    expect(waiting).toEqual({
+      type: "queued",
+      waitingForSlot: true,
+      query: pastLimiter[MAX_ACTIVE_STATEMENT_REQUESTS],
+    })
+    expect(running?.type).toBe("running")
+    expect(running?.type === "running" && running.startedAt).toBeTypeOf(
+      "number",
+    )
+  })
+
   it.each(multiStatementRuns)(
     "sends every statement of $name with the variables read at its start",
     async ({ statements, cell, sentBeforeChange, start }) => {

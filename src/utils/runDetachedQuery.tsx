@@ -20,6 +20,7 @@ import {
   isSessionEnded,
   sessionEndedQueryMessage,
 } from "../modules/OAuth2/session"
+import { getDefaultQueryTimeoutMs } from "./queryTimeout"
 
 export type RunDetachedQueryConfig = {
   normalizedSQL: string
@@ -33,6 +34,7 @@ export type RunDetachedQueryConfig = {
   onSettled?: () => void
   // The tab the query was run from; its result belongs to that tab.
   sourceBufferId?: number
+  statementTimeoutMs?: number
 }
 
 export async function runDetachedQuery(
@@ -48,10 +50,16 @@ export async function runDetachedQuery(
     releaseExecution,
   } = config
 
+  const statementTimeoutMs =
+    "statementTimeoutMs" in config
+      ? config.statementTimeoutMs
+      : getDefaultQueryTimeoutMs()
+
   const { promise, queryId } = quest.queryRaw(normalizedSQL, {
     limit: "0,1000",
     explain: true,
     cancellable: true,
+    statementTimeoutMs,
   })
   config.onQueryStarted?.(queryId)
 

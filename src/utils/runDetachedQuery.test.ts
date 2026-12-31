@@ -8,6 +8,7 @@ import type { QueryAction } from "../store/Query/types"
 import { NotificationType, QueryAT } from "../store/Query/types"
 import * as QuestDB from "./questdb"
 import { SESSION_ENDED_MESSAGE } from "../modules/OAuth2/session"
+import { setDefaultQueryTimeoutMs } from "./queryTimeout"
 
 vi.mock("../components", () => ({ Text: "span" }))
 vi.mock("../scenes/Editor/Monaco/query-in-notification", () => ({
@@ -108,5 +109,41 @@ describe("runDetachedQuery result source", () => {
       payload: result,
       source: { bufferId: 7 },
     })
+  })
+
+  it("forwards the saved query timeout to quest.queryRaw", async () => {
+    // Given a saved 5 minute default timeout
+    const store = new Map<string, string>()
+    vi.stubGlobal("localStorage", {
+      getItem: (k: string) => store.get(k) ?? null,
+      setItem: (k: string, v: string) => store.set(k, v),
+      removeItem: (k: string) => store.delete(k),
+    })
+    setDefaultQueryTimeoutMs(300_000)
+    const queryRaw = vi.fn(() => ({
+      queryId: 1,
+      promise: Promise.resolve({ type: QuestDB.Type.DDL }),
+    }))
+    try {
+      // When a detached query runs without an explicit timeout override
+      await runDetachedQuery({
+        normalizedSQL: "select 1",
+        queryKey: "select 1@0-0",
+        namespaceKey: "conversation",
+        quest: { queryRaw } as unknown as Client,
+        dispatch: vi.fn() as Dispatch<QueryAction>,
+        executionRefs: { current: {} } as React.MutableRefObject<ExecutionRefs>,
+        releaseExecution: vi.fn(),
+      })
+
+      // Then quest.queryRaw receives the saved timeout
+      expect(queryRaw).toHaveBeenCalledWith(
+        "select 1",
+        expect.objectContaining({ statementTimeoutMs: 300_000 }),
+      )
+    } finally {
+      setDefaultQueryTimeoutMs(undefined)
+      vi.unstubAllGlobals()
+    }
   })
 })

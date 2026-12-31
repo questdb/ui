@@ -30,6 +30,7 @@ import {
   createRequestLimiter,
   MAX_ACTIVE_STATEMENT_REQUESTS,
 } from "../../../../utils/questdb/requestLimiter"
+import { setDefaultQueryTimeoutMs } from "../../../../utils/queryTimeout"
 import { clearStatementClassCache } from "../../../../utils/tools/permissions"
 import { createTransferCells } from "../../../../utils/notebooks/notebookTransfer"
 import { deriveStatementFrame, statementKeysFor } from "../statementIdentity"
@@ -2240,6 +2241,7 @@ describe("CellRefreshEngine", () => {
       classifiedKey: null,
       slotFetching: new Set<string>(),
       manualGridRefresh: false,
+      slotRefreshTiming: new Map(),
       slotErrors: new Map<string, string>(),
       cancelledSlots: new Set<string>(),
       slotVerifiedAt: new Map<string, number>(),
@@ -3663,6 +3665,68 @@ describe("CellRefreshEngine", () => {
         [true, 0],
         [false, 0],
       ])
+    })
+
+    it("records start time and configured timeout on manual grid refresh admission", async () => {
+      // Given a settled grid cell and a saved 30 minute query timeout
+      vi.setSystemTime(12_000)
+      const store = new Map<string, string>()
+      vi.stubGlobal("localStorage", {
+        getItem: (k: string) => store.get(k) ?? null,
+        setItem: (k: string, v: string) => store.set(k, v),
+        removeItem: (k: string) => store.delete(k),
+      })
+      const sql = "select 1"
+      const [key] = statementKeysFor([sql])
+      const cell = gridCell("g1", sql, [sql], false)
+      syncOnScreen([cell])
+      await flushAsync()
+
+      let finish!: (result: QueryExecResult) => void
+      deps.executeSingle.mockImplementationOnce(
+        () =>
+          new Promise<QueryExecResult>((resolve) => {
+            finish = resolve
+          }),
+      )
+      const executorSpy = vi.spyOn(deps, "executorForRun")
+      setDefaultQueryTimeoutMs(1_800_000)
+      try {
+        // When the user triggers a manual refresh
+        const round = engine.refresh("g1")
+        await flushAsync()
+
+        // Then the round passes the timeout to executorForRun and records slot timing
+        expect(executorSpy).toHaveBeenCalledWith({
+          statementTimeoutMs: 1_800_000,
+        })
+        expect(engine.getState("g1")?.slotRefreshTiming.get(key)).toEqual({
+          startedAt: 12_000,
+          statementTimeoutMs: 1_800_000,
+        })
+
+        // When the query finishes, the live timing entry clears
+        finish(dqlResult(sql))
+        await round
+        expect(engine.getState("g1")?.slotRefreshTiming.size).toBe(0)
+
+        // When refreshing without a saved timeout, no live timing entry is recorded
+        setDefaultQueryTimeoutMs(undefined)
+        deps.executeSingle.mockImplementationOnce(
+          () =>
+            new Promise<QueryExecResult>((resolve) => {
+              finish = resolve
+            }),
+        )
+        const defaultRound = engine.refresh("g1")
+        await flushAsync()
+        expect(engine.getState("g1")?.slotRefreshTiming.size).toBe(0)
+        finish(dqlResult(sql))
+        await defaultRound
+      } finally {
+        setDefaultQueryTimeoutMs(undefined)
+        vi.unstubAllGlobals()
+      }
     })
 
     it("commits again when a tick returns changed rows", async () => {

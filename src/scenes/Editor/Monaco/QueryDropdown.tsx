@@ -5,6 +5,12 @@ import { LinkSimpleIcon } from "@phosphor-icons/react"
 import { DropdownMenu } from "../../../components/DropdownMenu"
 import { PlayFilled } from "../../../components/icons/play-filled"
 import { AISparkle } from "../../../components/AISparkle"
+import { RunWithTimeoutMenu } from "../../../components/RunWithTimeoutMenu"
+import {
+  SERVER_DEFAULT_TIMEOUT,
+  useDefaultQueryTimeoutMs,
+  type QueryTimeoutOverride,
+} from "../../../utils/queryTimeout"
 import type { Request } from "./utils"
 import {
   extractFullQueryText,
@@ -22,6 +28,11 @@ const HiddenTrigger = styled.div<{ style?: { top: string; left: string } }>`
   z-index: 9998;
 `
 
+const QueryMenu = styled(DropdownMenu.Content)`
+  max-height: var(--radix-dropdown-menu-content-available-height);
+  overflow-y: auto;
+`
+
 type QueryDropdownProps = {
   open: boolean
   onOpenChange: (open: boolean) => void
@@ -30,6 +41,7 @@ type QueryDropdownProps = {
   isContextMenuRef: React.MutableRefObject<boolean>
   isAIDropdownRef: React.MutableRefObject<boolean>
   onRunQuery: (query: Request) => void
+  onRunQueryWithTimeout: (query: Request, timeout: QueryTimeoutOverride) => void
   onExplainQuery: (query: Request) => void
   onCopyQueryLink: (query: Request) => void
   onAskAIRef: React.MutableRefObject<(query?: Request) => void>
@@ -43,23 +55,79 @@ export const QueryDropdown: React.FC<QueryDropdownProps> = ({
   isContextMenuRef,
   isAIDropdownRef,
   onRunQuery,
+  onRunQueryWithTimeout,
   onExplainQuery,
   onCopyQueryLink,
   onAskAIRef,
 }) => {
   const theme = useTheme()
-  const handleOpenChange = (isOpen: boolean) => {
-    onOpenChange(isOpen)
-  }
+  const hasDefaultQueryTimeout = useDefaultQueryTimeoutMs() !== undefined
 
-  const isExplainDisabled = (query: Request) => {
-    if (!query) return false
-    const queryText = query.selection ? query.selection.queryText : query.query
-    return queryText.startsWith("EXPLAIN") || queryText.startsWith("explain")
+  const queries = queriesRef.current
+  const multiple = queries.length > 1
+  const contextMenu = isContextMenuRef.current
+  const grouped = contextMenu && queries.length > 2
+
+  const queryActions = (query: Request, index: number) => {
+    const suffix = multiple ? `-${index}` : ""
+    const text = extractQueryTextToRun(query)
+    const sql = query.selection?.queryText ?? query.query
+    return (
+      <>
+        <DropdownMenu.Item
+          onClick={() => onRunQuery(query)}
+          data-hook={`dropdown-item-run-query${suffix}`}
+          icon={<PlayFilled size={16} color={theme.color.editorRun} />}
+        >
+          {grouped ? "Run" : `Run ${text}`}
+        </DropdownMenu.Item>
+        {(!multiple || contextMenu) && (
+          <>
+            <RunWithTimeoutMenu
+              label={
+                multiple && !grouped
+                  ? `Run ${text} with timeout`
+                  : "Run with timeout"
+              }
+              onRun={(ms) => onRunQueryWithTimeout(query, ms)}
+              onRunWithServerDefault={
+                hasDefaultQueryTimeout
+                  ? () => onRunQueryWithTimeout(query, SERVER_DEFAULT_TIMEOUT)
+                  : undefined
+              }
+              dataHook={`dropdown-item-run-with-timeout${suffix}`}
+            />
+            <DropdownMenu.Item
+              disabled={sql.startsWith("EXPLAIN") || sql.startsWith("explain")}
+              onClick={() => onExplainQuery(query)}
+              data-hook={
+                multiple
+                  ? `dropdown-item-explain-query${suffix}`
+                  : "dropdown-item-get-query-plan"
+              }
+              icon={<Information size={16} />}
+            >
+              {grouped ? "Get query plan" : `Get query plan for ${text}`}
+            </DropdownMenu.Item>
+            <DropdownMenu.Item
+              onClick={() => onCopyQueryLink(query)}
+              data-hook={`dropdown-item-copy-query-link${suffix}`}
+              icon={<LinkSimpleIcon size={16} />}
+            >
+              {grouped
+                ? query.selection
+                  ? "Copy link to full query"
+                  : "Copy link"
+                : `Copy link to ${extractFullQueryText(query)}`}
+            </DropdownMenu.Item>
+          </>
+        )}
+      </>
+    )
   }
 
   return (
-    <DropdownMenu.Root open={open} onOpenChange={handleOpenChange}>
+    <DropdownMenu.Root open={open} onOpenChange={onOpenChange}>
       <DropdownMenu.Trigger asChild>
         <HiddenTrigger
           style={{
@@ -69,96 +137,50 @@ export const QueryDropdown: React.FC<QueryDropdownProps> = ({
         />
       </DropdownMenu.Trigger>
       <DropdownMenu.Portal>
-        <DropdownMenu.Content>
-          {isAIDropdownRef.current
-            ? // AI dropdown - show "Ask AI about query X" options
-              queriesRef.current.map((query, index) => (
+        <QueryMenu collisionPadding={8}>
+          {queries.map((query, index) => {
+            const key = `${query.row}:${query.column}:${index}`
+            if (isAIDropdownRef.current) {
+              return (
                 <DropdownMenu.Item
-                  // eslint-disable-next-line react/no-array-index-key
-                  key={`ask-ai-${query.query}-${index}`}
+                  key={key}
                   onClick={() => onAskAIRef.current(query)}
                   data-hook={`dropdown-item-ask-ai-${index}`}
                   icon={<AISparkle size={16} variant="filled" />}
                 >
                   Ask AI about {extractQueryTextToRun(query)}
                 </DropdownMenu.Item>
-              ))
-            : queriesRef.current.length > 1
-              ? // Multiple queries - show options for each
-                queriesRef.current
-                  .map((query, index) => {
-                    const items = [
-                      <DropdownMenu.Item
-                        // eslint-disable-next-line react/no-array-index-key
-                        key={`run-${query.query}-${index}`}
-                        onClick={() => onRunQuery(query)}
-                        data-hook={`dropdown-item-run-query-${index}`}
-                        icon={
-                          <PlayFilled size={16} color={theme.color.editorRun} />
-                        }
-                      >
-                        Run {extractQueryTextToRun(query)}
-                      </DropdownMenu.Item>,
-                    ]
-
-                    if (isContextMenuRef.current) {
-                      items.push(
-                        <DropdownMenu.Item
-                          // eslint-disable-next-line react/no-array-index-key
-                          key={`explain-${query.query}-${index}`}
-                          disabled={isExplainDisabled(query)}
-                          onClick={() => onExplainQuery(query)}
-                          data-hook={`dropdown-item-explain-query-${index}`}
-                          icon={<Information size={16} />}
-                        >
-                          Get query plan for {extractQueryTextToRun(query)}
-                        </DropdownMenu.Item>,
-                        <DropdownMenu.Item
-                          // eslint-disable-next-line react/no-array-index-key
-                          key={`copy-link-${query.query}-${index}`}
-                          onClick={() => onCopyQueryLink(query)}
-                          data-hook={`dropdown-item-copy-query-link-${index}`}
-                          icon={<LinkSimpleIcon size={16} />}
-                        >
-                          Copy link to {extractFullQueryText(query)}
-                        </DropdownMenu.Item>,
-                      )
-                    }
-
-                    return items
-                  })
-                  .flat()
-              : [
-                  <DropdownMenu.Item
-                    key="run"
-                    onClick={() => onRunQuery(queriesRef.current[0])}
-                    data-hook="dropdown-item-run-query"
-                    icon={
-                      <PlayFilled size={16} color={theme.color.editorRun} />
-                    }
+              )
+            }
+            if (!grouped) {
+              return (
+                <React.Fragment key={key}>
+                  {queryActions(query, index)}
+                </React.Fragment>
+              )
+            }
+            const sql = query.selection?.queryText ?? query.query
+            return (
+              <DropdownMenu.Sub key={key}>
+                <DropdownMenu.SubTrigger
+                  data-hook={`dropdown-item-query-${index}`}
+                  title={sql}
+                >
+                  {sql.length > 30 ? `${sql.slice(0, 30)}…` : sql}
+                </DropdownMenu.SubTrigger>
+                <DropdownMenu.Portal>
+                  <DropdownMenu.SubContent
+                    sideOffset={8}
+                    alignOffset={-9}
+                    collisionPadding={8}
                   >
-                    Run {extractQueryTextToRun(queriesRef.current[0])}
-                  </DropdownMenu.Item>,
-                  <DropdownMenu.Item
-                    key="explain"
-                    disabled={isExplainDisabled(queriesRef.current[0])}
-                    onClick={() => onExplainQuery(queriesRef.current[0])}
-                    data-hook="dropdown-item-get-query-plan"
-                    icon={<Information size={16} />}
-                  >
-                    Get query plan for{" "}
-                    {extractQueryTextToRun(queriesRef.current[0])}
-                  </DropdownMenu.Item>,
-                  <DropdownMenu.Item
-                    key="copy-link"
-                    onClick={() => onCopyQueryLink(queriesRef.current[0])}
-                    data-hook="dropdown-item-copy-query-link"
-                    icon={<LinkSimpleIcon size={16} />}
-                  >
-                    Copy link to {extractFullQueryText(queriesRef.current[0])}
-                  </DropdownMenu.Item>,
-                ]}
-        </DropdownMenu.Content>
+                    {queryActions(query, index)}
+                  </DropdownMenu.SubContent>
+                </DropdownMenu.Portal>
+              </DropdownMenu.Sub>
+            )
+          })}
+        </QueryMenu>
       </DropdownMenu.Portal>
     </DropdownMenu.Root>
   )

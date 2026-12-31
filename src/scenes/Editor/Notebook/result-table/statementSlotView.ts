@@ -7,6 +7,7 @@ export type SlotRefreshChannel = Pick<
   CellFetchState,
   | "slotFetching"
   | "manualGridRefresh"
+  | "slotRefreshTiming"
   | "slotErrors"
   | "slotVerifiedAt"
   | "slotVerifiedTimings"
@@ -20,6 +21,8 @@ export type StatementSlotView = {
   sql: string
   result: SingleQueryResult | null
   refreshing: "manual" | "background" | null
+  refreshStartedAt?: number
+  refreshTimeoutMs?: number
   refreshError?: string
   // The status line's time: when the slot's rows were fetched, or the later
   // poll that verified them unchanged.
@@ -46,9 +49,21 @@ const latest = (a: number | undefined, b: number | undefined) =>
 export const buildStatementSlotViews = (
   frame: StatementFrame,
   fetchState: SlotRefreshChannel | undefined,
-): StatementSlotView[] =>
-  frame.slots.map((slot) => {
-    const refreshError = fetchState?.slotErrors.get(slot.key)
+): StatementSlotView[] => {
+  const pending = frame.slots.some(
+    ({ result }) => result?.type === "running" || result?.type === "queued",
+  )
+  return frame.slots.map((slot) => {
+    // A retry owns its Stop action and cancellation status. The engine keeps
+    // the previous round's errors until the last sibling finishes.
+    const retrying =
+      (slot.result?.type === "queued" && slot.result.waitingForSlot) ||
+      (pending &&
+        slot.result?.type === "cancelled" &&
+        slot.result.reason === "user")
+    const refreshError = retrying
+      ? undefined
+      : fetchState?.slotErrors.get(slot.key)
     const rowsFetchedAt = resultFetchedAt(slot.result)
     const verifiedAt = fetchState?.slotVerifiedAt.get(slot.key)
     const fetchedAt = latest(rowsFetchedAt, verifiedAt)
@@ -60,17 +75,28 @@ export const buildStatementSlotViews = (
         : slot.result?.type === "dql"
           ? slot.result.timings
           : undefined
+    const isFetching = fetchState?.slotFetching.has(slot.key) === true
+    const refreshTiming = isFetching
+      ? fetchState.slotRefreshTiming.get(slot.key)
+      : undefined
     return {
       key: slot.key,
       sql: slot.sql,
       result: slot.result,
       timings,
-      refreshing: fetchState?.slotFetching.has(slot.key)
+      refreshing: isFetching
         ? fetchState.manualGridRefresh
           ? "manual"
           : "background"
         : null,
+      ...(refreshTiming !== undefined
+        ? {
+            refreshStartedAt: refreshTiming.startedAt,
+            refreshTimeoutMs: refreshTiming.statementTimeoutMs,
+          }
+        : {}),
       ...(refreshError !== undefined ? { refreshError } : {}),
       ...(fetchedAt !== undefined ? { fetchedAt } : {}),
     }
   })
+}

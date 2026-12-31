@@ -1,6 +1,7 @@
 import { describe, expect, it, vi } from "vitest"
 import type { Client } from "../questdb/client"
 import { Type } from "../questdb/types"
+import { setDefaultQueryTimeoutMs } from "../queryTimeout"
 import {
   buildRunQueryPayload,
   clampRunQueryLimit,
@@ -331,5 +332,35 @@ describe("mapQueryRawToResult", () => {
       type: "error",
       error: "Query aborted before execution.",
     })
+  })
+
+  it("passes the saved query timeout to questClient.queryRaw when configured", async () => {
+    // Given a saved 5 minute query timeout in localStorage
+    const store = new Map<string, string>()
+    vi.stubGlobal("localStorage", {
+      getItem: (k: string) => store.get(k) ?? null,
+      setItem: (k: string, v: string) => store.set(k, v),
+      removeItem: (k: string) => store.delete(k),
+    })
+    setDefaultQueryTimeoutMs(300_000)
+    const queryRaw = vi.fn().mockReturnValue(stubDqlReturn())
+    try {
+      // When the run_query tool executes a SQL query
+      await mapQueryRawToResult(
+        { queryRaw, abort: vi.fn() } as never,
+        "SELECT * FROM x",
+        25,
+      )
+
+      // Then questClient.queryRaw receives the saved timeout
+      expect(queryRaw).toHaveBeenCalledWith("SELECT * FROM x", {
+        limit: "0,25",
+        cancellable: true,
+        statementTimeoutMs: 300_000,
+      })
+    } finally {
+      setDefaultQueryTimeoutMs(undefined)
+      vi.unstubAllGlobals()
+    }
   })
 })

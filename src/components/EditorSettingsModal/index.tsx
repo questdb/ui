@@ -16,6 +16,11 @@ import {
 } from "../../providers/LocalStorageProvider/utils"
 import { MAX_COLUMN_WIDTH_BOUNDS } from "../ResultGrid/dimensions"
 import { StoreKey } from "../../utils/localStorage/types"
+import {
+  getDefaultQueryTimeoutMs,
+  setDefaultQueryTimeoutMs,
+} from "../../utils/queryTimeout"
+import { DefaultQueryTimeoutField } from "./DefaultQueryTimeoutField"
 
 type Props = {
   open: boolean
@@ -34,6 +39,8 @@ const Form = styled.form`
 `
 
 const Body = styled.div`
+  min-height: 0;
+  overflow-y: auto;
   display: flex;
   flex-direction: column;
   gap: 2rem;
@@ -145,6 +152,7 @@ const SettingRow = ({
 )
 
 const RUN_WITH_SELECTION_ID = "editor-settings-run-with-selection"
+const DEFAULT_QUERY_TIMEOUT_ID = "editor-settings-default-query-timeout"
 const CAPITALIZE_KEYWORDS_ID = "editor-settings-capitalize-keywords"
 const MAX_COLUMN_WIDTH_ID = "editor-settings-max-column-width"
 const MAX_COLUMN_WIDTH_ERROR_ID = `${MAX_COLUMN_WIDTH_ID}-error`
@@ -165,6 +173,9 @@ const EditorSettingsForm = ({ onClose }: { onClose: () => void }) => {
     maxColumnWidth === "auto" ? "" : String(maxColumnWidth),
   )
   const [maxColumnWidthError, setMaxColumnWidthError] = useState(false)
+  const [queryTimeoutDraft, setQueryTimeoutDraft] = useState(
+    getDefaultQueryTimeoutMs,
+  )
   const widthInputRef = useRef<HTMLInputElement>(null)
 
   const handleSave = () => {
@@ -173,6 +184,7 @@ const EditorSettingsForm = ({ onClose }: { onClose: () => void }) => {
       widthInputRef.current?.focus()
       return
     }
+    setDefaultQueryTimeoutMs(queryTimeoutDraft)
     updateSettings(StoreKey.RUN_WITH_SELECTION, runWithSelectionModeDraft)
     updateSettings(
       StoreKey.CAPITALIZE_KEYWORDS_ON_FORMAT,
@@ -212,6 +224,18 @@ const EditorSettingsForm = ({ onClose }: { onClose: () => void }) => {
               options={RUN_WITH_SELECTION_OPTIONS}
             />
           </ModeSelectField>
+        </SettingRow>
+        <SettingRow
+          label="Query timeout"
+          description="Applies to editor, notebook, and AI chat queries, including auto-refresh."
+          controlId={DEFAULT_QUERY_TIMEOUT_ID}
+        >
+          <DefaultQueryTimeoutField
+            id={DEFAULT_QUERY_TIMEOUT_ID}
+            descriptionId={settingDescriptionId(DEFAULT_QUERY_TIMEOUT_ID)}
+            value={queryTimeoutDraft}
+            onChange={setQueryTimeoutDraft}
+          />
         </SettingRow>
         <SettingRow
           label="Capitalize keywords on format"

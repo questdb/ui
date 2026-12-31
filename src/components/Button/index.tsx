@@ -62,6 +62,7 @@ type BaseButtonProps = {
   onDragEnd?: (event: React.DragEvent<HTMLButtonElement>) => void
   onFocus?: (event: FocusEvent) => void
   onBlur?: (event: FocusEvent) => void
+  onKeyDown?: (event: React.KeyboardEvent<HTMLButtonElement>) => void
   size?: Size
   fullWidth?: boolean
   type?: Type
@@ -111,7 +112,7 @@ const Prefix = styled.div<{ disabled?: boolean }>`
 
 const Suffix = Prefix
 
-export const Button: React.FunctionComponent<ButtonProps> = React.forwardRef(
+export const Button = React.forwardRef<HTMLButtonElement, ButtonProps>(
   (
     {
       as,
