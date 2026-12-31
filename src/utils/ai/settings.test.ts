@@ -6,6 +6,7 @@ import {
   getNextModel,
   getSelectedModel,
   getUtilityModel,
+  hasSchemaAccess,
   makeModelValue,
   parseModelValue,
   providerForModel,
@@ -16,6 +17,12 @@ import {
   AI_MODEL_VALUE_FORMAT,
   type AiAssistantSettings,
 } from "../../providers/LocalStorageProvider/types"
+import { LOCAL_AGENT_MODEL } from "../localAgent/localAgentModel"
+import {
+  selectedApiModelOf,
+  withApiModelSelected,
+  withLocalAgentSelected,
+} from "../localAgent/localAgentSettings"
 
 const makeSettings = (
   overrides: Partial<AiAssistantSettings> = {},
@@ -56,6 +63,101 @@ describe("getSelectedModel", () => {
   it("returns null when no models are enabled", () => {
     const settings = makeSettings({ providers: {} })
     expect(getSelectedModel(settings)).toBeNull()
+  })
+
+  it.each([
+    { case: "no API model was chosen before it", localAgent: undefined },
+    {
+      case: "the API model chosen before it is no longer enabled",
+      localAgent: { apiModel: "openai:gpt-5" },
+    },
+  ])(
+    "falls back to the first enabled model while the agent is selected and $case",
+    ({ localAgent }) => {
+      // Given
+      const settings = makeSettings({
+        selectedModel: LOCAL_AGENT_MODEL,
+        localAgent,
+        providers: {
+          openai: {
+            apiKey: "sk-test",
+            enabledModels: ["openai:gpt-5-mini"],
+            grantSchemaAccess: false,
+          },
+        },
+      })
+
+      // When
+      const model = getSelectedModel(settings)
+
+      // Then
+      expect(model).toBe("openai:gpt-5-mini")
+    },
+  )
+})
+
+describe("API model readers while the local agent is selected", () => {
+  // The user's API choice is a custom model listed after a built-in one with
+  // other permissions, so a reader that loses the choice answers otherwise.
+  const apiChoice = makeSettings({
+    selectedModel: "local:llama3",
+    providers: {
+      openai: {
+        apiKey: "sk-test",
+        enabledModels: ["openai:gpt-5-mini"],
+        grantSchemaAccess: false,
+      },
+    },
+    customProviders: {
+      local: {
+        type: "openai-chat-completions",
+        name: "Local",
+        baseURL: "http://localhost:11434/v1",
+        contextWindow: 100_000,
+        models: ["llama3"],
+        grantSchemaAccess: true,
+        read: true,
+      },
+    },
+  })
+
+  it("keeps answering for the API model chosen before the agent", () => {
+    // When the user selects the agent, and then the agent once more
+    const agentSelected = withLocalAgentSelected(apiChoice)
+    const agentSelectedAgain = withLocalAgentSelected(agentSelected)
+
+    // Then every reader answers as for the API choice
+    expect(agentSelected.selectedModel).toBe(LOCAL_AGENT_MODEL)
+    for (const settings of [apiChoice, agentSelected, agentSelectedAgain]) {
+      expect(getSelectedModel(settings)).toBe("local:llama3")
+      expect(getUtilityModel("local", settings)).toBe("local:llama3")
+      expect(hasSchemaAccess(settings)).toBe(true)
+      expect(getAiPermissions(settings)).toEqual({
+        grantSchemaAccess: true,
+        read: true,
+        write: false,
+      })
+    }
+  })
+
+  it("keeps the agent selected, with its preferences, when another API model is chosen", () => {
+    // Given
+    const preferences = { claude: { model: "opus" } }
+    const agentSelected = {
+      ...apiChoice,
+      selectedModel: LOCAL_AGENT_MODEL,
+      localAgent: { apiModel: "local:llama3", preferences },
+    }
+
+    // When
+    const next = withApiModelSelected(agentSelected, "openai:gpt-5-mini")
+
+    // Then
+    expect(next).toEqual({
+      ...agentSelected,
+      localAgent: { apiModel: "openai:gpt-5-mini", preferences },
+    })
+    expect(selectedApiModelOf(next)).toBe("openai:gpt-5-mini")
   })
 })
 

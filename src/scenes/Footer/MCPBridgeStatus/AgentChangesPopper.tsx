@@ -57,6 +57,7 @@ const MODIFIERS = [{ name: "offset", options: { offset: [0, 8] } }]
 type Props = {
   open: boolean
   anchorEl: HTMLElement | null
+  messagePrefix: string
   label: string
   onView: () => void
   onDismiss: () => void
@@ -66,6 +67,7 @@ type Props = {
 export const AgentChangesPopper: React.FC<Props> = ({
   open,
   anchorEl,
+  messagePrefix,
   label,
   onView,
   onDismiss,
@@ -83,6 +85,23 @@ export const AgentChangesPopper: React.FC<Props> = ({
 
   usePopperStyles(container, styles.popper, OVERLAY_Z_INDEX - 1)
   useTransition(container, open, transitionTimeoutId, forceUpdate)
+
+  // The status indicator sits in the same corner and moves up by this height.
+  useEffect(() => {
+    if (!open) return
+    const { style } = document.documentElement
+    const observer = new ResizeObserver(() =>
+      style.setProperty(
+        "--agent-changes-height",
+        `${container.offsetHeight}px`,
+      ),
+    )
+    observer.observe(container)
+    return () => {
+      observer.disconnect()
+      style.removeProperty("--agent-changes-height")
+    }
+  }, [open, container])
 
   // Hover and focus each pause auto-hide independently: a single shared flag let
   // a pointer-leave resume the timer while keyboard focus was still inside.
@@ -152,7 +171,7 @@ export const AgentChangesPopper: React.FC<Props> = ({
           >
             <InfoIcon size={18} weight="duotone" aria-hidden="true" />
             <Message>
-              New changes from the agent in <b>{label}</b>
+              {messagePrefix} <b>{label}</b>
             </Message>
             <ViewLink
               type="button"

@@ -207,8 +207,7 @@ describe.each(levels)("AI permission flow: $name", (level) => {
     )
     const messages: ConversationMessage[] = []
     const callbacks: AIFlowCallbacks = {
-      addMessage: (message) =>
-        messages.push({ id: crypto.randomUUID(), ...message }),
+      addMessage: (message) => messages.push({ ...message }),
       updateMessage: (_conversationId, messageId, update) =>
         Object.assign(
           messages.find((message) => message.id === messageId)!,
@@ -271,15 +270,30 @@ describe.each(levels)("AI permission flow: $name", (level) => {
           ? level.read
           : level.write)
     if (!granted) {
-      const suffix =
-        "Ask the user to grant it in the QuestDB console (footer → MCP popover or AI Assistant settings)."
-      const denied =
+      // The model learns where an API model's permissions are, as well as an
+      // agent's; the user's step shows the refusal, not the request to the model.
+      const whereToGrant =
+        "Ask the user to grant it in the QuestDB Web Console (for an agent: click the agent status at the bottom of the screen, then Permissions; for an API model: AI Assistant settings → the model's provider → Permissions)."
+      const refusal =
         probe.scope === "schema"
-          ? `PERMISSION_DENIED: tool '${probe.name}' requires the 'grantSchemaAccess' permission. ${suffix}`
+          ? `PERMISSION_DENIED: tool '${probe.name}' requires the 'grantSchemaAccess' permission.`
           : !level.read
-            ? `PERMISSION_DENIED: this SQL needs the 'read' permission to execute. ${suffix}`
-            : `PERMISSION_DENIED: this SQL is '${probe.scope === "ddl" ? "DROP TABLE" : "INSERT"}' (write operation) and requires the 'write' permission. ${suffix}`
-      expect(output).toBe(denied)
+            ? "PERMISSION_DENIED: this SQL needs the 'read' permission to execute."
+            : `PERMISSION_DENIED: this SQL is '${probe.scope === "ddl" ? "DROP TABLE" : "INSERT"}' (write operation) and requires the 'write' permission.`
+      const userRefusal =
+        probe.scope === "schema"
+          ? "Not allowed: Schema access permission is off."
+          : !level.read
+            ? "Not allowed: Read permission is off."
+            : "Not allowed: Write permission is off."
+      expect(output).toBe(`${refusal} ${whereToGrant}`)
+      expect(
+        vi
+          .mocked(callbacks.setStatus)
+          .mock.calls.flatMap(([, args]) =>
+            args?.failed === undefined ? [] : [args.failed],
+          ),
+      ).toEqual([userRefusal])
       expect(executedSQL).toEqual([])
       if (probe.scope === "schema")
         expect(requests[0].tools.map((tool) => tool.name)).not.toContain(
@@ -421,8 +435,7 @@ it("omits earlier Read and legacy turns from a provider request after revocation
       questClient: new Client(),
     },
     {
-      addMessage: (message) =>
-        messages.push({ id: crypto.randomUUID(), ...message }),
+      addMessage: (message) => messages.push({ ...message }),
       updateMessage: (_id, messageId, patch) =>
         Object.assign(messages.find((m) => m.id === messageId)!, patch),
       setStatus: vi.fn(),
@@ -527,8 +540,7 @@ it("stops the provider follow-up when Read is turned off during a tool call", as
       questClient: new Client(),
     },
     {
-      addMessage: (message) =>
-        messages.push({ id: crypto.randomUUID(), ...message }),
+      addMessage: (message) => messages.push({ ...message }),
       updateMessage: (_id, id, patch) =>
         Object.assign(messages.find((m) => m.id === id)!, patch),
       setStatus: vi.fn(),
@@ -545,7 +557,10 @@ it("stops the provider follow-up when Read is turned off during a tool call", as
   finish(
     Response.json({ error: "Example private runtime detail", position: 4 }),
   )
-  expect((await flow).success).toBe(false)
+  expect(await flow).toEqual({
+    success: false,
+    error: "Read permission was turned off. Retry the request.",
+  })
   expect(requests).toHaveLength(1)
   expect(messages.some(({ role }) => role === "tool")).toBe(false)
 })

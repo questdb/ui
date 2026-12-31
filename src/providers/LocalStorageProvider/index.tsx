@@ -31,7 +31,11 @@ import React, {
   useMemo,
   useRef,
 } from "react"
-import { getValue, setValue } from "../../utils/localStorage"
+import {
+  getValue,
+  onAiAssistantSettingsChanged,
+  setValue,
+} from "../../utils/localStorage"
 import { migrateLocalStorage } from "../../utils/localStorage/migrate"
 import { StoreKey } from "../../utils/localStorage/types"
 import {
@@ -54,6 +58,14 @@ import {
   RunWithSelectionMode,
 } from "./types"
 import { onReasoningUnsupported } from "../../utils/ai/reasoningFallback"
+import { parseAiAssistantSettings } from "../../utils/ai/settings"
+import { LOCAL_AGENT_MODEL } from "../../utils/localAgent/localAgentModel"
+import { selectedApiModelOf } from "../../utils/localAgent/localAgentSettings"
+import {
+  readTabModelChoice,
+  settingsInTab,
+  writeTabModelChoice,
+} from "./tabModelChoice"
 
 export const DEFAULT_AI_ASSISTANT_SETTINGS: AiAssistantSettings = {
   modelValueFormat: AI_MODEL_VALUE_FORMAT,
@@ -85,6 +97,8 @@ const defaultConfig: LocalConfig = {
   notebookOnboarding: DEFAULT_NOTEBOOK_ONBOARDING,
 }
 
+type AiSettingsUpdate = (current: AiAssistantSettings) => AiAssistantSettings
+
 type ContextProps = {
   editorCol: number
   editorLine: number
@@ -104,30 +118,24 @@ type ContextProps = {
   // only, so it applies until the user stores a choice.
   applyDefaultLeftPanelState: (state: LeftPanelState) => void
   aiAssistantSettings: AiAssistantSettings
+  // isTabChoice marks the user's choice of a model or agent in this tab.
+  updateAiAssistantSettings: (
+    update: AiSettingsUpdate,
+    options?: { isTabChoice?: boolean },
+  ) => void
   aiChatPanelWidth: number
   updateAiChatPanelWidth: (width: number) => void
   notebookOnboarding: NotebookOnboarding
   updateNotebookOnboarding: (patch: Partial<NotebookOnboarding>) => void
 }
 
-const getAiAssistantSettings = (): AiAssistantSettings => {
-  try {
-    const stored = getValue(StoreKey.AI_ASSISTANT_SETTINGS)
-    if (stored) {
-      const parsed = JSON.parse(stored) as AiAssistantSettings
-      return {
-        modelValueFormat: parsed.modelValueFormat,
-        selectedModel: parsed.selectedModel,
-        providers: parsed.providers || {},
-        ...(parsed.customProviders && {
-          customProviders: parsed.customProviders,
-        }),
-      }
-    }
-  } catch {
-    return defaultConfig.aiAssistantSettings
-  }
-  return defaultConfig.aiAssistantSettings
+const getAiAssistantSettings = (): AiAssistantSettings =>
+  parseAiAssistantSettings(getValue(StoreKey.AI_ASSISTANT_SETTINGS)) ??
+  defaultConfig.aiAssistantSettings
+
+const getAiAssistantSettingsInTab = (): AiAssistantSettings => {
+  const shared = getAiAssistantSettings()
+  return settingsInTab(shared, readTabModelChoice(shared))
 }
 
 const defaultValues: ContextProps = {
@@ -145,6 +153,7 @@ const defaultValues: ContextProps = {
   updateLeftPanelState: (_state: LeftPanelState) => undefined,
   applyDefaultLeftPanelState: (_state: LeftPanelState) => undefined,
   aiAssistantSettings: defaultConfig.aiAssistantSettings,
+  updateAiAssistantSettings: () => undefined,
   aiChatPanelWidth: defaultConfig.aiChatPanelWidth,
   updateAiChatPanelWidth: (_width: number) => undefined,
   notebookOnboarding: defaultConfig.notebookOnboarding,
@@ -215,8 +224,16 @@ export const LocalStorageProvider = ({
   const [aiAssistantSettings, setAiAssistantSettings] =
     useState<AiAssistantSettings>(() => {
       if (!migrateLocalStorage()) return defaultConfig.aiAssistantSettings
-      return getAiAssistantSettings()
+      return getAiAssistantSettingsInTab()
     })
+
+  useEffect(
+    () =>
+      onAiAssistantSettingsChanged(() =>
+        setAiAssistantSettings(getAiAssistantSettingsInTab()),
+      ),
+    [],
+  )
 
   const [aiChatPanelWidth, setAiChatPanelWidth] = useState<number>(
     parseInteger(
@@ -303,9 +320,6 @@ export const LocalStorageProvider = ({
       case StoreKey.MAX_COLUMN_WIDTH:
         setMaxColumnWidth(parseMaxColumnWidth(value))
         break
-      case StoreKey.AI_ASSISTANT_SETTINGS:
-        setAiAssistantSettings(getAiAssistantSettings())
-        break
     }
   }, [])
 
@@ -316,27 +330,48 @@ export const LocalStorageProvider = ({
       } else {
         const typedValue = value as string | boolean | number
         setValue(key, typedValue as string)
+        refreshSettings(key)
       }
-      refreshSettings(key)
     },
     [refreshSettings],
+  )
+
+  // A different tab may have saved a change before its storage event arrives.
+  const updateAiAssistantSettings = useCallback(
+    (
+      update: AiSettingsUpdate,
+      { isTabChoice = false }: { isTabChoice?: boolean } = {},
+    ) => {
+      const shared = getAiAssistantSettings()
+      const choice = readTabModelChoice(shared)
+      const inTab = update(settingsInTab(shared, choice))
+      writeTabModelChoice({
+        usesAgent: inTab.selectedModel === LOCAL_AGENT_MODEL,
+        apiModel: isTabChoice ? selectedApiModelOf(inTab) : choice.apiModel,
+      })
+      const next = update(shared)
+      if (next !== shared) updateSettings(StoreKey.AI_ASSISTANT_SETTINGS, next)
+      else setAiAssistantSettings(getAiAssistantSettingsInTab())
+    },
+    [updateSettings],
   )
 
   useEffect(
     () =>
       onReasoningUnsupported((providerId) => {
-        const settings = getAiAssistantSettings()
-        const providerSettings = settings.providers[providerId]
-        if (providerSettings?.reasoningEffort !== "high") return
-        updateSettings(StoreKey.AI_ASSISTANT_SETTINGS, {
-          ...settings,
-          providers: {
-            ...settings.providers,
-            [providerId]: { ...providerSettings, reasoningEffort: "default" },
-          },
+        updateAiAssistantSettings((settings) => {
+          const provider = settings.providers[providerId]
+          if (provider?.reasoningEffort !== "high") return settings
+          return {
+            ...settings,
+            providers: {
+              ...settings.providers,
+              [providerId]: { ...provider, reasoningEffort: "default" },
+            },
+          }
         })
       }),
-    [updateSettings],
+    [updateAiAssistantSettings],
   )
 
   const value = useMemo(
@@ -355,6 +390,7 @@ export const LocalStorageProvider = ({
       updateLeftPanelState,
       applyDefaultLeftPanelState,
       aiAssistantSettings,
+      updateAiAssistantSettings,
       aiChatPanelWidth,
       updateAiChatPanelWidth,
       notebookOnboarding,
@@ -375,6 +411,7 @@ export const LocalStorageProvider = ({
       updateLeftPanelState,
       applyDefaultLeftPanelState,
       aiAssistantSettings,
+      updateAiAssistantSettings,
       aiChatPanelWidth,
       updateAiChatPanelWidth,
       notebookOnboarding,

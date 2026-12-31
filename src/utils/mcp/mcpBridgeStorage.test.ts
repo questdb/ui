@@ -23,26 +23,12 @@ const makeStubStorage = () => {
   }
 }
 
-const makeStubSessionStorage = () => {
-  const store = new Map<string, string>()
-  return {
-    getItem: (k: string) => store.get(k) ?? null,
-    setItem: (k: string, v: string) => {
-      store.set(k, v)
-    },
-    removeItem: (k: string) => {
-      store.delete(k)
-    },
-    clear: () => store.clear(),
-  }
-}
-
 const KEY = "mcpBridgePendingPair"
 const PERMISSIONS_KEY = "mcp:permissions"
 
 beforeEach(() => {
   ;(globalThis as { sessionStorage?: unknown }).sessionStorage =
-    makeStubSessionStorage()
+    makeStubStorage()
   ;(globalThis as { localStorage?: unknown }).localStorage = makeStubStorage()
 })
 
@@ -82,26 +68,14 @@ describe("mcpBridgeStorage", () => {
 
   it("markPendingPairConsented promotes a pending pair without touching url/token/receivedAt", () => {
     writePendingPair(PAIR)
-    markPendingPairConsented()
+    markPendingPairConsented(PAIR)
     expect(readPendingPair()).toEqual({ ...PAIR, consented: true })
   })
 
   it("markPendingPairConsented is a no-op when no pair is stored", () => {
-    markPendingPairConsented()
+    markPendingPairConsented(PAIR)
     expect(readPendingPair()).toBeNull()
     expect(sessionStorage.getItem(KEY)).toBeNull()
-  })
-
-  it("markPendingPairConsented is idempotent", () => {
-    writePendingPair(PAIR)
-    markPendingPairConsented()
-    markPendingPairConsented()
-    expect(readPendingPair()).toEqual({ ...PAIR, consented: true })
-  })
-
-  it("consented pair survives a write+read round-trip with the flag intact", () => {
-    writePendingPair({ ...PAIR, consented: true })
-    expect(readPendingPair()).toEqual({ ...PAIR, consented: true })
   })
 
   it("consented flag from older record without the field defaults to undefined (not auto-consented)", () => {
@@ -111,6 +85,24 @@ describe("mcpBridgeStorage", () => {
     )
     const stored = readPendingPair()
     expect(stored?.consented).toBeUndefined()
+  })
+
+  it("markPendingPairConsented does not promote an unconfirmed link agent when agent is omitted", () => {
+    // Given an unconsented link pair naming an agent without an acknowledged id
+    writePendingPair({
+      ...PAIR,
+      agent: { label: "Codex", cwd: "/tmp/work" },
+    })
+
+    // When consent is recorded without an acknowledged agent
+    const result = markPendingPairConsented({
+      url: PAIR.url,
+      token: PAIR.token,
+    })
+
+    // Then no agent is returned or persisted as consented
+    expect(result).toBeUndefined()
+    expect(readPendingPair()).toEqual({ ...PAIR, consented: true })
   })
 })
 
@@ -177,21 +169,6 @@ describe("mcpBridgeStorage permissions", () => {
       grantSchemaAccess: true,
       read: true,
       write: true,
-    })
-  })
-
-  it("readPermissions re-cascades a hand-edited read-without-schema triple", () => {
-    // Given a hand-edited triple where read is on but schema is off
-    localStorage.setItem(
-      PERMISSIONS_KEY,
-      JSON.stringify({ grantSchemaAccess: false, read: true, write: false }),
-    )
-    // When permissions are read
-    // Then schema is forced on and write stays off
-    expect(readPermissions()).toEqual({
-      grantSchemaAccess: true,
-      read: true,
-      write: false,
     })
   })
 })

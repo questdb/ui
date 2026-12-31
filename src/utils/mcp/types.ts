@@ -4,6 +4,12 @@
 // reject with close 4004.
 
 import type { Permissions } from "../tools/permissions"
+import type {
+  AgentInboundMessage,
+  AgentInfo,
+  AgentOutboundMessage,
+  AgentResume,
+} from "../localAgent/protocol"
 
 export type ToolSchema = {
   name: string
@@ -48,6 +54,8 @@ export type HelloMessage = {
   // Always present — bridge requires it; provider seeds from localStorage
   // (DEFAULT_GRANTED for new pairs) so a hello never lacks them.
   permissions: Permissions
+  // Chat mode, on a reconnect.
+  agentResume?: AgentResume
 }
 
 // bridge → browser, ack of hello with session metadata.
@@ -59,6 +67,13 @@ export type HelloAckMessage = {
   // Count only — bridge does NOT validate or filter; don't treat as a
   // "schemas accepted" signal.
   seenToolCount: number
+  // Chat mode: the agent the user chats with in the AI Assistant.
+  agent?: AgentInfo
+  // Whether this agent pairing retained the previous console's active turns.
+  resumed?: boolean
+  // MCP mode: the coding agent that runs the bridge (its MCP clientInfo
+  // name). Never sent together with `agent`. Unvalidated: check the type.
+  mcpClient?: { name: string }
 }
 
 // bridge → browser, forwarded MCP tool call.
@@ -71,6 +86,8 @@ export type ToolCallMessage = {
   // `null` ⇒ no deadline; positive number ⇒ cancel after N ms. Never
   // treat a literal `0` as "abort immediately" — bridge will never send it.
   deadlineMs: number | null
+  // Present when a local agent conversation made the call.
+  conversationId?: string
 }
 
 // browser → bridge, response (envelope mirrors `dispatchTool` output).
@@ -135,3 +152,5 @@ export type AnyMessage =
   | PingMessage
   | PongMessage
   | CancelMessage
+  | AgentInboundMessage
+  | AgentOutboundMessage

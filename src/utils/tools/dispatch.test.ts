@@ -3,6 +3,8 @@ import { describe, it, expect, beforeEach, vi } from "vitest"
 import type { Permissions } from "./permissions"
 import { __resetNotebookAIBridgeForTests } from "../notebooks/notebookAIBridge"
 import { dispatchTool, withPicture } from "./dispatch"
+import { PERMISSIONS_REVOKED_REASON, TOOL_DEADLINE_REASON } from "./toolStatus"
+import { AIOperationStatus } from "../../providers/AIStatusProvider"
 
 const noop = () => undefined
 
@@ -155,6 +157,120 @@ describe("dispatch — create/duplicate/activate", () => {
   })
 })
 
+describe("dispatch — a tool the console does not have", () => {
+  it.each(Object.getOwnPropertyNames(Object.prototype))(
+    "tells the model a tool named %s does not exist, and shows no step for it",
+    async (name) => {
+      // Given
+      const setStatus = vi.fn()
+
+      // When
+      const res = await dispatchTool(
+        name,
+        {},
+        {} as Parameters<typeof dispatchTool>[2],
+        setStatus,
+        ALL_GRANTED,
+        dqlValidator,
+      )
+
+      // Then
+      expect(res).toEqual({ content: `Unknown tool: ${name}`, is_error: true })
+      expect(setStatus).not.toHaveBeenCalled()
+    },
+  )
+})
+
+describe("dispatch — a call cut off while the answer goes on", () => {
+  it.each([
+    ["its deadline", TOOL_DEADLINE_REASON, { failed: "Timed out." }],
+    [
+      "a lowered permission",
+      PERMISSIONS_REVOKED_REASON,
+      { cancelled: "Stopped: a permission was lowered." },
+    ],
+    ["a cancel from the agent", undefined, { cancelled: "Cancelled." }],
+  ])(
+    "closes the step at once, never as a success, after %s",
+    async (_, reason, outcome) => {
+      // Given a call that waits for the server
+      const server = Promise.withResolvers<{ valid: true }>()
+      const aborter = new AbortController()
+      const setStatus = vi.fn()
+      const running = dispatchTool(
+        "validate_query",
+        { query: "select 1" },
+        { validateQuery: () => server.promise } as unknown as Parameters<
+          typeof dispatchTool
+        >[2],
+        setStatus,
+        ALL_GRANTED,
+        dqlValidator,
+        aborter.signal,
+      )
+      await vi.waitFor(() => expect(setStatus).toHaveBeenCalledTimes(1))
+
+      // When it is cut off
+      aborter.abort(reason)
+
+      // Then its step says so, and a late result changes nothing
+      const [status, step] = setStatus.mock.calls[0] as [
+        AIOperationStatus,
+        { callId: string },
+      ]
+      expect(setStatus).toHaveBeenLastCalledWith(status, {
+        ...step,
+        ...outcome,
+      })
+      server.resolve({ valid: true })
+      await running
+      expect(setStatus).toHaveBeenCalledTimes(2)
+    },
+  )
+})
+
+describe("dispatch — validate_query", () => {
+  it("shows the query it validates, and why it is invalid", async () => {
+    // Given a query the server rejects
+    const setStatus = vi.fn()
+    const client = {
+      validateQuery: vi.fn(() =>
+        Promise.resolve({
+          valid: false,
+          error: "unknown column: prices",
+          position: 7,
+        }),
+      ),
+    } as unknown as Parameters<typeof dispatchTool>[2]
+
+    // When
+    await dispatchTool(
+      "validate_query",
+      { query: "select prices from trades" },
+      client,
+      setStatus,
+      ALL_GRANTED,
+      dqlValidator,
+    )
+
+    // Then
+    expect(setStatus.mock.calls).toHaveLength(2)
+    const [shown, failed] = setStatus.mock.calls as Array<
+      [AIOperationStatus, { content?: string; failed?: string; callId: string }]
+    >
+    expect(shown[0]).toBe(AIOperationStatus.ValidatingQuery)
+    expect(shown[1].content).toMatch(/prices/i)
+    expect(failed).toEqual([
+      AIOperationStatus.ValidatingQuery,
+      {
+        content: shown[1].content,
+        callId: shown[1].callId,
+        failed: "unknown column: prices",
+      },
+    ])
+  })
+})
+
 describe("dispatch — get_cell_image", () => {
   it("needs the read permission: a picture shows query results", async () => {
     // Given an agent without read
@@ -222,6 +338,35 @@ describe("agent Read projection", () => {
     })
   })
 
+  it("says in a result that withholds details when a Read grant starts", async () => {
+    // Given a turn without Read, and a tool whose details need it
+    const held = { grantSchemaAccess: true, read: false, write: false }
+    const noticeWith = async (nextTurn: Permissions["nextTurn"]) => {
+      const { content } = await dispatchTool(
+        "validate_query",
+        { query: "SELECT unit FROM measurements" },
+        {
+          validateQuery: () =>
+            Promise.resolve({ valid: false, error: "Hidden", position: 4 }),
+        } as unknown as Parameters<typeof dispatchTool>[2],
+        noop,
+        { ...held, nextTurn },
+        dqlValidator,
+      )
+      return (JSON.parse(content) as { read_withheld: string }).read_withheld
+    }
+
+    // When it runs before and after the user grants Read
+    const before = await noticeWith(held)
+    const after = await noticeWith({ ...held, read: true })
+
+    // Then only the later one says that the grant starts with the next message
+    expect(before).toBe(READ_DETAILS_WITHHELD)
+    expect(after).toBe(
+      `${READ_DETAILS_WITHHELD} The 'read' permission is granted, but it starts with the user's next message.`,
+    )
+  })
+
   it("rechecks Read before attaching an asynchronous result", async () => {
     let read = true
     let finish!: (value: {
@@ -233,11 +378,12 @@ describe("agent Read projection", () => {
       new Promise<Parameters<typeof finish>[0]>((resolve) => {
         finish = resolve
       })
+    const setStatus = vi.fn()
     const pending = dispatchTool(
       "validate_query",
       { query: "SELECT unit FROM measurements" },
       { validateQuery } as unknown as Parameters<typeof dispatchTool>[2],
-      noop,
+      setStatus,
       () => ({ grantSchemaAccess: true, read, write: false }),
       dqlValidator,
     )
@@ -247,6 +393,12 @@ describe("agent Read projection", () => {
     expect(response.is_error).toBe(true)
     expect(response.content).toContain("Read permission")
     expect(response.content).not.toContain("Example late diagnostic")
+    expect(setStatus).toHaveBeenLastCalledWith(
+      AIOperationStatus.ValidatingQuery,
+      expect.objectContaining({
+        failed: "Not allowed: Read permission is off.",
+      }),
+    )
   })
 })
 

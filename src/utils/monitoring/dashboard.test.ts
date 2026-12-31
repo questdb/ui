@@ -7,6 +7,7 @@ import {
 import { monitoringTemplateId } from "./identity"
 import { examplePersonalizationReason } from "../examples/examplePersonalization"
 import { NOTEBOOK_ROW_CAP } from "../../scenes/Editor/Notebook/notebookUtils"
+import { maxOf } from "../values"
 import { makeBuffer } from "../../store/buffers"
 import type { NotebookViewState } from "../../store/notebook"
 import { isHighlightConfig } from "../../components/ResultGrid/highlight/isHighlightConfig"
@@ -319,7 +320,7 @@ describe("monitoring dashboard customization", () => {
     ["a panel's width", (v) => (layoutOf(v)[0].w -= 1)],
     [
       "a panel's row",
-      (v) => (layoutOf(v)[0].y = Math.max(...layoutOf(v).map((i) => i.y)) + 1),
+      (v) => (layoutOf(v)[0].y = maxOf(layoutOf(v).map((i) => i.y)) + 1),
     ],
     ["a removed cell", (v) => v.cells.pop()],
     ["cell order", (v) => v.cells.reverse()],

@@ -57,6 +57,12 @@ import {
 } from "../../scenes/Editor/Notebook/declareUtils"
 import type { ToolExecutionContext } from "../ai/shared"
 import {
+  cellRunFailure,
+  cellRunOutcome,
+  cellRunsOutcome,
+  type CellRunOutcome,
+} from "./toolStatus"
+import {
   OVERLAY_VISIBILITY_NOTE,
   mapChartOptions,
   mapQueryChart,
@@ -258,10 +264,14 @@ const runAppliedCells = async (
   bufferId: number,
   canRead: boolean,
   signal: AbortSignal | undefined,
+  setStatus: StatusCallback,
 ): Promise<RunEntry[]> => {
-  const settled = await Promise.all(
-    resolved.map(async (r): Promise<RunEntry | null> => {
-      if (!r.runnable) return null
+  const runnable = resolved.filter((r) => r.runnable)
+  if (runnable.length === 0) return []
+  setStatus(AIOperationStatus.RunningCell)
+  const outcomes = runnable.map((): CellRunOutcome | null | undefined => null)
+  const runs = await Promise.all(
+    runnable.map(async (r, index): Promise<RunEntry> => {
       try {
         // The runner's barrier classification decides auto-run eligibility —
         // writes are skipped at launch, never pre-checked.
@@ -271,6 +281,7 @@ const runAppliedCells = async (
             ctrl.runCell(r.cellId, signal, r.value, { kind: "autoRun" }),
           signal,
         )
+        outcomes[index] = cellRunOutcome(result, canRead)
         if (result.denied !== undefined) {
           return {
             cellId: r.cellId,
@@ -299,14 +310,17 @@ const runAppliedCells = async (
           ...(result.note ? { note: result.note } : {}),
         }
       } catch (runErr) {
-        if (!canRead) return { cellId: r.cellId, ...readNotice(false) }
         const message =
           runErr instanceof Error ? runErr.message : String(runErr)
+        outcomes[index] = cellRunFailure(canRead, message)
+        if (!canRead) return { cellId: r.cellId, ...readNotice(false) }
         return { cellId: r.cellId, success: false, error: message }
       }
     }),
   )
-  return settled.filter((outcome): outcome is RunEntry => outcome !== null)
+  const outcome = cellRunsOutcome(outcomes)
+  if (outcome) setStatus(AIOperationStatus.RunningCell, outcome)
+  return runs
 }
 
 // The apply_notebook_state handler: wholesale-PUT validation, the draw-cell
@@ -319,7 +333,8 @@ export const dispatchApplyNotebookState = async (
   validateSql: (sql: string) => Promise<ValidateQueryResult>,
   signal: AbortSignal | undefined,
   toolContext: ToolExecutionContext | undefined,
-  resolvePermissions = () => perms,
+  resolvePermissions: () => Permissions,
+  onCommitted: (bufferId: number) => void,
 ): Promise<{ content: string; is_error?: boolean }> => {
   const {
     buffer_id,
@@ -732,6 +747,7 @@ export const dispatchApplyNotebookState = async (
         }),
       signal,
     )
+    onCommitted(buffer_id)
     if (request.notebookMode && request.notebookMode !== modeBefore) {
       void trackEvent(ConsoleEvent.NOTEBOOK_MODE_CHANGE, {
         notebookId: buffer_id,
@@ -771,7 +787,13 @@ export const dispatchApplyNotebookState = async (
         value.trim().length > 0
       resolved.push({ cellId, value: value ?? "", runnable })
     }
-    const runs = await runAppliedCells(resolved, buffer_id, perms.read, signal)
+    const runs = await runAppliedCells(
+      resolved,
+      buffer_id,
+      perms.read,
+      signal,
+      setStatus,
+    )
     const notes = cells.flatMap((c, index) => [
       ...(c.highlight_config
         ? regexLiteralNotes(c.highlight_config).map(

@@ -1,9 +1,5 @@
 import React, { useContext, useEffect, useRef } from "react"
-import {
-  MAX_TABS,
-  useEditor,
-  type RemoveBufferOptions,
-} from "../../../providers/EditorProvider"
+import { MAX_TABS, useEditor } from "../../../providers/EditorProvider"
 import { QuestContext } from "../../../providers/QuestProvider"
 import {
   registerNotebookAgentDeps,
@@ -39,10 +35,6 @@ const FIRST_LINE_RANGE = {
   endColumn: 1,
 }
 
-// An agent's removal leaves keyboard focus where the user has it: they may be
-// typing in another field while the agent works.
-const AGENT_REMOVAL: RemoveBufferOptions = { initiator: "agent", focus: false }
-
 const SWITCH_LOCKED_MESSAGE =
   "Cannot switch tabs while a script is running. Wait for it to finish, then retry."
 
@@ -77,8 +69,9 @@ export const NotebookWorkspaceBridge: React.FC = () => {
   // Every lookup reads the stored tabs, never the render-time list: an earlier
   // call of the same tool batch may have changed them before the next render.
   // The AI suggestion tab is not in <workspace>: tab tools cannot target it.
-  const findTab = async (bufferId: number) => {
+  const findTab = async (bufferId: number, signal?: AbortSignal) => {
     const target = await bufferStore.getById(bufferId)
+    signal?.throwIfAborted()
     if (!target || target.isPreviewBuffer) {
       throw new NotebookToolError(
         "deleted",
@@ -87,9 +80,6 @@ export const NotebookWorkspaceBridge: React.FC = () => {
     }
     return target
   }
-
-  const remainingOpenTabs = async (bufferId: number) =>
-    pinnedBuffersWithout(await bufferStore.getAll(), bufferId)
 
   // The one lock check of the workspace's tab operations. While a script runs,
   // the tab on screen is the one running it: its markers and remaining
@@ -101,13 +91,33 @@ export const NotebookWorkspaceBridge: React.FC = () => {
     }
   }
 
-  // Removing the active tab switches to another one.
-  const assertNotRunningScript = (bufferId: number, action: string) => {
+  const removeTab = async (
+    bufferId: number,
+    action: "close" | "delete",
+    signal?: AbortSignal,
+  ) => {
+    const target = await findTab(bufferId, signal)
+    if (target.archived && action === "close") return
+    const stored = await bufferStore.getAll()
+    signal?.throwIfAborted()
+    if (
+      !target.archived &&
+      pinnedBuffersWithout(stored, bufferId).length === 0
+    ) {
+      throw new NotebookToolError(
+        "last_tab",
+        `Cannot ${action} the only open tab. Create another tab first, then ${action} this one.`,
+      )
+    }
+    // Removing the active tab switches to another one.
     if (getActiveBufferId() === bufferId) {
       refuseWhileScriptRuns(
         `Cannot ${action} the tab while its script is running. Wait for it to finish, then retry.`,
       )
     }
+    // The user may be typing in another field while the agent works.
+    const remove = action === "close" ? archiveBuffer : deleteBuffer
+    await remove(bufferId, { initiator: "agent", focus: false, signal })
   }
 
   // Every switch to another tab through the workspace is refused the same way
@@ -119,9 +129,14 @@ export const NotebookWorkspaceBridge: React.FC = () => {
     }
   }
 
-  const switchTo = async (target: Buffer, initiator: "user" | "agent") => {
+  const switchTo = async (
+    target: Buffer,
+    initiator: "user" | "agent",
+    signal?: AbortSignal,
+  ) => {
+    signal?.throwIfAborted()
     assertCanSwitchTo(target.id as number)
-    await setActiveBuffer(target, { initiator })
+    await setActiveBuffer(target, { initiator, signal })
   }
 
   useEffect(() => {
@@ -143,7 +158,7 @@ export const NotebookWorkspaceBridge: React.FC = () => {
             `Could not create the notebook: the tab limit (${MAX_TABS}) is reached.`,
           )
         }
-        emitAgentEdit({ bufferId: buffer.id })
+        emitAgentEdit({ bufferId: buffer.id }, signal)
         return { bufferId: buffer.id, label: buffer.label }
       },
       async duplicateNotebook({ bufferId, signal }) {
@@ -178,40 +193,30 @@ export const NotebookWorkspaceBridge: React.FC = () => {
         }
         // A background duplicate is fully cloned already, so it mounts no
         // controller — nothing to wait for.
-        emitAgentEdit({ bufferId: created.id })
+        emitAgentEdit({ bufferId: created.id }, signal)
         return { bufferId: created.id, label: created.label }
       },
-      async archiveTab(bufferId) {
-        const target = await findTab(bufferId)
-        if (target.archived) return
-        const remaining = await remainingOpenTabs(bufferId)
-        if (remaining.length === 0) {
-          throw new NotebookToolError(
-            "last_tab",
-            "Cannot close the only open tab. Create another tab first, then close this one.",
-          )
-        }
-        assertNotRunningScript(bufferId, "close")
-        await archiveBuffer(bufferId, AGENT_REMOVAL)
-      },
-      async restoreTab(bufferId) {
-        const target = await findTab(bufferId)
+      archiveTab: (bufferId, signal) => removeTab(bufferId, "close", signal),
+      deleteTab: (bufferId, signal) => removeTab(bufferId, "delete", signal),
+      async restoreTab(bufferId, signal) {
+        const target = await findTab(bufferId, signal)
         if (!target.archived) return
-        await updateBuffer(bufferId, {
-          archived: false,
-          archivedAt: undefined,
-          isTemporary: false,
-          position: nextOpenPosition(await bufferStore.getAll()),
-        })
+        const stored = await bufferStore.getAll()
+        signal?.throwIfAborted()
+        await updateBuffer(
+          bufferId,
+          {
+            archived: false,
+            archivedAt: undefined,
+            isTemporary: false,
+            position: nextOpenPosition(stored),
+          },
+          false,
+          signal,
+        )
       },
-      async activateTab(bufferId) {
-        const target = await bufferStore.getById(bufferId)
-        if (!target || target.isPreviewBuffer) {
-          throw new NotebookToolError(
-            "deleted",
-            `Tab ${bufferId} is not in the workspace.`,
-          )
-        }
+      async activateTab(bufferId, signal) {
+        const target = await findTab(bufferId, signal)
         if (target.archived) {
           throw new NotebookToolError(
             "archived",
@@ -219,11 +224,11 @@ export const NotebookWorkspaceBridge: React.FC = () => {
           )
         }
         if (getActiveBufferId() !== bufferId) {
-          await switchTo(target, "agent")
+          await switchTo(target, "agent", signal)
         }
       },
-      async renameTab(bufferId, label) {
-        await findTab(bufferId)
+      async renameTab(bufferId, label, signal) {
+        await findTab(bufferId, signal)
         const trimmed = label.trim()
         if (trimmed === "" || exceedsBufferNameLimit(trimmed)) {
           throw new NotebookToolError(
@@ -231,32 +236,21 @@ export const NotebookWorkspaceBridge: React.FC = () => {
             `label must be 1–${MAX_BUFFER_NAME_LENGTH} characters after trimming.`,
           )
         }
-        await updateBuffer(bufferId, { label: trimmed })
+        await updateBuffer(bufferId, { label: trimmed }, false, signal)
       },
-      async deleteTab(bufferId) {
-        const target = await findTab(bufferId)
-        const remaining = await remainingOpenTabs(bufferId)
-        if (!target.archived && remaining.length === 0) {
-          throw new NotebookToolError(
-            "last_tab",
-            "Cannot delete the only open tab. Create another tab first, then delete this one.",
-          )
-        }
-        assertNotRunningScript(bufferId, "delete")
-        await deleteBuffer(bufferId, AGENT_REMOVAL)
-      },
-      async activateNotebook(bufferId, cellToFocus, initiator) {
+      async activateNotebook(bufferId, cellToFocus, initiator, signal) {
         // The buffer is claimed by the live side (it is, or is becoming, the
         // active tab): a Dexie write here would land beneath the mounted
         // provider and be clobbered by its next persist. Route the focus
         // through the reveal path the mounted notebook already drains.
         if (getBufferMode(bufferId) !== undefined) {
           const target = await bufferStore.getById(bufferId)
+          signal?.throwIfAborted()
           if (!target || target.archived || !target.notebookViewState) {
             return false
           }
           if (getActiveBufferId() !== bufferId) {
-            await switchTo(target, initiator)
+            await switchTo(target, initiator, signal)
           }
           const cells =
             (await getController(bufferId)?.readView())?.cells ??
@@ -265,6 +259,7 @@ export const NotebookWorkspaceBridge: React.FC = () => {
             ? cells?.find((c) => c.id === cellToFocus)
             : undefined
           if (cell) {
+            signal?.throwIfAborted()
             requestCellReveal({
               bufferId,
               cellId: cell.id,
@@ -280,6 +275,7 @@ export const NotebookWorkspaceBridge: React.FC = () => {
 
         const target = await enqueueBufferTask(bufferId, async () => {
           const buffer = await bufferStore.getById(bufferId)
+          signal?.throwIfAborted()
           if (!buffer || buffer.archived || !buffer.notebookViewState) {
             return null
           }
@@ -301,13 +297,17 @@ export const NotebookWorkspaceBridge: React.FC = () => {
                 ? { maximizedCellId: undefined }
                 : {}),
             }
-            await bufferStore.update(bufferId, { notebookViewState: nextView })
+            await bufferStore.update(
+              bufferId,
+              { notebookViewState: nextView },
+              signal,
+            )
             return { ...buffer, notebookViewState: nextView }
           }
           return buffer
         })
         if (!target) return false
-        await switchTo(target, initiator)
+        await switchTo(target, initiator, signal)
         return true
       },
     })

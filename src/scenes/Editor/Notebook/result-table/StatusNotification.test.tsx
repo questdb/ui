@@ -62,6 +62,44 @@ it("shows the latest refresh duration instead of the retained row frame's durati
   expect(container.textContent).toContain("OK")
 })
 
+it.each([
+  {
+    reason: "user",
+    text: "Cancelled by user",
+    live: "Query cancelled by user",
+  },
+  {
+    reason: "deadline",
+    text: "The agent's tool call timed out",
+    live: "Query cancelled: The agent's tool call timed out",
+  },
+  {
+    reason: "priorFailure",
+    text: "Skipped: a previous query failed",
+    live: "Query skipped: a previous query failed",
+  },
+] as const)(
+  "says why a statement did not run (reason: $reason)",
+  ({ reason, text, live }) => {
+    // When
+    renderComponent(
+      <StatusNotification
+        slot={{
+          key: "select 1",
+          sql: "select 1",
+          refreshing: null,
+          timings: undefined,
+          result: { type: "cancelled", query: "select 1", reason },
+        }}
+      />,
+    )
+
+    // Then
+    expect(screen.getByText(text)).toBeInTheDocument()
+    expect(screen.getByRole("alert")).toHaveTextContent(live)
+  },
+)
+
 describe("StatusNotification during a refresh round", () => {
   const rowsResult: SingleQueryResult = {
     type: "dql",

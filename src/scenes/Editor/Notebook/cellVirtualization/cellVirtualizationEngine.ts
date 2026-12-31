@@ -213,15 +213,24 @@ export class CellVirtualizationEngine {
   canReleaseData(cellId: string): boolean {
     const entry = this.entries.get(cellId)
     if (!entry) return true
-    return !entry.inRetainBand && !entry.inMountBand && !this.isPinned(cellId)
+    return (
+      entry.mode === "placeholder" &&
+      !entry.inRetainBand &&
+      !entry.inMountBand &&
+      !this.isPinned(cellId)
+    )
   }
 
   private requestDrop(cellId: string) {
     const entry = this.entries.get(cellId)
     if (!entry) return
     if (entry.inRetainBand || entry.inMountBand || this.isPinned(cellId)) return
-    this.onCellDataReleasable?.(cellId)
-    if (entry.mode !== "full") return
+    if (entry.mode === "placeholder") {
+      this.onCellDataReleasable?.(cellId)
+      return
+    }
+    // The content goes before its data: a chart still mounted without its rows
+    // would replace its render report with one that waits for data.
     this.pendingDrops.add(cellId)
     this.scheduleNextDrop()
   }
@@ -288,6 +297,7 @@ export class CellVirtualizationEngine {
       if (entry.inRetainBand || entry.inMountBand || this.isPinned(cellId))
         continue
       this.setMode(entry, "placeholder")
+      this.onCellDataReleasable?.(cellId)
       break
     }
     if (this.pendingDrops.size > 0) this.scheduleNextDrop()

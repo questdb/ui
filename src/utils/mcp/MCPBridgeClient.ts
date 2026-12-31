@@ -1,13 +1,17 @@
 import {
-  MCP_UPGRADE_COMMAND,
-  MCP_VERSION_MISMATCH_COPY,
   EXPECTED_MCP_VERSION,
   isBridgeVersionMismatch,
   type BridgeVersionMismatch,
 } from "./protocolVersion"
+import { normalizeAgentInfo } from "./pairValidation"
 import type { Permissions } from "../tools/permissions"
 import { trackEvent } from "../../modules/ConsoleEventTracker"
 import { ConsoleEvent } from "../../modules/ConsoleEventTracker/events"
+import type {
+  AgentInboundMessage,
+  AgentOutboundMessage,
+  AgentResume,
+} from "../localAgent/protocol"
 import {
   WS_CLOSE_CODES,
   type AnyMessage,
@@ -30,17 +34,33 @@ const TERMINAL_BRIDGE_CLOSE_CODES = new Set<number>([
   WS_CLOSE_CODES.major_version_mismatch,
 ])
 
+const AGENT_OUTBOUND_TYPES: Record<AgentOutboundMessage["type"], true> = {
+  agent_status: true,
+  agent_update: true,
+  agent_turn_end: true,
+  agent_question: true,
+  agent_question_closed: true,
+}
+
+const isAgentOutboundMessage = (msg: AnyMessage): msg is AgentOutboundMessage =>
+  typeof msg.type === "string" && Object.hasOwn(AGENT_OUTBOUND_TYPES, msg.type)
+
+export const CONNECTED_ELSEWHERE_ERROR =
+  "Your agent is connected to another browser tab. Disconnect it there, then try again."
+
 const terminalCloseMessage = (code: number, reason: string): string => {
   if (code === WS_CLOSE_CODES.superseded) {
-    return "Another browser tab is paired with this MCP server. Disconnect the other tab or pair this one via a fresh link."
+    return CONNECTED_ELSEWHERE_ERROR
   }
   if (code === WS_CLOSE_CODES.token_invalid) {
-    return "Pairing token is no longer valid, the MCP server likely restarted. Re-pair via a fresh deep link."
+    return "This link no longer works, probably because your agent restarted. Open the new link it shows."
   }
   if (code === WS_CLOSE_CODES.major_version_mismatch) {
-    return `${MCP_VERSION_MISMATCH_COPY.major.message} ${MCP_UPGRADE_COMMAND}`
+    return `Your agent runs a version this console does not support. This console expects ${EXPECTED_MCP_VERSION}.`
   }
-  return reason || `MCP server closed with code ${code}.`
+  return reason && !/\bnpx\b/i.test(reason)
+    ? reason
+    : `The connection closed with code ${code}.`
 }
 
 export type MCPBridgeClientStatus =
@@ -60,8 +80,15 @@ type EventMap = {
   error: Error
   retryAttempt: number
   versionMismatch: BridgeVersionMismatch | null
+  // No retry can succeed: the bridge does not take this key. Every other
+  // close can still end in a connection to the same bridge.
+  keyRejected: undefined
+  agentMessage: AgentOutboundMessage
+  // The console is about to close the socket on purpose; it is still open.
+  closing: CloseReason
 }
 
+export const HELLO_TIMEOUT_MS = 10_000
 const HEARTBEAT_INTERVAL_MS = 5_000
 const PONG_TIMEOUT_MS = 10_000
 const RECONNECT_INTERVAL_MS = 3_000
@@ -108,13 +135,18 @@ export class MCPBridgeClient {
   private permissions: Permissions
   private sessionId: string | null
   private ws: WebSocket | null = null
+  // The socket whose hello_ack the console accepted. It alone carries session
+  // frames either way, so a new socket or a new hello_ack starts unaccepted.
+  private acceptedSocket: WebSocket | null = null
+  private heldAgentStatus: AgentOutboundMessage | null = null
   private _status: MCPBridgeClientStatus = "disconnected"
   private _latencyMs: number | null = null
   private listeners = new Map<
     keyof EventMap,
     Set<Listener<EventMap[keyof EventMap]>>
   >()
-  private pendingResults: ToolResultMessage[] = []
+  private pendingResults = new Set<(connected: boolean) => void>()
+  private helloTimer: ReturnType<typeof setTimeout> | null = null
   private heartbeatTimer: ReturnType<typeof setInterval> | null = null
   private pongTimer: ReturnType<typeof setTimeout> | null = null
   private outstandingPing: { nonce: string; sentAt: number } | null = null
@@ -133,6 +165,7 @@ export class MCPBridgeClient {
     this.emit("retryAttempt", next)
   }
   private onVisibilityChange: (() => void) | null = null
+  private getAgentResume: () => AgentResume | undefined = () => undefined
 
   constructor(opts: MCPBridgeClientOptions) {
     this.opts = opts
@@ -144,6 +177,11 @@ export class MCPBridgeClient {
   // runtime informing rides the dispatcher dirty notice.
   setPermissions(next: Permissions): void {
     this.permissions = next
+  }
+
+  // Read for each hello: what the console has of the agent's turns.
+  setAgentResume(getAgentResume: () => AgentResume | undefined): void {
+    this.getAgentResume = getAgentResume
   }
 
   get status(): MCPBridgeClientStatus {
@@ -182,6 +220,9 @@ export class MCPBridgeClient {
   private setStatus(next: MCPBridgeClientStatus): void {
     if (this._status === next) return
     this._status = next
+    if (next === "disconnected") {
+      for (const finish of this.pendingResults) finish(false)
+    }
     this.emit("status", next)
   }
 
@@ -192,28 +233,79 @@ export class MCPBridgeClient {
   }
 
   disconnect(reason: CloseReason = "user_disconnect"): void {
+    this.emit("closing", reason)
     this.explicitlyClosed = true
     this.cancelReconnect()
+    this.clearHelloTimer()
     this.stopHeartbeat()
     this.detachVisibilityListener()
-    if (this.ws && this.ws.readyState <= WebSocket.OPEN) {
+    const socket = this.ws
+    this.ws = null
+    this.hadSession = false
+    if (socket && socket.readyState <= WebSocket.OPEN) {
       try {
-        this.ws.close(1000, reason)
+        socket.close(1000, reason)
       } catch {
         // Some envs throw on double-close.
       }
     }
-    this.ws = null
-    this.pendingResults = []
     this.setStatus("disconnected")
   }
 
-  sendToolResult(msg: ToolResultMessage): void {
-    if (this.ws && this.ws.readyState === WebSocket.OPEN) {
-      this.send(msg)
-      return
-    }
-    this.pendingResults.push(msg)
+  get sessionAccepted(): boolean {
+    return this.ws !== null && this.ws === this.acceptedSocket
+  }
+
+  // A helloAck listener, or the user's later consent, lets the session start.
+  // `activate` prepares its consumers before anything held reaches them.
+  acceptSession(activate: () => void): void {
+    this.acceptedSocket = this.ws
+    activate()
+    if (!this.sessionAccepted) return
+    const status = this.heldAgentStatus
+    this.heldAgentStatus = null
+    if (status) this.emit("agentMessage", status)
+    for (const finish of this.pendingResults) finish(true)
+  }
+
+  // Queueing is not a write: the result waits for an accepted session, and
+  // `signal` must cancel it for as long as it waits.
+  async sendToolResult(
+    msg: ToolResultMessage,
+    signal: AbortSignal,
+  ): Promise<boolean> {
+    if (signal.aborted || this._status === "disconnected") return false
+    if (this.canSendAgentMessage()) return this.send(msg)
+    return new Promise((resolve) => {
+      const cancel = () => finish(false)
+      const finish = (connected: boolean) => {
+        this.pendingResults.delete(finish)
+        signal.removeEventListener("abort", cancel)
+        resolve(connected && this.send(msg))
+      }
+      this.pendingResults.add(finish)
+      signal.addEventListener("abort", cancel, { once: true })
+    })
+  }
+
+  // Tells the agent only that its call did not run, so it needs no accepted
+  // session and never waits for one.
+  refuseToolCall(requestId: string, text: string): void {
+    this.send({
+      v: EXPECTED_MCP_VERSION,
+      type: "tool_result",
+      requestId,
+      content: [{ type: "text", text }],
+      isError: true,
+    } satisfies ToolResultMessage)
+  }
+
+  canSendAgentMessage(): boolean {
+    return this.sessionAccepted && this.ws?.readyState === WebSocket.OPEN
+  }
+
+  sendAgentMessage(msg: AgentInboundMessage): boolean {
+    return this.canSendAgentMessage() && this.send(msg)
   }
 
   private buildSocketUrl(): string {
@@ -230,10 +322,11 @@ export class MCPBridgeClient {
   }
 
   private openSocket(): void {
-    if (this.ws && this.ws.readyState <= WebSocket.OPEN) return
+    if (this.explicitlyClosed || this.ws) return
     this.setStatus(
       this._status === "reconnecting" ? "reconnecting" : "connecting",
     )
+    if (this.explicitlyClosed) return
     // Never log the URL — the query string carries the auth token.
     const fullUrl = this.buildSocketUrl()
     const factory =
@@ -245,19 +338,27 @@ export class MCPBridgeClient {
       console.error("[MCPBridgeClient] WebSocket constructor threw:", err)
       this.emit(
         "error",
-        err instanceof Error ? err : new Error("WebSocket constructor failed"),
+        new Error("Could not open the connection to your agent."),
       )
       this.scheduleReconnect()
       return
     }
     this.ws = socket
-    socket.addEventListener("open", this.onOpen)
-    socket.addEventListener("message", this.onMessage)
-    socket.addEventListener("close", this.onClose)
-    socket.addEventListener("error", this.onError)
+    socket.addEventListener("open", () => {
+      if (this.ws === socket) this.onOpen(socket)
+    })
+    socket.addEventListener("message", (ev) => {
+      if (this.ws === socket) this.onMessage(ev)
+    })
+    socket.addEventListener("close", (ev) => {
+      if (this.ws === socket) this.onClose(ev)
+    })
+    socket.addEventListener("error", (ev) => {
+      if (this.ws === socket) this.onError(ev)
+    })
   }
 
-  private onOpen = (): void => {
+  private onOpen(socket: WebSocket): void {
     // Never log the token, not even a prefix — 4 bytes is enough to
     // confirm an exfiltrated token if a leak appears elsewhere.
     const hello: HelloMessage = {
@@ -270,10 +371,31 @@ export class MCPBridgeClient {
       consoleOrigin: this.opts.consoleOrigin,
       tools: this.opts.tools,
       permissions: this.permissions,
+      agentResume: this.getAgentResume(),
     }
+    // Stay in `connecting`/`reconnecting` until the bridge acks, but do not
+    // leave pending turns waiting forever on an open, silent socket.
+    this.clearHelloTimer()
+    this.helloTimer = setTimeout(() => {
+      if (this.ws !== socket) return
+      this.clearHelloTimer()
+      // Retire this socket before closing it. A late close or ack must not
+      // interfere with the next socket, and close might not arrive promptly.
+      this.ws = null
+      try {
+        socket.close(WS_CLOSE_CODES.protocol_violation, "hello_timeout")
+      } catch {
+        // Retry even if the socket could not be closed.
+      }
+      this.scheduleReconnect()
+    }, HELLO_TIMEOUT_MS)
     this.send(hello)
-    // Stay in `connecting`/`reconnecting` until the bridge acks — consumers
-    // must not treat the session as usable before hello_ack.
+  }
+
+  private clearHelloTimer(): void {
+    if (this.helloTimer === null) return
+    clearTimeout(this.helloTimer)
+    this.helloTimer = null
   }
 
   private onMessage = (ev: MessageEvent): void => {
@@ -288,9 +410,22 @@ export class MCPBridgeClient {
       // with `protocol_violation` if it cares.
       return
     }
-    if (typeof parsed !== "object" || parsed === null) return
+    if (
+      typeof parsed !== "object" ||
+      parsed === null ||
+      typeof parsed.type !== "string"
+    )
+      return
     // No strict `v` equality: `v` carries bridge semver; same-major drift
     // is tolerated, major mismatches arrive as close code 4004.
+    if (isAgentOutboundMessage(parsed)) {
+      if (this.sessionAccepted) this.emit("agentMessage", parsed)
+      else if (this._status === "connected" && parsed.type === "agent_status") {
+        // The agent need not repeat a status sent while the user decides.
+        this.heldAgentStatus = parsed
+      }
+      return
+    }
     switch (parsed.type) {
       case "hello_ack":
         this.handleHelloAck(parsed)
@@ -299,6 +434,7 @@ export class MCPBridgeClient {
         this.emit("toolCall", parsed)
         return
       case "cancel":
+        // Only stops work, and the bridge may send it before hello_ack.
         this.emit("cancel", parsed)
         return
       case "ping":
@@ -333,6 +469,7 @@ export class MCPBridgeClient {
         terminal: TERMINAL_BRIDGE_CLOSE_CODES.has(code),
       })
     }
+    this.clearHelloTimer()
     this.stopHeartbeat()
     this.ws = null
     if (this.explicitlyClosed) {
@@ -349,6 +486,9 @@ export class MCPBridgeClient {
       if (code === WS_CLOSE_CODES.major_version_mismatch) {
         this.emit("versionMismatch", "major")
       }
+      if (code === WS_CLOSE_CODES.token_invalid) {
+        this.emit("keyRejected", undefined)
+      }
       this.emit("error", new Error(terminalCloseMessage(code, reason)))
       this.setStatus("disconnected")
       return
@@ -362,6 +502,10 @@ export class MCPBridgeClient {
   }
 
   private handleHelloAck(msg: HelloAckMessage): void {
+    const socket = this.ws
+    this.acceptedSocket = null
+    this.heldAgentStatus = null
+    this.clearHelloTimer()
     this.sessionId = msg.sessionId
     if (!this.everHadSession) {
       this.everHadSession = true
@@ -369,20 +513,20 @@ export class MCPBridgeClient {
     }
     this.hadSession = true
     this.consecutiveFailedAttempts = 0
+    const { agent: rawAgent, ...rest } = msg
+    const agent = normalizeAgentInfo(rawAgent)
+    const normalized: HelloAckMessage = agent ? { ...rest, agent } : rest
     // Emit before `connected` so consumers see the drift in the same paint
     // the session goes live, never a frame of clean-connected first.
     this.emit(
       "versionMismatch",
-      isBridgeVersionMismatch(msg.v) ? "minor" : null,
+      isBridgeVersionMismatch(normalized.v) ? "minor" : null,
     )
+    this.emit("helloAck", normalized)
+    // A listener can refuse the session by disconnecting.
+    if (this.ws !== socket) return
     this.setStatus("connected")
-    this.emit("helloAck", msg)
-    if (this.pendingResults.length > 0) {
-      const flushing = this.pendingResults
-      this.pendingResults = []
-      for (const m of flushing) this.send(m)
-    }
-    this.startHeartbeat(msg.heartbeatIntervalMs ?? HEARTBEAT_INTERVAL_MS)
+    this.startHeartbeat(normalized.heartbeatIntervalMs ?? HEARTBEAT_INTERVAL_MS)
   }
 
   private handlePong(msg: PongMessage): void {
@@ -450,7 +594,10 @@ export class MCPBridgeClient {
 
   private scheduleReconnect(): void {
     if (this.explicitlyClosed) return
-    if (this.reconnectTimer) clearTimeout(this.reconnectTimer)
+    if (this.reconnectTimer !== null) {
+      clearTimeout(this.reconnectTimer)
+      this.reconnectTimer = null
+    }
     this.consecutiveFailedAttempts += 1
     if (this.consecutiveFailedAttempts > MAX_CONSECUTIVE_FAILED_ATTEMPTS) {
       void trackEvent(ConsoleEvent.MCP_CONNECT_FAILED)
@@ -458,6 +605,7 @@ export class MCPBridgeClient {
       return
     }
     this.setStatus("reconnecting")
+    if (this.explicitlyClosed || this.ws) return
     const delay = jittered(RECONNECT_INTERVAL_MS)
     this.reconnectTimer = setTimeout(() => {
       this.reconnectTimer = null
@@ -482,6 +630,8 @@ export class MCPBridgeClient {
       if (document.visibilityState !== "visible") return
       if (this.explicitlyClosed) return
       if (this._status === "connected" || this._status === "connecting") return
+      // An open or opening retry already owns this attempt and its budget.
+      if (this.ws) return
       // Don't resurrect a gave-up session on tab focus — the user must
       // click "Try again" to opt back in.
       if (this.consecutiveFailedAttempts > MAX_CONSECUTIVE_FAILED_ATTEMPTS) {
@@ -491,8 +641,7 @@ export class MCPBridgeClient {
         clearTimeout(this.reconnectTimer)
         this.reconnectTimer = null
       }
-      // Wake-from-sleep deserves a fresh retry budget.
-      this.consecutiveFailedAttempts = 0
+      // Foregrounding can speed up a retry, not restart its budget.
       this.openSocket()
     }
     document.addEventListener("visibilitychange", handler)
@@ -505,7 +654,7 @@ export class MCPBridgeClient {
     this.onVisibilityChange = null
   }
 
-  private send(msg: AnyMessage): void {
+  private send(msg: AnyMessage): boolean {
     if (!this.ws || this.ws.readyState !== WebSocket.OPEN) {
       console.warn(
         "[MCPBridgeClient] send dropped — ws not OPEN, type =",
@@ -513,16 +662,15 @@ export class MCPBridgeClient {
         "readyState =",
         this.ws?.readyState,
       )
-      return
+      return false
     }
     try {
       this.ws.send(JSON.stringify(msg))
+      return true
     } catch (err) {
       console.error("[MCPBridgeClient] send threw:", err)
-      this.emit(
-        "error",
-        err instanceof Error ? err : new Error("WebSocket send failed"),
-      )
+      this.emit("error", new Error("Could not send to your agent."))
+      return false
     }
   }
 }

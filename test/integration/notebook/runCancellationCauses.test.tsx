@@ -44,6 +44,7 @@ import {
 } from "../../../src/utils/notebooks/notebookController"
 import type { Client } from "../../../src/utils/questdb/client"
 import { dispatchTool } from "../../../src/utils/tools/dispatch"
+import { TOOL_DEADLINE_REASON } from "../../../src/utils/tools/toolStatus"
 import { dispatchMCPTool } from "../../../src/utils/mcp/dispatchMCPTool"
 import { EXPECTED_MCP_VERSION } from "../../../src/utils/mcp/protocolVersion"
 import { createNotebookFreshness } from "../../../src/utils/notebooks/notebookFreshness"
@@ -105,7 +106,11 @@ const allGranted: Permissions = {
   read: true,
   write: true,
 }
-const callTool = (tool: string, args: Record<string, unknown>) =>
+const callTool = (
+  tool: string,
+  args: Record<string, unknown>,
+  signal = new AbortController().signal,
+) =>
   dispatchTool(
     tool,
     args,
@@ -113,7 +118,7 @@ const callTool = (tool: string, args: Record<string, unknown>) =>
     () => undefined,
     allGranted,
     () => Promise.resolve({ query: "", columns: [], timestamp: 0 }),
-    new AbortController().signal,
+    signal,
   )
 // The same tool from an MCP client, through the bridge's dispatch. A tool
 // that changes a notebook is refused until the client has read it: `freshness`
@@ -462,6 +467,104 @@ describe("an agent's run of the open notebook's cell, stopped from outside", () 
       unmount()
     })
   })
+})
+
+describe("what a cell and the agent's next read of it say of a stopped run", () => {
+  const TIMED_OUT = "The agent's tool call timed out"
+  const CANCELLED = "Cancelled by user"
+  const stops = [
+    {
+      stop: "the deadline of the agent's call",
+      end: (call: AbortController) => call.abort(TOOL_DEADLINE_REASON),
+      error: TIMED_OUT,
+      reason: "deadline",
+    },
+    {
+      stop: "the user's Stop in the chat",
+      end: (call: AbortController) => call.abort(),
+      error: CANCELLED,
+      reason: "user",
+    },
+  ]
+  const WRITE = "INSERT INTO trades VALUES (1)"
+  const cells = [
+    { cell: "one query", sql: SQL, sent: 1, results: ["error"] },
+    {
+      cell: "two queries",
+      sql: `${SQL};\n${SQL} LIMIT 1`,
+      sent: 2,
+      results: ["error", "error"],
+    },
+    {
+      cell: "a script that writes",
+      sql: `${WRITE};\n${SQL}`,
+      sent: 1,
+      results: ["error", "cancelled"],
+    },
+  ]
+  const notebooks = [
+    { place: "the open notebook", idOf: (tabs: Tabs) => tabs.notebook },
+    { place: "a background notebook", idOf: (tabs: Tabs) => tabs.other },
+  ]
+  const cases = notebooks.flatMap((notebook) =>
+    cells.flatMap((cell) =>
+      stops.map((stop) => ({ ...notebook, ...cell, ...stop })),
+    ),
+  )
+
+  it.each(cases)(
+    "names $stop, for $cell in $place",
+    async ({ idOf, sql, sent, results, end, error, reason }) => {
+      // Given the server runs a cell for the agent
+      const tabs = await seedTabs()
+      const bufferId = idOf(tabs)
+      await db.buffers.update(bufferId, {
+        notebookViewState: { cells: [{ id: "run", position: 0, value: sql }] },
+      })
+      const server = holdServer()
+      server.quest.validateQuery = (query) =>
+        Promise.resolve(
+          query === WRITE
+            ? { queryType: "INSERT" }
+            : { query, columns: [], timestamp: 0 },
+        )
+      const { unmount } = await openConsole(server, tabs)
+      const call = new AbortController()
+      const run = callTool(
+        "run_cell",
+        { buffer_id: bufferId, cell_id: "run" },
+        call.signal,
+      )
+      await waitFor(() => expect(server.queries).toHaveLength(sent))
+
+      // When its run is stopped
+      await act(async () => {
+        end(call)
+        await run
+      })
+
+      // Then the cell's result says what stopped each statement
+      const saved = await waitFor(async () => {
+        const snapshot = await loadCellSnapshot(bufferId, "run")
+        expect(snapshot?.results).toHaveLength(results.length)
+        return snapshot?.results
+      })
+      expect(saved).toMatchObject(
+        results.map((type) => ({
+          type,
+          ...(type === "error" ? { error } : { reason }),
+        })),
+      )
+
+      // And so does the agent's next read of the notebook
+      const state = await callTool("get_notebook_state", {
+        buffer_id: bufferId,
+      })
+      expect(state.content).toContain(`"last_run_error_summary":"${error}"`)
+      expect(state.content.includes(CANCELLED)).toBe(error === CANCELLED)
+      unmount()
+    },
+  )
 })
 
 describe("the agent's workspace operations", () => {

@@ -2,18 +2,14 @@ import React, { useState } from "react"
 import { createPortal } from "react-dom"
 import { ClockIcon } from "@phosphor-icons/react"
 import styled from "styled-components"
+import { IconButton } from "../../../../components/IconButton"
 import { Tooltip } from "../../../../components/Tooltip"
 import { formatResultFreshnessTimestamp } from "../../../../utils/format"
 
-const ClockButton = styled.button`
-  display: inline-grid;
-  place-items: center;
+const ClockButton = styled(IconButton)`
   width: 2.4rem;
+  min-width: 2.4rem;
   height: 2.4rem;
-  padding: 0;
-  border: none;
-  border-radius: 0.4rem;
-  background: none;
   color: ${({ theme }) => theme.color.contentSecondary};
 `
 
@@ -30,8 +26,8 @@ const FreshnessClock = ({ date }: { date: Date }) => {
         onOpenChange={setOpen}
       >
         <ClockButton
-          type="button"
-          aria-label="Last refresh"
+          size="sm"
+          label="Last refresh"
           data-hook="preview-result-freshness-clock"
           onFocus={() => setOpen(true)}
           onClick={(event) => {

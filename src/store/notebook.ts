@@ -123,7 +123,7 @@ export type TransientQueryResult = {
   query: string
 }
 
-export type CancelReason = "user" | "priorFailure"
+export type CancelReason = "user" | "deadline" | "priorFailure"
 
 export type CancelledQueryResult = {
   type: "cancelled"

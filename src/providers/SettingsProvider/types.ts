@@ -38,8 +38,8 @@ export type ConsoleConfig = Partial<{
   readOnly?: boolean
   // Ready-made notebooks listed first in the Tabs panel. A non-empty list also
   // switches the console into showcase mode: the Tabs panel opens on the first
-  // visit, the other folders start collapsed and the notebook onboarding modal
-  // stays away.
+  // visit, the other folders start collapsed and neither the release intro
+  // nor the agent promo opens automatically.
   exampleDashboards: ExampleDashboard[]
 }>
 

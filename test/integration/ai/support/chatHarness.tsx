@@ -3,23 +3,39 @@ import "@testing-library/jest-dom/vitest"
 import "fake-indexeddb/auto"
 import React from "react"
 import { createRequire } from "node:module"
-import { act, cleanup, render, screen, waitFor } from "@testing-library/react"
+import {
+  act,
+  cleanup,
+  render,
+  screen,
+  waitFor,
+  within,
+} from "@testing-library/react"
 import userEvent from "@testing-library/user-event"
 import { afterEach, beforeEach, expect, vi } from "vitest"
 import { Provider } from "react-redux"
 import { createStore } from "redux"
 import { ThemeProvider } from "styled-components"
+import type { AgentInboundMessage } from "../../../../src/utils/localAgent/protocol"
 import { darkTheme } from "../../../../src/theme"
 import { TooltipProvider } from "../../../../src/components/Tooltip"
 import { ToastContainer, toast } from "../../../../src/components/Toast"
 import rootReducer from "../../../../src/store/reducers"
 import { db } from "../../../../src/store/db"
+import * as eventTracker from "../../../../src/modules/ConsoleEventTracker"
 import { aiConversationStore } from "../../../../src/store/aiConversations"
 import { LocalStorageProvider } from "../../../../src/providers/LocalStorageProvider"
 import { AIStatusProvider } from "../../../../src/providers/AIStatusProvider"
 import { AIConversationProvider } from "../../../../src/providers/AIConversationProvider"
 import { AIChatButton } from "../../../../src/scenes/Layout/AIChatButton"
-import AIChatWindow from "../../../../src/scenes/Editor/AIChatWindow"
+// Preload the drawer with the harness's mocked dependencies before React.lazy.
+import "../../../../src/scenes/Editor/AIChatWindow"
+import { AIChatWindowLazy } from "../../../../src/scenes/Editor/AIChatWindow/AIChatWindowLazy"
+// After the drawer: loaded first, the bridge's import cycle leaves
+// QuestContext undefined in ExplainQueryButton.
+import { MCPBridgeProvider } from "../../../../src/providers/MCPBridgeProvider"
+import { createQueryKey } from "../../../../src/scenes/Editor/Monaco/utils"
+import * as QuestDB from "../../../../src/utils/questdb"
 import type { AiAssistantSettings } from "../../../../src/providers/LocalStorageProvider/types"
 import type { AIConversation } from "../../../../src/providers/AIConversationProvider/types"
 import {
@@ -69,8 +85,10 @@ vi.mock("@monaco-editor/react", async (importOriginal) => {
   }
 })
 
-vi.mock("../../../../src/modules/ConsoleEventTracker", () => ({
-  trackEvent: vi.fn(),
+// Events are written to IndexedDB, as with telemetry on, but never sent.
+vi.mock("../../../../src/modules/ConsoleEventTracker/sendPipeline", () => ({
+  startPipeline: () => undefined,
+  stopPipeline: () => undefined,
 }))
 
 // Vitest 1 otherwise retains Node's native storage instead of jsdom's storage.
@@ -118,13 +136,62 @@ export const seedChat = async (
   return conversation
 }
 
+// The editor's record of a failed run, as Fix query reads it: the error from
+// executionRefs and the word at the error position from the Monaco model.
+export const failQuery = (
+  bufferId: number,
+  sql: string,
+  error: { message: string; position: number },
+) => {
+  const queryKey = createQueryKey(sql, 0)
+  const model = {
+    getPositionAt: (offset: number) => ({ lineNumber: 1, column: offset + 1 }),
+    getWordAtPosition: ({ column }: { column: number }) => {
+      const word = /^\w+/.exec(sql.slice(column - 1))?.[0]
+      return word
+        ? { word, startColumn: column, endColumn: column + word.length }
+        : null
+    },
+  }
+  editorAdapter.overrides = {
+    ...editorAdapter.overrides,
+    editorRef: {
+      current: { getModel: () => model },
+    } as unknown as EditorContext["editorRef"],
+    executionRefs: {
+      current: {
+        [bufferId]: {
+          [queryKey]: {
+            error: {
+              type: QuestDB.Type.ERROR,
+              error: error.message,
+              position: error.position,
+              query: sql,
+            },
+            queryText: sql,
+            startOffset: 0,
+            endOffset: sql.length,
+          },
+        },
+      },
+    },
+  }
+  return queryKey
+}
+
 export const renderChat = (
   provider: ProviderName = "openai",
   children?: React.ReactNode,
   settings?: AiAssistantSettings,
-  // Mounts the real EditorProvider around the chat, as the app does, for flows
-  // that open or change tabs. It renders once IndexedDB holds an active tab.
-  { withEditor = false }: { withEditor?: boolean } = {},
+  // With the MCP bridge mounted, children can pair a local agent through
+  // useMCPBridge().connect.
+  // withEditor mounts the real EditorProvider around the chat, as the app
+  // does, for flows that open or change tabs. It renders once IndexedDB holds
+  // an active tab.
+  {
+    bridge = false,
+    withEditor = false,
+  }: { bridge?: boolean; withEditor?: boolean } = {},
 ) => {
   const configured =
     provider === "anthropic"
@@ -136,13 +203,17 @@ export const renderChat = (
   )
   const store = createStore(rootReducer)
   const chat = (
+    <AIStatusProvider>
+      <AIChatButton />
+      <div id="side-panel-right" />
+      <AIChatWindowLazy />
+      <ToastContainer />
+      {children}
+    </AIStatusProvider>
+  )
+  const conversation = (
     <AIConversationProvider>
-      <AIStatusProvider>
-        <AIChatButton />
-        <AIChatWindow />
-        <ToastContainer />
-        {children}
-      </AIStatusProvider>
+      {bridge ? <MCPBridgeProvider>{chat}</MCPBridgeProvider> : chat}
     </AIConversationProvider>
   )
   const result = render(
@@ -150,7 +221,11 @@ export const renderChat = (
       <TooltipProvider>
         <Provider store={store}>
           <LocalStorageProvider>
-            {withEditor ? <EditorProvider>{chat}</EditorProvider> : chat}
+            {withEditor ? (
+              <EditorProvider>{conversation}</EditorProvider>
+            ) : (
+              conversation
+            )}
           </LocalStorageProvider>
         </Provider>
       </TooltipProvider>
@@ -282,6 +357,18 @@ beforeEach(async () => {
   sessionStorage.clear()
   await db.ai_conversations.clear()
   await db.ai_conversation_messages.clear()
+  await db.ai_message_images.clear()
+  await db.events.clear()
+  await eventTracker.start({
+    id: "test",
+    version: "",
+    os: "",
+    package: "",
+    enabled: true,
+    instance_name: "",
+    instance_type: "",
+    instance_desc: "",
+  })
   Element.prototype.scrollIntoView = vi.fn()
   vi.stubGlobal(
     "ResizeObserver",
@@ -300,6 +387,7 @@ beforeEach(async () => {
 })
 afterEach(() => {
   cleanup()
+  eventTracker.stop()
   toast.dismiss()
   clock = Math.max(clock, Date.now())
   vi.useRealTimers()
@@ -335,10 +423,31 @@ type ResponseBuilders = {
   ) => boolean
   getOpenAIConfiguredSettings: () => Record<string, string>
   getAnthropicConfiguredSettings: () => Record<string, string>
+  getCustomProviderConfiguredSettings: (config: {
+    contextWindow: number
+  }) => Record<string, string>
 }
 export const fixtures = createRequire(import.meta.url)(
   "../../../e2e/utils/aiAssistant.js",
 ) as ResponseBuilders
+// The harness's default settings leave Read off. These are the same settings
+// with Read granted to the provider, for flows that send query results, error
+// details or earlier turns stored without a Read mark.
+export const settingsWithRead = (
+  provider: "openai" | "anthropic" = "openai",
+): AiAssistantSettings => {
+  const configured =
+    provider === "anthropic"
+      ? fixtures.getAnthropicConfiguredSettings()
+      : fixtures.getOpenAIConfiguredSettings()
+  const settings = JSON.parse(
+    configured["ai.assistant.settings"],
+  ) as AiAssistantSettings
+  const granted = settings.providers[provider]
+  if (!granted) throw new Error(`${provider} test settings are missing`)
+  granted.read = true
+  return settings
+}
 export const httpResponse = ({
   body,
   statusCode = 200,
@@ -377,6 +486,7 @@ export const chatServer = (
 ) => {
   const server = {
     requests: [] as Array<{ request: Request; body: Record<string, unknown> }>,
+    titleRequests: [] as Array<Record<string, unknown>>,
     otherRequests: [] as Request[],
     other: (request: Request): Response | Promise<Response> => {
       throw new Error(`Unexpected HTTP request: ${request.url}`)
@@ -399,8 +509,10 @@ export const chatServer = (
         return server.other(request)
       }
       const body = (await request.json()) as Record<string, unknown>
-      if (fixtures.isTitleRequest(provider, body))
+      if (fixtures.isTitleRequest(provider, body)) {
+        server.titleRequests.push(body)
         return httpResponse(fixtures.createChatTitleResponse(provider))
+      }
       server.requests.push({ request, body })
       const reply = replies.shift()
       if (!reply)
@@ -410,7 +522,28 @@ export const chatServer = (
   )
   return server
 }
+// First send waits for IndexedDB to commit the question before dispatch.
+export const waitForAgentPrompt = (sent: AgentInboundMessage[]) =>
+  waitFor(() => {
+    const prompt = sent.find((message) => message.type === "agent_prompt")
+    if (!prompt) throw new Error("Expected a local agent prompt")
+    return prompt
+  })
+
 export const sendMessage = async (text: string) => {
   await userEvent.type(getByHook("chat-input-textarea"), text)
   await userEvent.click(getByHook("chat-send-button"))
+}
+
+// Confirms and dismisses the post-handshake agent re-consent modal after a
+// manual connect() receives hello_ack.agent.
+export const confirmAgentReconsent = async () => {
+  const dialog = await screen.findByRole("alertdialog")
+  await userEvent.click(within(dialog).getByRole("button", { name: "Connect" }))
+  await userEvent.click(
+    await within(dialog).findByRole("button", { name: "Dismiss" }),
+  )
+  await waitFor(() =>
+    expect(screen.queryByRole("alertdialog")).not.toBeInTheDocument(),
+  )
 }

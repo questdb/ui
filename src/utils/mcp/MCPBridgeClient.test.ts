@@ -1,7 +1,12 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest"
-import { MCPBridgeClient } from "./MCPBridgeClient"
+import {
+  HELLO_TIMEOUT_MS,
+  MAX_RECONNECT_ATTEMPTS,
+  MCPBridgeClient,
+} from "./MCPBridgeClient"
 import { EXPECTED_MCP_VERSION } from "./protocolVersion"
 import { WS_CLOSE_CODES, type HelloMessage, type ToolSchema } from "./types"
+import type { AgentOutboundMessage } from "../localAgent/protocol"
 
 // A version within the same major as expected — drifted enough to read as a
 // mismatch, yet never equal to EXPECTED_MCP_VERSION whatever it's bumped to.
@@ -88,6 +93,7 @@ const makeClient = () => {
       return lastSocket as unknown as WebSocket
     },
   })
+  client.on("helloAck", () => client.acceptSession(() => undefined))
   return {
     client,
     socket: () => {
@@ -173,15 +179,22 @@ describe("MCPBridgeClient", () => {
 
   it("ignores unknown message types (forward-compat)", () => {
     const { client, socket } = makeClient()
+    const agentMessages: AgentOutboundMessage[] = []
+    client.on("agentMessage", (m) => agentMessages.push(m))
     client.connect()
     handshake(client, socket())
-    expect(() =>
-      socket().receive({
+    for (const payload of [
+      {
         v: EXPECTED_MCP_VERSION,
         type: "future_unknown_message",
         payload: { whatever: 1 },
-      }),
-    ).not.toThrow()
+      },
+      { v: EXPECTED_MCP_VERSION, type: "toString" },
+      { v: EXPECTED_MCP_VERSION, type: { toString: null } },
+    ]) {
+      expect(() => socket().receive(payload)).not.toThrow()
+    }
+    expect(agentMessages).toEqual([])
     expect(client.status).toBe("connected")
   })
 
@@ -211,13 +224,16 @@ describe("MCPBridgeClient", () => {
     handshake(client, socket(), "session-A")
     socket().dropFromServer()
     expect(client.status).toBe("reconnecting")
-    client.sendToolResult({
-      v: EXPECTED_MCP_VERSION,
-      type: "tool_result",
-      requestId: "r1",
-      content: [{ type: "text", text: "{}" }],
-      isError: false,
-    })
+    void client.sendToolResult(
+      {
+        v: EXPECTED_MCP_VERSION,
+        type: "tool_result",
+        requestId: "r1",
+        content: [{ type: "text", text: "{}" }],
+        isError: false,
+      },
+      new AbortController().signal,
+    )
     vi.advanceTimersByTime(5000)
     // `socket()` returns the *latest* socket — the reconnect just created a
     // new one, so this is NOT the original socket from before the drop.
@@ -243,6 +259,34 @@ describe("MCPBridgeClient", () => {
 
     expect(firstConnectUrl).not.toContain("lastSessionId")
     expect(reconnectUrl).toContain("lastSessionId=session-A")
+  })
+
+  it("tells the bridge on each reconnect what it has of the agent's turns, and nothing without an agent", () => {
+    // Given
+    vi.useFakeTimers()
+    const { client, socket } = makeClient()
+    let lastSeq: number | null = null
+    client.setAgentResume(() =>
+      lastSeq === null ? undefined : { lastSeq, turns: [] },
+    )
+    client.connect()
+    const hellos: HelloMessage[] = []
+
+    // When it connects without an agent, and then twice with one
+    for (const next of [null, 7, 9]) {
+      lastSeq = next
+      handshake(client, socket())
+      hellos.push(JSON.parse(socket().sent[0]) as HelloMessage)
+      socket().dropFromServer()
+      vi.advanceTimersByTime(5000)
+    }
+
+    // Then
+    expect(hellos[0]).not.toHaveProperty("agentResume")
+    expect(hellos.slice(1).map(({ agentResume }) => agentResume)).toEqual([
+      { lastSeq: 7, turns: [] },
+      { lastSeq: 9, turns: [] },
+    ])
   })
 
   it("disconnect() closes the WS without sending a close frame", () => {
@@ -299,24 +343,6 @@ describe("MCPBridgeClient", () => {
     expect(seen[0]).toBeGreaterThanOrEqual(0)
   })
 
-  it("gives up after MAX consecutive failed reconnects (status → disconnected)", () => {
-    vi.useFakeTimers()
-    const { client, socket } = makeClient()
-    client.connect()
-    handshake(client, socket())
-    socket().dropFromServer()
-    expect(client.status).toBe("reconnecting")
-    for (let i = 0; i < 25; i++) {
-      vi.advanceTimersByTime(4_000)
-      try {
-        socket().dropFromServer()
-      } catch {
-        // No new socket created — we've given up.
-      }
-    }
-    expect(client.status).toBe("disconnected")
-  })
-
   it("a successful helloAck resets the give-up counter", () => {
     vi.useFakeTimers()
     const { client, socket } = makeClient()
@@ -335,6 +361,68 @@ describe("MCPBridgeClient", () => {
     expect(client.status).toBe("reconnecting")
   })
 
+  it("retires silent reconnect sockets and exhausts the retry budget", () => {
+    vi.useFakeTimers()
+    const { client, socket } = makeClient()
+    const retry = vi.fn()
+    client.on("retryAttempt", retry)
+    client.connect()
+    handshake(client, socket())
+    socket().dropFromServer()
+
+    for (let i = 0; i < MAX_RECONNECT_ATTEMPTS; i++) {
+      const previous = socket()
+      vi.advanceTimersToNextTimer()
+      const waiting = socket()
+      expect(waiting).not.toBe(previous)
+      waiting.open()
+      vi.advanceTimersByTime(HELLO_TIMEOUT_MS - 1)
+      expect(client.status).toBe("reconnecting")
+      vi.advanceTimersByTime(1)
+      expect(waiting.lastCloseArgs?.reason).toBe("hello_timeout")
+    }
+    expect(client.status).toBe("disconnected")
+    expect(retry.mock.calls.flat()).toEqual(
+      Array.from({ length: MAX_RECONNECT_ATTEMPTS + 1 }, (_, i) => i + 1),
+    )
+    expect(vi.getTimerCount()).toBe(0)
+  })
+
+  it("isolates old socket events and clears the deadline on ack or disconnect", () => {
+    vi.useFakeTimers()
+    const { client, socket } = makeClient()
+    client.connect()
+    const old = socket()
+    old.open()
+    vi.advanceTimersByTime(HELLO_TIMEOUT_MS)
+    vi.advanceTimersToNextTimer()
+    const replacement = socket()
+    replacement.open()
+    old.receive({
+      v: EXPECTED_MCP_VERSION,
+      type: "hello_ack",
+      sessionId: "old",
+    })
+    old.dropFromServer()
+    expect(client.status).toBe("reconnecting")
+    replacement.receive({
+      v: EXPECTED_MCP_VERSION,
+      type: "hello_ack",
+      sessionId: "new",
+      heartbeatIntervalMs: HELLO_TIMEOUT_MS * 2,
+    })
+    vi.advanceTimersByTime(HELLO_TIMEOUT_MS)
+    expect(client.status).toBe("connected")
+    expect(replacement.lastCloseArgs).toBeNull()
+
+    replacement.dropFromServer()
+    vi.advanceTimersToNextTimer()
+    socket().open()
+    client.disconnect()
+    expect(client.status).toBe("disconnected")
+    expect(vi.getTimerCount()).toBe(0)
+  })
+
   // Bridge-originated terminal close codes must NOT enter the reconnect
   // loop — reconnecting hits the same wall. Stop retrying and surface a
   // typed `error` so the UI can distinguish them from "bridge is dead".
@@ -347,17 +435,17 @@ describe("MCPBridgeClient", () => {
       {
         code: WS_CLOSE_CODES.superseded,
         label: "superseded (4001)",
-        expectInMessage: "Another browser tab is paired",
+        expectInMessage: "Your agent is connected to another browser tab",
       },
       {
         code: WS_CLOSE_CODES.token_invalid,
         label: "token_invalid (4002)",
-        expectInMessage: "token is no longer valid",
+        expectInMessage: "This link no longer works",
       },
       {
         code: WS_CLOSE_CODES.major_version_mismatch,
         label: "major_version_mismatch (4004)",
-        expectInMessage: "incompatible with what this console expects",
+        expectInMessage: "runs a version this console does not support",
       },
     ]
     for (const { code, label, expectInMessage } of cases) {
@@ -454,5 +542,65 @@ describe("MCPBridgeClient", () => {
     expect(original.lastCloseArgs?.reason).toBe("pong_timeout")
     // NOT 1006 — the spec-forbidden code that used to throw and no-op.
     expect(original.lastCloseArgs?.code).not.toBe(1006)
+  })
+
+  it.each([
+    {
+      name: "falls back to Agent for a blank label",
+      raw: { id: "custom-1", label: "   ", cwd: "/tmp/workspace" },
+      expected: { id: "custom-1", label: "Agent", cwd: "/tmp/workspace" },
+    },
+    {
+      name: "replaces control and bidi characters in label and cwd",
+      raw: {
+        id: "claude",
+        label: "Claude\u202eCode",
+        cwd: "/tmp\nworkspace",
+      },
+      expected: {
+        id: "claude",
+        label: "Claude\uFFFDCode",
+        cwd: "/tmp\uFFFDworkspace",
+      },
+    },
+    {
+      name: "cuts overlong label and cwd to their display limits",
+      raw: {
+        id: "claude",
+        label: "a".repeat(129),
+        cwd: `/${"b".repeat(4096)}`,
+      },
+      expected: {
+        id: "claude",
+        label: `${"a".repeat(127)}…`,
+        cwd: `/${"b".repeat(4094)}…`,
+      },
+    },
+    {
+      name: "drops agent when label is not a string",
+      raw: { id: "claude", label: 42, cwd: "/tmp/workspace" },
+      expected: undefined,
+    },
+  ])("validates and sanitizes hello_ack.agent ($name)", ({ raw, expected }) => {
+    // Given a connecting client observing helloAck
+    const { client, socket } = makeClient()
+    const acks: Array<{ agent?: unknown }> = []
+    client.on("helloAck", (ack) => acks.push(ack))
+    client.connect()
+    socket().open()
+
+    // When the bridge sends hello_ack with agent metadata
+    socket().receive({
+      v: EXPECTED_MCP_VERSION,
+      type: "hello_ack",
+      sessionId: "s1",
+      heartbeatIntervalMs: 5_000,
+      seenToolCount: 1,
+      agent: raw,
+    })
+
+    // Then emitted helloAck carries only validated display-safe metadata
+    expect(acks).toHaveLength(1)
+    expect(acks[0].agent).toEqual(expected)
   })
 })

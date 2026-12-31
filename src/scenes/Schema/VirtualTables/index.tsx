@@ -198,6 +198,8 @@ const VirtualTables: FC<VirtualTablesProps> = ({
   } = useAIStatus()
 
   const { handleExplainSchema } = useAIQuickActions()
+  const explainSchemaRef = useRef(handleExplainSchema)
+  explainSchemaRef.current = handleExplainSchema
   const { appendQuery, openTableNotebook, tabsDisabled } = useEditor()
   // renderRow is memoized on schema state only; read the provider callback
   // through a ref so a row never calls a stale openTableNotebook (and with it a
@@ -766,7 +768,7 @@ const VirtualTables: FC<VirtualTablesProps> = ({
                       void trackEvent(ConsoleEvent.SCHEMA_CONTEXT_EXPLAIN, {
                         kind: item.kind,
                       })
-                      await handleExplainSchema(
+                      await explainSchemaRef.current(
                         item.table.id,
                         item.name,
                         item.kind as TableKind,
@@ -845,6 +847,10 @@ const VirtualTables: FC<VirtualTablesProps> = ({
       openedContextMenu,
       navigateInTree,
       getOrFetchSymbolDetails,
+      aiStatus,
+      canUse,
+      isConfigured,
+      hasSchemaAccess,
       tabsDisabled,
     ],
   )

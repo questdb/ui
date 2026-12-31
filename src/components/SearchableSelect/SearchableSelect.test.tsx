@@ -584,6 +584,8 @@ describe("SearchableSelect keyboard and pointer interaction", () => {
     fireEvent.keyDown(input(), { key: "Enter", keyCode: 229 })
     // Then
     expect(picked()).toEqual([])
+    await user.keyboard("{Enter}")
+    expect(picked()).toEqual(["price"])
   })
 
   it("opens a single-select on its value, and Enter keeps it", async () => {

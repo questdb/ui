@@ -3,6 +3,8 @@ import "../../../src/test/stubBrowserGlobals"
 import type { Permissions } from "../../../src/utils/tools/permissions"
 import { beforeEach, describe, it, expect, vi } from "vitest"
 import { dispatchTool } from "../../../src/utils/tools/dispatch"
+import { bridgeTools } from "../../../src/utils/tools/tools"
+import { AIOperationStatus } from "../../../src/providers/AIStatusProvider"
 import {
   createModelToolsClient,
   type ModelToolsClient,
@@ -12,6 +14,7 @@ import {
   __resetNotebookAIBridgeForTests,
   emitUserAction,
   getBufferActionSeq,
+  registerWorkspace,
   signalUserEdit,
 } from "../../../src/utils/notebooks/notebookAIBridge"
 import { onAgentEdit } from "../../../src/utils/notebooks/agentActivity"
@@ -46,12 +49,14 @@ import {
 import { Client } from "../../../src/utils/questdb/client"
 import type { ValidateQueryResult } from "../../../src/utils/questdb/types"
 import { dispatchMCPTool } from "../../../src/utils/mcp/dispatchMCPTool"
+import { textOf } from "../../../src/utils/mcp/types"
 import { EXPECTED_MCP_VERSION } from "../../../src/utils/mcp/protocolVersion"
 import type { ToolExecutionContext } from "../../../src/utils/ai/shared"
 import { createNotebookFreshness } from "../../../src/utils/notebooks/notebookFreshness"
 import { computeAgentCellGridH } from "../../../src/scenes/Editor/Notebook/cellSizing"
 import { trackEvent } from "../../../src/modules/ConsoleEventTracker"
 import { ConsoleEvent } from "../../../src/modules/ConsoleEventTracker/events"
+import { seedNotebookBuffer } from "./support/seedNotebookBuffer"
 
 vi.mock("../../../src/modules/ConsoleEventTracker", () => ({
   trackEvent: vi.fn(),
@@ -474,16 +479,21 @@ describe("dispatchTool — notebook tools (happy path)", () => {
           results: ["success", "ERROR: boom", "cancelled"],
         }),
     })
+    const status = vi.fn(noopStatus)
     // When the agent adds a cell and runs it
     const res = await dispatchTool(
       "add_cell",
       { buffer_id: 1, sql: "SELECT 1; SELECT bad; SELECT 2", run: true },
       makeClient(),
-      noopStatus,
+      status,
       ALL_GRANTED,
       dqlValidator,
     )
     // Then the run is auto-run gated and every query status is reported
+    expect(status).toHaveBeenLastCalledWith(
+      AIOperationStatus.RunningCell,
+      expect.objectContaining({ failed: "ERROR: boom" }),
+    )
     expect(runCell).toHaveBeenCalledWith(
       expect.any(String),
       undefined,
@@ -495,6 +505,153 @@ describe("dispatchTool — notebook tools (happy path)", () => {
       queryCount: 3,
       results: ["success", "ERROR: boom", "cancelled"],
     })
+  })
+
+  const NOT_CLASSIFIED = "VALIDATION_UNAVAILABLE: could not classify SQL."
+  const NO_AUTO_WRITE = "Not run: write statements are never run automatically."
+  const runSummaries: Record<string, RunCellSummary> = {
+    ok: { success: true, queryCount: 1, results: ["success"] },
+    error: { success: false, queryCount: 1, results: ["ERROR: boom"] },
+    write: { success: false, queryCount: 0, results: [], skipped: "INSERT" },
+    // Only a comment: the runner finds no query in it.
+    comment: { success: false, queryCount: 0, results: [] },
+    unclassified: {
+      success: false,
+      queryCount: 0,
+      results: [],
+      denied: NOT_CLASSIFIED,
+      deniedCode: "classify_failed",
+    },
+  }
+
+  it.each<{
+    tool: "run_cell" | "add_cell" | "apply_notebook_state"
+    cells: string[]
+    canRead?: boolean
+    outcome: Record<string, unknown>
+  }>([
+    {
+      tool: "run_cell",
+      cells: ["unclassified"],
+      outcome: { failed: NOT_CLASSIFIED },
+    },
+    {
+      tool: "run_cell",
+      cells: ["markdown"],
+      outcome: { cancelled: "Not run: Markdown cells are not executable." },
+    },
+    { tool: "run_cell", cells: ["comment"], outcome: { ended: true } },
+    {
+      tool: "add_cell",
+      cells: ["write"],
+      outcome: { cancelled: NO_AUTO_WRITE },
+    },
+    {
+      tool: "add_cell",
+      cells: ["unclassified"],
+      canRead: false,
+      outcome: {
+        failed:
+          "QuestDB validation request failed. Check the connection and retry.",
+      },
+    },
+    {
+      tool: "apply_notebook_state",
+      cells: ["write", "markdown"],
+      outcome: { cancelled: NO_AUTO_WRITE },
+    },
+    {
+      tool: "apply_notebook_state",
+      cells: ["ok", "write", "write"],
+      outcome: { cancelled: `2 of 3 cells: ${NO_AUTO_WRITE}` },
+    },
+    {
+      tool: "apply_notebook_state",
+      cells: ["comment", "ok", "ok"],
+      outcome: { ended: true },
+    },
+    {
+      tool: "apply_notebook_state",
+      cells: ["comment", "ok", "error"],
+      outcome: { failed: "1 of 2 cells: ERROR: boom" },
+    },
+    {
+      tool: "apply_notebook_state",
+      cells: ["write", "error", "unclassified", "ok"],
+      outcome: {
+        failed: [
+          "1 of 4 cells: ERROR: boom",
+          `1 of 4 cells: ${NOT_CLASSIFIED}`,
+          `1 of 4 cells: ${NO_AUTO_WRITE}`,
+        ].join("\n"),
+      },
+    },
+    {
+      tool: "apply_notebook_state",
+      cells: ["error"],
+      canRead: false,
+      outcome: { failed: "Cell execution failed." },
+    },
+  ])(
+    "$tool ends the step of its runs with why a cell did not run: $cells",
+    async ({ tool, cells, canRead = true, outcome }) => {
+      // Given cells whose runs end this way
+      const texts = cells.map((kind, index) => `${kind} ${index}`)
+      mountLive(
+        1,
+        texts.map((text, index) =>
+          cell(`c${index}`, text, {
+            type: cells[index] === "markdown" ? "markdown" : "sql",
+          }),
+        ),
+        {
+          runCell: (_id, _signal, sql) =>
+            Promise.resolve(runSummaries[sql?.split(" ")[0] ?? ""]),
+        },
+      )
+      const status = vi.fn(noopStatus)
+
+      // When
+      await dispatchTool(
+        tool,
+        {
+          buffer_id: 1,
+          ...(tool === "run_cell" && { cell_id: "c0" }),
+          ...(tool === "add_cell" && { sql: texts[0], run: true }),
+          ...(tool === "apply_notebook_state" && {
+            cells: texts.map((value, index) => ({ id: `c${index}`, value })),
+          }),
+        },
+        makeClient(),
+        status,
+        { ...ALL_GRANTED, read: canRead },
+        dqlValidator,
+      )
+
+      // Then
+      const [type, args] = status.mock.calls.at(-1)!
+      expect(type).toBe(AIOperationStatus.RunningCell)
+      const { callId: _callId, cellId: _cellId, ...ending } = args!
+      expect(ending).toEqual(outcome)
+    },
+  )
+
+  it("apply_notebook_state shows no run when it runs no cell", async () => {
+    mountLive(1, [cell("c", "Note", { type: "markdown" })])
+    const status = vi.fn(noopStatus)
+
+    await dispatchTool(
+      "apply_notebook_state",
+      { buffer_id: 1, cells: [{ id: "c", value: "Note" }] },
+      makeClient(),
+      status,
+      ALL_GRANTED,
+      dqlValidator,
+    )
+
+    expect(new Set(status.mock.calls.map(([type]) => type))).toEqual(
+      new Set([AIOperationStatus.BuildingNotebook]),
+    )
   })
 
   it("update_cell writes only the value", async () => {
@@ -515,25 +672,51 @@ describe("dispatchTool — notebook tools (happy path)", () => {
   })
 
   it("run_cell serialises the explicit per-query shape and never leaks data keys", async () => {
-    // Given a runner that fails its only query
+    // Given a cell whose first run succeeds
     mountLive(1, [cell("c")], {
-      runCell: () =>
-        Promise.resolve({
-          success: false,
-          queryCount: 1,
-          results: ["ERROR: syntax"],
-        }),
+      runCell: (_id, _signal, sql) =>
+        sql === "SELECT 1"
+          ? okRun()
+          : Promise.resolve({
+              success: false,
+              queryCount: 1,
+              results: ["ERROR: syntax"],
+            }),
     })
-    // When the agent runs the cell
-    const res = await dispatchTool(
-      "run_cell",
-      { buffer_id: 1, cell_id: "c" },
+    const status = vi.fn(noopStatus)
+    const run = () =>
+      dispatchTool(
+        "run_cell",
+        { buffer_id: 1, cell_id: "c" },
+        makeClient(),
+        status,
+        ALL_GRANTED,
+        dqlValidator,
+      )
+    expect(JSON.parse((await run()).content)).toEqual(await okRun())
+
+    // When the agent edits the cell and the rerun fails
+    await dispatchTool(
+      "update_cell",
+      { buffer_id: 1, cell_id: "c", value: "SELECT FROM" },
       makeClient(),
       noopStatus,
       ALL_GRANTED,
       dqlValidator,
     )
-    // Then the response is the explicit per-query shape
+    const res = await run()
+
+    // Then each invocation has its own start and single outcome
+    const first = status.mock.calls[0][1]?.callId
+    const second = status.mock.calls[2][1]?.callId
+    expect(first).not.toBe(second)
+    expect(status.mock.calls.map(([, args]) => args)).toEqual([
+      { cellId: "c", callId: first },
+      { cellId: "c", callId: first, ended: true },
+      { cellId: "c", callId: second },
+      { cellId: "c", callId: second, failed: "ERROR: syntax" },
+    ])
+    expect(res.is_error).not.toBe(true)
     const parsed = JSON.parse(res.content) as Record<string, unknown>
     expect(parsed).toEqual({
       success: false,
@@ -2128,18 +2311,25 @@ describe("dispatchTool — notebook tools (happy path)", () => {
           {
             id: "b",
             name: "Trades",
-            value: "SELECT 1",
+            value: "SELECT 1; SELECT 2",
             mode: "draw",
             auto_refresh: "5s",
             view: "result",
             chart_config: {
               x_column: "ts",
-              right_axis: null,
+              right_axis: { name: "RSI", min: 0, max: 100 },
               queries: [
                 {
                   type: "line",
                   y_columns: ["price"],
                   partition_by_column: "symbol",
+                },
+                {
+                  type: "bar",
+                  y_columns: ["rsi"],
+                  axis: "right",
+                  name: "RSI",
+                  enabled: false,
                 },
               ],
             },
@@ -2158,7 +2348,7 @@ describe("dispatchTool — notebook tools (happy path)", () => {
     expect(cellIds(state)).toEqual(["b"])
     expect(cellById(state, "b")).toMatchObject({
       name: "Trades",
-      value: "SELECT 1",
+      value: "SELECT 1; SELECT 2",
       mode: "draw",
       autoRefresh: "5s",
       paneView: "result",
@@ -2166,7 +2356,15 @@ describe("dispatchTool — notebook tools (happy path)", () => {
         xColumn: "ts",
         queries: [
           { type: "line", yColumns: ["price"], partitionByColumn: "symbol" },
+          {
+            type: "bar",
+            yColumns: ["rsi"],
+            axis: "right",
+            name: "RSI",
+            enabled: false,
+          },
         ],
+        rightAxis: { name: "RSI", min: 0, max: 100 },
       },
     })
     expect(state.parts.settings.layoutMode).toBe("grid")
@@ -2997,6 +3195,117 @@ describe("dispatchTool — notebook tools (happy path)", () => {
     expect(res.is_error).toBeUndefined()
     expect(cellById(live.state, "c")?.value).toBe("SELECT 2")
   })
+
+  it.each(
+    bridgeTools
+      .filter((tool) => tool.createsNotebook)
+      .flatMap(({ name }) =>
+        ["agent", "API"].flatMap((surface) =>
+          ["during", "after"].map((when) => ({ name, surface, when })),
+        ),
+      ),
+  )(
+    "$surface protects a cell saved $when $name until an explicit read",
+    async ({ name, surface, when }) => {
+      // Given a published tab whose creation still has to finish (chat binding
+      // for a new notebook, or the workspace returning a duplicate)
+      const book = { bufferId: 2, label: "Notebook" }
+      await seedNotebookBuffer(2, { cells: [] })
+      const keep = cell("user", "Keep me", { type: "markdown" })
+      const edit = async () => {
+        emitUserAction({
+          kind: "user_added_cell",
+          bufferId: 2,
+          cellId: keep.id,
+        })
+        await seedNotebookBuffer(2, { cells: [keep] })
+      }
+      const finish = async () => {
+        if (when === "during") await edit()
+      }
+      registerWorkspace({
+        ...makeClient(),
+        activateNotebook: () => Promise.resolve(true),
+        createNotebook: () => Promise.resolve(book),
+        duplicateNotebook: async () => {
+          await finish()
+          return book
+        },
+      })
+      const client = createModelToolsClient(new Client(), [], {
+        conversationId: "chat",
+        bindNotebook: finish,
+      })
+      const freshness = createNotebookFreshness([[1, getBufferActionSeq(1)]])
+      const call = async (tool: string, args: Record<string, unknown>) => {
+        if (surface === "API") {
+          const result = await dispatchTool(
+            tool,
+            args,
+            client,
+            noopStatus,
+            ALL_GRANTED,
+            dqlValidator,
+            undefined,
+            { notebookFreshness: freshness },
+          )
+          return result.content
+        }
+        const result = await dispatchMCPTool(
+          {
+            v: EXPECTED_MCP_VERSION,
+            type: "tool_call",
+            requestId: tool,
+            name: tool,
+            arguments: args,
+            deadlineMs: null,
+          },
+          {
+            modelToolsClient: client,
+            freshness,
+            validateSql: dqlValidator,
+            permissions: { get: () => ALL_GRANTED, consumeDirty: () => false },
+            metaToolContext: {
+              getActiveBufferId: () => null,
+              getWorkspace: () => null,
+              getDigest: () => null,
+            },
+          },
+        )
+        return textOf(result.content[0])
+      }
+
+      // When the agent tries to populate the notebook without seeing the edit
+      const created = await call(
+        name,
+        name === "create_notebook" ? { label: book.label } : { buffer_id: 1 },
+      )
+      expect(JSON.parse(created)).toMatchObject(book)
+      if (when === "after") await edit()
+      const replacement = { type: "markdown", value: "New" }
+      const apply = await call("apply_notebook_state", {
+        buffer_id: 2,
+        cells: [replacement],
+      })
+      const saved = async () =>
+        (await db.buffers.get(2))?.notebookViewState?.cells
+
+      // Then the saved cell survives; a full read lets the agent edit again
+      expect(apply).toContain("STATE_STALE")
+      expect(await saved()).toEqual([keep])
+      expect(await call("get_notebook_state", { buffer_id: 2 })).toContain(
+        "Keep me",
+      )
+      await call("apply_notebook_state", {
+        buffer_id: 2,
+        cells: [{ id: keep.id, preserve_value: true }, replacement],
+      })
+      expect((await saved())?.map(({ value }) => value)).toEqual([
+        "Keep me",
+        "New",
+      ])
+    },
+  )
 
   it("get_notebook_state records the PRE-read baseline: an edit during the read keeps the buffer stale", async () => {
     // Given a read that races a user edit (the snapshot may predate the edit)

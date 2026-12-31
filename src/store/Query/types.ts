@@ -168,7 +168,7 @@ type MoveNotificationNamespaceAction = Readonly<{
   payload: {
     fromBufferId: NotificationNamespaceKey
     toBufferId: NotificationNamespaceKey
-    newQueryKey: QueryKey
+    keyUpdate: QueryKeyUpdate
   }
 }>
 

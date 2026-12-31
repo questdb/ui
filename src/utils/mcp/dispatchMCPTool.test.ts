@@ -1,6 +1,8 @@
 import "../../test/stubBrowserGlobals"
 import { textOf } from "./types"
+import { READ_DETAILS_WITHHELD } from "../tools/agentReadPolicy"
 import type { Permissions } from "../tools/permissions"
+import { TOOL_DEADLINE_REASON } from "../tools/toolStatus"
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest"
 
 import { dispatchMCPTool, type DispatchContext } from "./dispatchMCPTool"
@@ -9,6 +11,7 @@ import { db } from "../../store/db"
 import { EXPECTED_MCP_VERSION } from "./protocolVersion"
 import type { ToolCallMessage } from "./types"
 import type { ModelToolsClient } from "../ai/aiAssistant"
+import { AIOperationStatus } from "../../providers/AIStatusProvider"
 import type { MetaToolContext } from "./metaResolvers"
 import type { UserActionDigest } from "../../providers/AIConversationProvider/types"
 import {
@@ -177,6 +180,33 @@ describe("dispatchMCPTool — envelope shape", () => {
     },
   )
 
+  it("says in the workspace state when a Read grant starts", async () => {
+    // Given a turn without Read, with a notebook in the active tab
+    const held = { grantSchemaAccess: true, read: false, write: false }
+    const stateWith = async (nextTurn: Permissions["nextTurn"]) => {
+      const context = ctx()
+      context.permissions.get = () => ({ ...held, nextTurn })
+      const out = await dispatchMCPTool(
+        makeCall("get_workspace_state"),
+        context,
+      )
+      return textOf(out.content[0])
+    }
+    const withheld =
+      "Read permission is required to see query results and result-dependent details."
+    const granted =
+      "The 'read' permission is granted, but it starts with the user's next message."
+
+    // When it is read before and after the user grants Read
+    const before = await stateWith(held)
+    const after = await stateWith({ ...held, read: true })
+
+    // Then only the later one says that the grant starts with the next message
+    expect(before).toContain(withheld)
+    expect(before).not.toContain(granted)
+    expect(after).toContain(`${withheld} ${granted}`)
+  })
+
   it("wraps dispatchTool output in the wire ToolResultPayload shape", async () => {
     vi.mocked(mockedDispatchTool).mockResolvedValueOnce({
       content: '{"x":1}',
@@ -223,6 +253,110 @@ describe("dispatchMCPTool — envelope shape", () => {
     // Tool body still leads the payload; the suffix follows.
     expect(textOf(out.content[0])).toMatch(/^boom/)
   })
+})
+
+it.each(["get_workspace_state", "get_recent_user_actions"])(
+  "says that %s timed out when its deadline ended it",
+  async (name) => {
+    // Given a read during which the call's deadline passes
+    const aborter = new AbortController()
+    const setStatus = vi.fn()
+    const read = () => {
+      aborter.abort(TOOL_DEADLINE_REASON)
+      return null
+    }
+
+    // When
+    await dispatchMCPTool(makeCall(name), {
+      ...ctx("fresh", {
+        getActiveBufferId: () => null,
+        getWorkspace: read,
+        getDigest: read,
+      }),
+      signal: aborter.signal,
+      setStatus,
+    })
+
+    // Then
+    expect(setStatus).toHaveBeenLastCalledWith(
+      AIOperationStatus.InspectingNotebook,
+      expect.objectContaining({ failed: "Timed out." }),
+    )
+  },
+)
+
+it.each(
+  ["get_workspace_state", "get_recent_user_actions"].flatMap((name) => [
+    { name, ending: "completes", outcome: { ended: true } },
+    {
+      name,
+      ending: "fails",
+      outcome: { failed: "Notebook inspection failed." },
+    },
+    {
+      name,
+      ending: "is cancelled",
+      outcome: { cancelled: "Notebook inspection cancelled." },
+    },
+  ]),
+)(
+  "ends the step of $name with its outcome when it $ending",
+  async ({ name, ending, outcome }) => {
+    // Given a read that ends this way
+    const aborter = new AbortController()
+    const setStatus = vi.fn<
+      Parameters<NonNullable<DispatchContext["setStatus"]>>,
+      void
+    >()
+    const error = new Error("Workspace unavailable")
+    const read = () => {
+      if (ending === "fails") throw error
+      if (ending === "is cancelled") aborter.abort()
+      return null
+    }
+
+    // When
+    const result = dispatchMCPTool(makeCall(name), {
+      ...ctx("fresh", {
+        getActiveBufferId: () => null,
+        getWorkspace: read,
+        getDigest: read,
+      }),
+      signal: aborter.signal,
+      setStatus,
+    })
+    if (ending === "fails") await expect(result).rejects.toBe(error)
+    else await result
+
+    // Then the step that started is the one that ends
+    const callId = setStatus.mock.calls[0][1]?.callId
+    expect(callId).toBeTypeOf("string")
+    expect(setStatus.mock.calls).toEqual([
+      [AIOperationStatus.InspectingNotebook, { callId }],
+      [AIOperationStatus.InspectingNotebook, { callId, ...outcome }],
+    ])
+  },
+)
+
+it("withholds a workspace read when the user turns Read off while it runs", async () => {
+  // Given a read during which the user turns Read off
+  let live = ALL_GRANTED
+  const context = ctx("fresh", {
+    ...minimalMetaCtx(),
+    getWorkspace: () => {
+      live = { ...ALL_GRANTED, read: false }
+      return minimalMetaCtx().getWorkspace()
+    },
+  })
+  context.permissions.get = () => live
+
+  // When
+  const result = await dispatchMCPTool(makeCall("get_workspace_state"), context)
+
+  // Then nothing of it goes to the agent
+  expect(result.isError).toBe(true)
+  expect(textOf(result.content[0])).toContain(READ_DETAILS_WITHHELD)
+  expect(JSON.stringify(result)).not.toContain("n1")
 })
 
 describe("notebook telemetry before response decoration", () => {

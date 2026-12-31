@@ -340,6 +340,30 @@ describe("resolveDraw — unresolved statements use a null slot, not an inert co
     expect(effectiveConfig.queries[1]).not.toBeNull()
   })
 
+  it("still plots the first legacy result when its saved line is disabled", () => {
+    const statements = ["SELECT ts, price FROM a", "SELECT ts, price FROM b"]
+    const saved: ChartConfig = {
+      xColumn: "ts",
+      queries: [
+        { type: "line", yColumns: ["price"], enabled: false },
+        { type: "line", yColumns: ["price"] },
+      ],
+    }
+    const first = tsPrice(statements[0])
+    const second = tsPrice(statements[1])
+    for (const results of [[first], [first, second]]) {
+      const { renderQueries, effectiveConfig } = resolveDraw(
+        statements,
+        results,
+        saved,
+      )
+      expect(renderQueries.map((q) => q.index)).toEqual(
+        results.map((_, i) => i),
+      )
+      expect(effectiveConfig.queries[0]?.enabled).toBe(false)
+    }
+  })
+
   it("a saved null does not suppress inference once the statement resolves", () => {
     const statements = ["SELECT ts, price FROM a", "SELECT ts, price FROM b"]
     // Config saved earlier while statement 0 was unresolved → its slot is null.

@@ -24,7 +24,6 @@ import { RefreshRate } from "../scenes/Editor/Metrics/utils"
  ******************************************************************************/
 
 import { db } from "./db"
-import { Dexie } from "dexie"
 import { examplePersonalizationReason } from "../utils/examples/examplePersonalization"
 import { endsRunAllLink } from "../utils/notebooks/runAllNotebook"
 import { trackEvent } from "../modules/ConsoleEventTracker"
@@ -249,11 +248,12 @@ export const bufferStore = {
   getActiveId: () =>
     db.editor_settings.where("key").equals("activeBufferId").first(),
 
-  setActiveId: (id: number, expectedId?: number) =>
+  setActiveId: (id: number, expectedId?: number, signal?: AbortSignal) =>
     db.editor_settings
       .where("key")
       .equals("activeBufferId")
       .modify((setting) => {
+        signal?.throwIfAborted()
         if (expectedId === undefined || setting.value === expectedId)
           setting.value = id
       }),
@@ -269,7 +269,7 @@ export const bufferStore = {
             : BufferType.SQL,
       ),
 
-  update: async (id: number, buffer: Partial<Buffer>) => {
+  update: async (id: number, buffer: Partial<Buffer>, signal?: AbortSignal) => {
     // The comparison and detachment share a transaction. Both live edits and
     // headless MCP edits use this path, and concurrent writes cannot report
     // the same first customization twice. A Run all link ends the same way.
@@ -278,6 +278,7 @@ export const bufferStore = {
       db.buffers,
       async () => {
         const before = await db.buffers.get(id)
+        signal?.throwIfAborted()
         const reason = before && examplePersonalizationReason(before, buffer)
         const count = await db.buffers.update(id, {
           ...buffer,
@@ -290,14 +291,10 @@ export const bufferStore = {
       },
     )
     if (count && reason) {
-      // An agent may call this inside its document transaction, whose table
-      // scope excludes telemetry. Record independently after the write.
-      void Dexie.ignoreTransaction(() =>
-        trackEvent(ConsoleEvent.NOTEBOOK_EXAMPLE_PERSONALIZE, {
-          templateId,
-          reason,
-        }),
-      )
+      void trackEvent(ConsoleEvent.NOTEBOOK_EXAMPLE_PERSONALIZE, {
+        templateId,
+        reason,
+      })
     }
     return count
   },

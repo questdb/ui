@@ -132,6 +132,38 @@ describe("trackEvent", () => {
     import.meta.env.MODE = originalMode
   })
 
+  it("writes on its own when called inside a transaction without the events table", async () => {
+    // Given
+    const originalMode = import.meta.env.MODE
+    import.meta.env.MODE = "production"
+    await start(mockConfig)
+    await db.editor_settings.clear()
+    const saveAndTrack = async (key: string) => {
+      await db.transaction("rw", db.editor_settings, () =>
+        db.editor_settings.add({ key, value: 1 }),
+      )
+      void trackEvent(key)
+    }
+
+    // When a transaction writes once more after the event
+    await db.transaction("rw", db.editor_settings, async () => {
+      await db.editor_settings.toArray()
+      await saveAndTrack("saved")
+      await db.editor_settings.add({ key: "saved end", value: 2 })
+    })
+
+    // Then both rows and the event are there
+    expect((await db.editor_settings.toArray()).map((r) => r.key)).toEqual([
+      "saved",
+      "saved end",
+    ])
+    await vi.waitFor(async () =>
+      expect((await db.events.toArray()).map((e) => e.name)).toEqual(["saved"]),
+    )
+
+    import.meta.env.MODE = originalMode
+  })
+
   it("silently drops on IDB write error", async () => {
     const originalMode = import.meta.env.MODE
     import.meta.env.MODE = "production"

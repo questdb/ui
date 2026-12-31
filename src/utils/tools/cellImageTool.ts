@@ -24,8 +24,7 @@ import {
 
 export const denyReasonForCellImage = (): string =>
   "PERMISSION_DENIED: a picture of a chart shows query results, so " +
-  "get_cell_image needs the 'read' permission. Ask the user to grant it in " +
-  "the QuestDB console (footer → MCP popover or AI Assistant settings)."
+  "get_cell_image needs the 'read' permission."
 
 /** What the tool reads and does in the page; tests pass their own. */
 export type CellImageDeps = {

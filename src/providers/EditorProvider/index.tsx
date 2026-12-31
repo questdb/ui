@@ -161,6 +161,7 @@ export type ApplyAISQLChangeResult = {
 }
 
 export type RemoveBufferOptions = {
+  signal?: AbortSignal
   // An agent's removal is not reported back to it as a user action, a tab
   // that no longer exists is an error for it, and the tab it brings on screen
   // is the agent's opening.
@@ -200,6 +201,7 @@ export type EditorContext = {
       focus?: boolean
       fromSearch?: boolean
       canActivate?: () => boolean
+      signal?: AbortSignal
       notebookBatch?: NotebookBatch
       // An agent's switch (activate_tab, activate_notebook, or the next tab
       // after its archive_tab or delete_tab of the tab on screen) is named to
@@ -237,6 +239,7 @@ export type EditorContext = {
     id: number,
     buffer?: Partial<Buffer>,
     setNewActiveBuffer?: boolean,
+    signal?: AbortSignal,
   ) => Promise<void>
   closeBuffer: (id: number, options?: { focus?: boolean }) => Promise<void>
   restoreBuffer: (id: number, options?: { focus?: boolean }) => Promise<void>
@@ -753,6 +756,7 @@ export const EditorProvider: React.FC<{ children: React.ReactNode }> = ({
         }
         try {
           const currentActiveBufferId = (await bufferStore.getActiveId())?.value
+          options?.signal?.throwIfAborted()
           if (canActivate && !canActivate()) return false
 
           // Already active only if it is also the tab on screen: the stored id
@@ -786,8 +790,15 @@ export const EditorProvider: React.FC<{ children: React.ReactNode }> = ({
               ? await bufferStore.getById(previousBufferId)
               : undefined
 
+          options?.signal?.throwIfAborted()
           if (canActivate && !canActivate()) return false
-          await bufferStore.setActiveId(buffer.id as number)
+          // Stop can still cancel the transaction's read. Once its write
+          // commits, finish the switch rather than rolling the active id back.
+          await bufferStore.setActiveId(
+            buffer.id as number,
+            undefined,
+            options?.signal,
+          )
           if (canActivate && !canActivate()) {
             // The editor or drawer changed while IndexedDB was writing. Keep
             // the visible tab and restore its id if this write still owns it.
@@ -871,7 +882,7 @@ export const EditorProvider: React.FC<{ children: React.ReactNode }> = ({
           }
           return ready ? { ready } : true
         } catch (e) {
-          if (canActivate) throw e
+          if (canActivate || options?.signal) throw e
           console.warn("Error setting active buffer:", e)
           return false
         }
@@ -1230,11 +1241,12 @@ export const EditorProvider: React.FC<{ children: React.ReactNode }> = ({
     return null
   }
 
-  const updateBuffer: EditorContext["updateBuffer"] = async (
-    id,
-    payload,
+  const updateBuffer = async (
+    id: number,
+    payload?: Partial<Buffer>,
     setNewActiveBuffer = false,
-  ) => {
+    signal?: AbortSignal,
+  ): Promise<void> => {
     // The SQL editor holds the active tab's cursor and scroll; for any other
     // tab it would save the active tab's position as that tab's.
     const editorViewState =
@@ -1242,7 +1254,9 @@ export const EditorProvider: React.FC<{ children: React.ReactNode }> = ({
         ? editorRef.current?.saveViewState()
         : undefined
     const bufferType = await bufferStore.getBufferTypeById(id)
+    signal?.throwIfAborted()
     let newPosition = null
+    let clearPreview = false
 
     if (payload && "isTemporary" in payload) {
       if (payload.isTemporary) {
@@ -1253,7 +1267,7 @@ export const EditorProvider: React.FC<{ children: React.ReactNode }> = ({
         } else if (payload.position === undefined) {
           newPosition = nextOpenPosition(buffers)
         }
-        setTemporaryBufferId(null)
+        clearPreview = true
       }
     }
 
@@ -1272,12 +1286,20 @@ export const EditorProvider: React.FC<{ children: React.ReactNode }> = ({
     }
 
     if (Object.keys(effectivePayload).length > 0) {
-      await bufferStore.update(id, {
-        ...effectivePayload,
-        ...(editorViewState && bufferType === BufferType.SQL
-          ? { editorViewState }
-          : {}),
-      })
+      await bufferStore.update(
+        id,
+        {
+          ...effectivePayload,
+          ...(editorViewState && bufferType === BufferType.SQL
+            ? { editorViewState }
+            : {}),
+        },
+        signal,
+      )
+    }
+    // A cancelled restore must leave a closed tab's preview in place.
+    if (clearPreview && temporaryBufferIdRef.current === id) {
+      setTemporaryBufferId(null)
     }
     const promotedActive = promoteActivePreview(activeBufferRef.current, id, {
       ...payload,
@@ -1350,12 +1372,15 @@ export const EditorProvider: React.FC<{ children: React.ReactNode }> = ({
   // close at once, have nothing left to do.
   const enqueueBufferRemoval = (
     id: number,
-    initiator: "user" | "agent",
+    { initiator = "user", signal }: RemoveBufferOptions,
     remove: (target: Buffer, snapshot: Buffer[]) => Promise<void>,
     ifGone: "error" | "ignore" = initiator === "agent" ? "error" : "ignore",
   ) => {
     const result = bufferRemovalQueueRef.current.then(async () => {
       const stored = await loadStoredBuffers()
+      // Stop can arrive while queued or reading the tabs. Once the write
+      // starts, finish the switch and cleanup even if the turn stops.
+      signal?.throwIfAborted()
       const target = stored.find((buffer) => buffer.id === id)
       if (!target) {
         if (ifGone === "error") {
@@ -1382,20 +1407,23 @@ export const EditorProvider: React.FC<{ children: React.ReactNode }> = ({
     return result
   }
 
-  const archiveBuffer: EditorContext["archiveBuffer"] = (
-    id,
-    { initiator = "user", focus } = {},
-  ) =>
-    enqueueBufferRemoval(id, initiator, async (target, snapshot) => {
+  const archiveBuffer: EditorContext["archiveBuffer"] = (id, options = {}) =>
+    enqueueBufferRemoval(id, options, async (target, snapshot) => {
       if (target.archived) return
-      await updateBuffer(id, {
-        archived: true,
-        archivedAt: new Date().getTime(),
-        position: -1,
-        // An explicitly archived example becomes a recoverable personal copy.
-        // The example menu can then open a fresh copy of the template.
-        ...(target.templateId !== undefined ? { templateId: undefined } : {}),
-      })
+      const { initiator = "user", focus, signal } = options
+      await updateBuffer(
+        id,
+        {
+          archived: true,
+          archivedAt: new Date().getTime(),
+          position: -1,
+          // An explicitly archived example becomes a recoverable personal copy.
+          // The example menu can then open a fresh copy of the template.
+          ...(target.templateId !== undefined ? { templateId: undefined } : {}),
+        },
+        false,
+        signal,
+      )
       // Report a completed close only after the archive is stored, but before
       // switching tabs or compacting positions.
       if (initiator === "user") {
@@ -1545,7 +1573,7 @@ export const EditorProvider: React.FC<{ children: React.ReactNode }> = ({
   }
 
   const deleteBuffer: EditorContext["deleteBuffer"] = (id, options = {}) =>
-    enqueueBufferRemoval(id, options.initiator ?? "user", (target, snapshot) =>
+    enqueueBufferRemoval(id, options, (target, snapshot) =>
       deleteBufferNow(target, snapshot, options),
     )
 
@@ -1554,14 +1582,18 @@ export const EditorProvider: React.FC<{ children: React.ReactNode }> = ({
   // user's tabs, so its removal is never reported as a user deletion; and a
   // preview another path has just closed (Accept and Send together) is left
   // closed.
-  const deletePreviewBuffer = (id: number, options: RemoveBufferOptions) =>
-    enqueueBufferRemoval(
+  const deletePreviewBuffer = (id: number, options: RemoveBufferOptions) => {
+    const previewOptions: RemoveBufferOptions = {
+      ...options,
+      initiator: "agent",
+    }
+    return enqueueBufferRemoval(
       id,
-      "agent",
-      (target, snapshot) =>
-        deleteBufferNow(target, snapshot, { ...options, initiator: "agent" }),
+      previewOptions,
+      (target, snapshot) => deleteBufferNow(target, snapshot, previewOptions),
       "ignore",
     )
+  }
 
   const previewBuffer: EditorContext["previewBuffer"] = async (id) => {
     const buffer = buffers.find((b) => b.id === id)
@@ -1638,7 +1670,7 @@ export const EditorProvider: React.FC<{ children: React.ReactNode }> = ({
       const liveAtClose = getController(id)
       const actionSeq = getBufferActionSeq(id)
       let archive = false
-      await enqueueBufferRemoval(id, "user", async (_target, snapshot) => {
+      await enqueueBufferRemoval(id, options, async (_target, snapshot) => {
         // If the grid is still mounted, flush it now. Already unmounted
         // grids queued their save at teardown. Check the template after both.
         flushNotebookColumnSizing(id)

@@ -113,12 +113,11 @@ describe("query activity stale response integration", () => {
       .mockImplementationOnce(() => oldRequest.promise)
       .mockImplementationOnce(() => freshRequest.promise)
     vi.stubGlobal("fetch", fetch)
-    const client = new Client()
     await act(async () => {
       render(
         <QuestContext.Provider
           value={{
-            quest: client,
+            quest: new Client(),
             questExecution: {} as React.ContextType<
               typeof QuestContext
             >["questExecution"],

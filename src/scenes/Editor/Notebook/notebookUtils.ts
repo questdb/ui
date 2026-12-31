@@ -48,7 +48,11 @@ import {
 } from "./CellChart/chartTypes"
 export type { CellResultStatus } from "./resultHydration/cellResultHydration"
 import { getQueriesFromText } from "../Monaco/utils"
-import type { RunCancellation } from "./runCancellation"
+import {
+  cancelReasonOf,
+  RUN_TIMED_OUT,
+  type RunCancellation,
+} from "./runCancellation"
 import {
   derivePositionalFrame,
   deriveStatementFrame,
@@ -329,6 +333,7 @@ export const cellToolbarMenuFlags = (params: {
 export const singleResultFromExec = (
   exec: QueryExecResult,
   query: string,
+  signal?: AbortSignal,
 ): SingleQueryResult => {
   switch (exec.type) {
     case "dql":
@@ -346,7 +351,11 @@ export const singleResultFromExec = (
         ...(exec.notice !== undefined ? { notice: exec.notice } : {}),
         fetchedAt: Date.now(),
       }
-    case "error":
+    case "error": {
+      const timedOut =
+        exec.error === CANCELLED_BY_USER &&
+        signal !== undefined &&
+        cancelReasonOf(signal) === "deadline"
       return {
         // A cell keeps its result after the session ends, so it is read after
         // signing in again: say what the end of the session did to the query.
@@ -354,10 +363,13 @@ export const singleResultFromExec = (
           query,
           isSessionEnded(exec)
             ? sessionEndedQueryMessage(exec)
-            : (exec.error ?? "Unknown error"),
+            : timedOut
+              ? RUN_TIMED_OUT
+              : (exec.error ?? "Unknown error"),
         ),
         ...sessionFailureOf(exec),
       }
+    }
     default:
       return { type: exec.type, query, fetchedAt: Date.now() }
   }
@@ -418,6 +430,7 @@ export { sqlHash }
 
 const UNVERIFIABLE_ERROR_MARKERS = [
   CANCELLED_BY_USER,
+  RUN_TIMED_OUT,
   "An error occurred, please try again",
   "Failed to read response",
   "Invalid JSON response from the server",

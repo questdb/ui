@@ -268,37 +268,26 @@ const Editor = ({
       return null
     }
 
-    const conversationId = activeBuffer.previewContent.conversationId
-    const meta = getConversationMeta(conversationId)
-
-    if (!meta) {
+    const { conversationId, modified } = activeBuffer.previewContent
+    if (conversationId !== chatWindowState.activeConversationId) {
       return null
     }
 
-    const lastUnactionedDiff = getLastTurnWithUnactionedDiff(
-      activeConversationMessages,
-    )
-    if (!lastUnactionedDiff) {
+    // The preview can also show a suggestion that was already decided.
+    const pending = getLastTurnWithUnactionedDiff(activeConversationMessages)
+    if (
+      !pending ||
+      normalizeQueryText(modified || "") !==
+        normalizeQueryText(pending.sql || "")
+    ) {
       return null
     }
 
-    const normalizedDiffModified = normalizeQueryText(
-      activeBuffer.previewContent.modified || "",
-    )
-    const normalizedCurrentSQL = normalizeQueryText(meta.currentSQL || "")
-
-    if (normalizedDiffModified !== normalizedCurrentSQL) {
-      return null
-    }
-
-    return {
-      conversationId,
-      messageId: lastUnactionedDiff.id,
-    }
+    return { conversationId, messageId: pending.id }
   }, [
     activeBuffer,
     isDiffPreview,
-    getConversationMeta,
+    chatWindowState.activeConversationId,
     activeConversationMessages,
   ])
 

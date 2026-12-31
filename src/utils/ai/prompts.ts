@@ -261,3 +261,28 @@ ${monitoringDocs}
 - Use \`code\` for configuration values and SQL
 `
 }
+
+// The parts of getHealthIssuePrompt that a chat keeps only in the text it
+// sent. The value takes the trend table after it along.
+const HEALTH_ISSUE_DETAILS =
+  /(?:\n- \*\*Current Value\*\*: ([^]+?))?\n\n## Table Details \(from tables\(\) function\)\n```json\n([^]+?)\n```(?:\n\n## Kind-specific Details \(from (materialized_views\(\)|live_views\(\))\)\n```json\n([^]+?)\n```)?(?:\n\n## Issue-specific Guidance\n([^]+?))?\n\n## QuestDB Monitoring Documentation\n([^]*)\n\n---\n\n\*\*Your Task:\*\*/
+
+// Reads the details back, so that Retry can ask the same question. Null for
+// a question asked without Read, which holds none.
+export const readHealthIssueDetails = (sentText: string) => {
+  const match = HEALTH_ISSUE_DETAILS.exec(sentText)
+  if (!match) return null
+  const [, currentValue, tableDetails, source, data, issueGuidance, docs] =
+    match
+  return {
+    currentValue,
+    tableDetails,
+    ...(source && {
+      diagnosticDetails: { source, data } as NonNullable<
+        HealthIssuePromptData["diagnosticDetails"]
+      >,
+    }),
+    issueGuidance,
+    monitoringDocs: docs,
+  }
+}

@@ -55,6 +55,7 @@ import {
   consoleRunVerdict,
   type ConsoleRunVerdict,
 } from "../../../src/utils/notebooks/runConsoleCells"
+import { cellRunOutcome } from "../../../src/utils/tools/toolStatus"
 
 const unrequested: CellResultStatusReader = () => "unrequested"
 
@@ -568,6 +569,8 @@ describe("createNotebookController — live runCell supersession", () => {
     reason: Partial<RunCellSummary>
     verdict: ConsoleRunVerdict
     executionOutcome?: NotebookExecutionOutcome
+    // How the agent's activity ends the run step of a run that did not fail.
+    interrupted?: string
   }> = [
     {
       ending: "the gate denies it",
@@ -586,6 +589,7 @@ describe("createNotebookController — live runCell supersession", () => {
       reason: { skipped: "AUTO_RUN_SKIPPED" },
       verdict: "notRun",
       executionOutcome: "skipped",
+      interrupted: "Not run: write statements are never run automatically.",
     },
     {
       ending: "the user stops it before its SQL is sent",
@@ -598,6 +602,7 @@ describe("createNotebookController — live runCell supersession", () => {
       reason: { cancelled: "cancelled" },
       verdict: "notRun",
       executionOutcome: "cancelled",
+      interrupted: "Cell run cancelled before it started.",
     },
     {
       ending: "a script the user started owns the cell",
@@ -610,6 +615,7 @@ describe("createNotebookController — live runCell supersession", () => {
       reason: { cancelled: "script_running" },
       verdict: "settled",
       executionOutcome: "cancelled",
+      interrupted: "Cell run cancelled before it started.",
     },
     {
       ending: "the user leaves the notebook while it runs",
@@ -617,6 +623,7 @@ describe("createNotebookController — live runCell supersession", () => {
       reason: { cancelled: "notebook_left" },
       verdict: "retry",
       executionOutcome: "superseded",
+      interrupted: "Cell run cancelled.",
     },
     {
       ending: "the agent switches to another tab while it runs",
@@ -624,6 +631,7 @@ describe("createNotebookController — live runCell supersession", () => {
       reason: { cancelled: "agent_switched" },
       verdict: "retry",
       executionOutcome: "superseded",
+      interrupted: "Cell run cancelled.",
     },
     {
       ending: "the notebook is closed while it runs",
@@ -631,6 +639,7 @@ describe("createNotebookController — live runCell supersession", () => {
       reason: { cancelled: "notebook_archived" },
       verdict: "settled",
       executionOutcome: "superseded",
+      interrupted: "Cell run cancelled.",
     },
     {
       ending: "the notebook is deleted while it runs",
@@ -638,6 +647,7 @@ describe("createNotebookController — live runCell supersession", () => {
       reason: { cancelled: "notebook_deleted" },
       verdict: "settled",
       executionOutcome: "superseded",
+      interrupted: "Cell run cancelled.",
     },
     {
       ending: "a newer run replaces it without naming a cause",
@@ -645,6 +655,7 @@ describe("createNotebookController — live runCell supersession", () => {
       reason: { cancelled: "superseded" },
       verdict: "settled",
       executionOutcome: "superseded",
+      interrupted: "Cell run cancelled.",
     },
     {
       ending: "its result is cleared while it runs",
@@ -652,6 +663,7 @@ describe("createNotebookController — live runCell supersession", () => {
       reason: { cancelled: "result_cleared" },
       verdict: "notRun",
       executionOutcome: "unverified",
+      interrupted: "Cell run cancelled.",
     },
     {
       ending: "its SQL changes while it runs",
@@ -659,6 +671,7 @@ describe("createNotebookController — live runCell supersession", () => {
       reason: { interruption: "cell_changed" },
       verdict: "notRun",
       executionOutcome: "unverified",
+      interrupted: "Result not recorded: the cell's SQL changed.",
     },
     {
       ending: "its SQL changes before it starts",
@@ -671,6 +684,7 @@ describe("createNotebookController — live runCell supersession", () => {
       reason: { interruption: "cell_changed" },
       verdict: "notRun",
       executionOutcome: "unverified",
+      interrupted: "Result not recorded: the cell's SQL changed.",
     },
     {
       ending: "the SQL the agent read is no longer the cell's",
@@ -678,6 +692,7 @@ describe("createNotebookController — live runCell supersession", () => {
       sql: "SELECT stale",
       reason: { interruption: "cell_changed" },
       verdict: "notRun",
+      interrupted: "Result not recorded: the cell's SQL changed.",
     },
     {
       ending: "it records its result",
@@ -704,7 +719,7 @@ describe("createNotebookController — live runCell supersession", () => {
 
   it.each(LIVE_ENDINGS)(
     "names why a run was not recorded when $ending",
-    async ({ outcome, sql, reason, verdict }) => {
+    async ({ outcome, sql, reason, verdict, interrupted }) => {
       // Given the open notebook's runner ending the run this way
       const snapshot = () => [cellWith(dmlResult(1))]
       const controller = createNotebookController(1, {
@@ -715,7 +730,7 @@ describe("createNotebookController — live runCell supersession", () => {
       const summary = await controller.runCell(cellId, undefined, sql)
 
       // Then the summary carries exactly that reason, and the console's
-      // verdict follows from it
+      // verdict and the agent's run step follow from it
       const reasons = Object.fromEntries(
         REASON_FIELDS.flatMap((field) =>
           summary[field] === undefined ? [] : [[field, summary[field]]],
@@ -723,6 +738,10 @@ describe("createNotebookController — live runCell supersession", () => {
       )
       expect(reasons).toEqual(reason)
       expect(consoleRunVerdict({ cellId, summary })).toBe(verdict)
+      const step = cellRunOutcome(summary, true)
+      expect(step && "cancelled" in step ? step.cancelled : undefined).toBe(
+        interrupted,
+      )
     },
   )
 

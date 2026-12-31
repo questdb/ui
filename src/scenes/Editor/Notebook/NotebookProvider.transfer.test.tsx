@@ -88,11 +88,10 @@ afterEach(() => {
 
 let cells!: ReturnType<typeof useNotebookState>["cells"]
 let actions!: ReturnType<typeof useNotebookActions>
-let hydration: ReturnType<typeof useCellResultHydrationEngine>
 const Probe = () => {
   cells = useNotebookState().cells
   actions = useNotebookActions()
-  hydration = useCellResultHydrationEngine()
+  useCellResultHydrationEngine()
   return null
 }
 const mountNotebook = () =>

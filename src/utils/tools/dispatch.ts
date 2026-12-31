@@ -11,7 +11,16 @@ import {
 } from "./agentReadPolicy"
 import type { ModelToolsClient, StatusCallback } from "../ai/aiAssistant"
 import { loadRe2 } from "../../components/ResultGrid/highlight"
-import { AIOperationStatus } from "../../providers/AIStatusProvider"
+import {
+  AIOperationStatus,
+  type StatusArgs,
+} from "../../providers/AIStatusProvider"
+import {
+  cellRunOutcome,
+  cutOffOutcome,
+  toolErrorDetail,
+  toolStatusOf,
+} from "./toolStatus"
 import {
   backgroundOf,
   bringCellIntoView,
@@ -65,6 +74,10 @@ import {
   denyReasonForReadSql,
   requireAllDQL,
   runPermissionGate,
+  GRANT_PERMISSION_HINT,
+  grantStartsNextTurn,
+  withReadGrantTiming,
+  type PermissionName,
   type Permissions,
   type RunCellGate,
 } from "./permissions"
@@ -72,6 +85,7 @@ import type { ValidateQueryResult } from "../questdb/types"
 import { stringifyWithBigInts } from "../questdb/serialize"
 import {
   categoryFor,
+  createsNotebook,
   mutatesNotebook,
   mutatesWorkspace,
   requiresFreshNotebookRead,
@@ -138,7 +152,10 @@ import {
 import { toolArgumentsError } from "./toolArguments"
 import {
   captureReadSeq,
+  notebookGeneration,
   NotebookStateChangedError,
+  recordNotebookCreation,
+  signalNotebookMutation,
 } from "../notebooks/notebookFreshness"
 import {
   withBoundNotebook,
@@ -195,7 +212,7 @@ const requireUnchangedSince = (
   }
 }
 
-const runTransition = <T>(
+const commitTransition = <T>(
   bufferId: number,
   transition: (parts: ViewParts) => NotebookTransitionResult<T>,
   signal?: AbortSignal,
@@ -213,7 +230,7 @@ const runTransition = <T>(
     signal,
   )
 
-const runTransitionWithResultStatus = <T>(
+const commitTransitionWithResultStatus = <T>(
   bufferId: number,
   transition: (
     parts: ViewParts,
@@ -253,19 +270,6 @@ const readSettings = (
   )
 
 const validationResult = validationErrorResult
-
-const runCellBound = (
-  bufferId: number,
-  cellId: string,
-  signal: AbortSignal | undefined,
-  sql: string,
-  gate: RunCellGate,
-) =>
-  withBoundNotebook(
-    bufferId,
-    (ctrl) => ctrl.runCell(cellId, signal, sql, gate),
-    signal,
-  )
 
 const routeNotebookResponse = async <T>(
   canRead: boolean,
@@ -309,6 +313,15 @@ const notebookBufferIdOf = (input: unknown): number | null => {
   return typeof id === "number" ? id : null
 }
 
+// The query a status shows; the raw SQL if the formatter cannot parse it.
+const formatSqlForStatus = (sql: string): string => {
+  try {
+    return formatSql(sql)
+  } catch {
+    return sql
+  }
+}
+
 const dispatchRunQuery = async (
   input: unknown,
   modelToolsClient: ModelToolsClient,
@@ -317,24 +330,20 @@ const dispatchRunQuery = async (
   validateSql: (sql: string) => Promise<ValidateQueryResult>,
   signal: AbortSignal | undefined,
   toolContext: ToolExecutionContext | undefined,
-): Promise<{ content: string; is_error?: boolean }> => {
+): Promise<ToolOutcome> => {
   const { sql, limit } =
     (input as { sql?: string; limit?: number | null }) || {}
   if (typeof sql !== "string" || sql.trim().length === 0) {
     return validationErrorResult("sql must be a non-empty SQL statement.")
   }
-  if (!perms.read) return { content: denyReasonForReadSql(), is_error: true }
+  if (!perms.read) return refused(denyReasonForReadSql(), "read")
   const decision = await classifyAndCheckSqlForRunQuery(sql, perms, validateSql)
   if (!decision.granted) {
-    return { content: decision.reason, is_error: true }
+    return refused(decision.reason, decision.missing)
   }
-  let formattedSql = sql
-  try {
-    formattedSql = formatSql(sql)
-  } catch {
-    // Fall back to raw SQL if the formatter can't parse it.
-  }
-  setStatus(AIOperationStatus.RunningQuery, { content: formattedSql })
+  setStatus(AIOperationStatus.RunningQuery, {
+    content: formatSqlForStatus(sql),
+  })
   try {
     const requestedLimit =
       typeof limit === "number" && Number.isFinite(limit)
@@ -382,6 +391,15 @@ export type DispatchOutput = {
   is_error?: boolean
   images?: ToolImage[]
 }
+
+// A refusal names the permission it lacks; dispatchTool says how to get it.
+type ToolOutcome = DispatchOutput & { missing?: PermissionName }
+
+const refused = (content: string, missing?: PermissionName): ToolOutcome => ({
+  content,
+  is_error: true,
+  missing,
+})
 
 /** A tool's result with a picture beside its text, unless it failed. */
 export const withPicture = (
@@ -438,8 +456,42 @@ const dispatchToolInner = async (
   rawValidateSql: (sql: string) => Promise<ValidateQueryResult>,
   signal?: AbortSignal,
   toolContext?: ToolExecutionContext,
-): Promise<DispatchOutput> => {
+  onCommitted: (bufferId: number) => void = () => undefined,
+): Promise<ToolOutcome> => {
   const perms = resolvePermissions()
+  // A committed edit counts at once, even if the tool then fails, as
+  // add_cell does when its run is stopped after the cell is added.
+  const runTransition = async <T>(
+    bufferId: number,
+    transition: (parts: ViewParts) => NotebookTransitionResult<T>,
+    signal?: AbortSignal,
+    expectedActionSeq?: number,
+  ): Promise<T> => {
+    const result = await commitTransition(
+      bufferId,
+      transition,
+      signal,
+      expectedActionSeq,
+    )
+    onCommitted(bufferId)
+    return result
+  }
+  const runTransitionWithResultStatus = async <T>(
+    bufferId: number,
+    transition: (
+      parts: ViewParts,
+      resultStatusOf: CellResultStatusReader,
+    ) => NotebookTransitionResult<T>,
+    signal?: AbortSignal,
+  ): Promise<T> => {
+    const result = await commitTransitionWithResultStatus(
+      bufferId,
+      transition,
+      signal,
+    )
+    onCommitted(bufferId)
+    return result
+  }
   const requireCurrentRead = () => {
     if (perms.read && !resolvePermissions().read) {
       throw new NotebookToolError("validation", diagnosticForAgent(false, ""))
@@ -458,6 +510,22 @@ const dispatchToolInner = async (
   }
   const validateSql = (sql: string) =>
     validateRequest(() => rawValidateSql(sql))
+  const runCell = async (
+    bufferId: number,
+    cellId: string,
+    sql: string,
+    gate: RunCellGate,
+  ) => {
+    const summary = await withBoundNotebook(
+      bufferId,
+      (ctrl) => ctrl.runCell(cellId, signal, sql, gate),
+      signal,
+    )
+    // The tool returns the structured summary even for a cell that did not run.
+    const outcome = cellRunOutcome(summary, resolvePermissions().read)
+    if (outcome) setStatus(AIOperationStatus.RunningCell, outcome)
+    return summary
+  }
   const routeNotebookTool = <T>(
     op: () => Promise<T>,
     context?: ToolExecutionContext,
@@ -468,7 +536,7 @@ const dispatchToolInner = async (
     categoryFor,
   })
   if (!gate.granted) {
-    return { content: gate.reason, is_error: true }
+    return refused(gate.reason, gate.missing)
   }
   // Any user-visible side effect makes the turn unsafe to replay on a
   // retryable provider error (see tryWithRetries' isReplaySafe).
@@ -591,11 +659,13 @@ const dispatchToolInner = async (
         }
       }
       case "validate_query": {
-        setStatus(AIOperationStatus.ValidatingQuery)
         const query = (input as { query: string })?.query
         if (!query) {
+          setStatus(AIOperationStatus.ValidatingQuery)
           return validationErrorResult("query must be a non-empty string.")
         }
+        const step = { content: formatSqlForStatus(query) }
+        setStatus(AIOperationStatus.ValidatingQuery, step)
         const result = await validateRequest(() =>
           modelToolsClient.validateQuery(query),
         )
@@ -603,6 +673,12 @@ const dispatchToolInner = async (
           return { content: JSON.stringify({ valid: true }, null, 2) }
         if (result.requestFailed) throw validationUnavailable()
 
+        // An invalid query is a result for the model, but a failed step for
+        // the user, who sees why.
+        setStatus(AIOperationStatus.ValidatingQuery, {
+          ...step,
+          failed: result.error,
+        })
         // Read gates the diagnostic, while validation itself is available.
         const details = perms.read
           ? { error: result.error, position: result.position }
@@ -645,32 +721,11 @@ const dispatchToolInner = async (
         setStatus(AIOperationStatus.BuildingNotebook, { label })
         return routeNotebookTool(async () => {
           const res = await modelToolsClient.createNotebook(label, signal)
-          toolContext?.notebookFreshness?.recordRead(
-            res.bufferId,
-            getBufferActionSeq(res.bufferId),
-          )
+          recordNotebookCreation(toolContext?.notebookFreshness, res.bufferId)
           return {
             ...res,
             hint: "Created in the background — the tab was not switched. The user is notified and can open it. Only call activate_notebook if they explicitly ask to be taken there.",
           }
-        })
-      }
-      case "activate_notebook": {
-        const { buffer_id, cell_to_focus } =
-          (input as { buffer_id: number; cell_to_focus?: string | null }) || {}
-        setStatus(AIOperationStatus.InspectingNotebook)
-        return routeNotebookTool(async () => {
-          const ok = await modelToolsClient.activateNotebook(
-            buffer_id,
-            cell_to_focus,
-          )
-          if (!ok) {
-            throw new NotebookToolError(
-              "activation_failed",
-              `Could not activate notebook ${buffer_id}.`,
-            )
-          }
-          return { activated: true, buffer_id }
         })
       }
       case "duplicate_notebook": {
@@ -681,44 +736,55 @@ const dispatchToolInner = async (
             buffer_id,
             signal,
           )
-          toolContext?.notebookFreshness?.recordRead(
-            res.bufferId,
-            getBufferActionSeq(res.bufferId),
-          )
+          recordNotebookCreation(toolContext?.notebookFreshness, res.bufferId)
           return {
             ...res,
             hint: "Duplicated in the background — the tab was not switched. Run history is preserved; matching saved result snapshots copy best-effort in the background and hydrate when opened. The user is notified and can open it. Only call activate_notebook if they explicitly ask to be taken there.",
           }
         })
       }
-      case "archive_tab": {
-        const { buffer_id } = (input as { buffer_id: number }) || {}
-        setStatus(AIOperationStatus.ClosingTab)
-        return routeNotebookTool(() => modelToolsClient.archiveTab(buffer_id))
-      }
-      case "restore_tab": {
-        const { buffer_id } = (input as { buffer_id: number }) || {}
-        setStatus(AIOperationStatus.RestoringTab)
-        return routeNotebookTool(() => modelToolsClient.restoreTab(buffer_id))
-      }
-      case "activate_tab": {
-        const { buffer_id } = (input as { buffer_id: number }) || {}
-        setStatus(AIOperationStatus.ActivatingTab)
-        return routeNotebookTool(() => modelToolsClient.activateTab(buffer_id))
-      }
+      case "archive_tab":
+      case "delete_tab":
+      case "restore_tab":
+      case "activate_tab":
+      case "activate_notebook":
       case "rename_tab": {
-        const { buffer_id, label } =
-          (input as { buffer_id: number; label: string }) || {}
-        setStatus(AIOperationStatus.RenamingTab)
-        return routeNotebookTool(async () => {
-          await modelToolsClient.renameTab(buffer_id, label)
-          return { buffer_id, label: label.trim() }
-        })
-      }
-      case "delete_tab": {
-        const { buffer_id } = (input as { buffer_id: number }) || {}
-        setStatus(AIOperationStatus.DeletingTab)
-        return routeNotebookTool(() => modelToolsClient.deleteTab(buffer_id))
+        const { buffer_id } = input as { buffer_id: number }
+        const signalArgs = signal ? [signal] : []
+        setStatus(toolStatusOf(toolName))
+        if (toolName === "activate_notebook") {
+          const { cell_to_focus } = input as { cell_to_focus?: string | null }
+          return routeNotebookTool(async () => {
+            const ok = await modelToolsClient.activateNotebook(
+              buffer_id,
+              cell_to_focus,
+              ...signalArgs,
+            )
+            if (!ok) {
+              throw new NotebookToolError(
+                "activation_failed",
+                `Could not activate notebook ${buffer_id}.`,
+              )
+            }
+            return { activated: true, buffer_id }
+          })
+        }
+        if (toolName === "rename_tab") {
+          const { label } = input as { label: string }
+          return routeNotebookTool(async () => {
+            await modelToolsClient.renameTab(buffer_id, label, ...signalArgs)
+            return { buffer_id, label: label.trim() }
+          })
+        }
+        const method = {
+          archive_tab: "archiveTab",
+          delete_tab: "deleteTab",
+          restore_tab: "restoreTab",
+          activate_tab: "activateTab",
+        } as const
+        return routeNotebookTool(() =>
+          modelToolsClient[method[toolName]](buffer_id, ...signalArgs),
+        )
       }
       case "list_cells": {
         const { buffer_id } = (input as { buffer_id: number }) || {}
@@ -787,8 +853,7 @@ const dispatchToolInner = async (
         const { buffer_id, cell_id } =
           (input as { buffer_id: number; cell_id: string }) || {}
         // A picture shows query results, which only a read grant may see.
-        if (!perms.read)
-          return { content: denyReasonForCellImage(), is_error: true }
+        if (!perms.read) return refused(denyReasonForCellImage(), "read")
         setStatus(AIOperationStatus.InspectingNotebook, { cellId: cell_id })
         // The picture travels beside the JSON text, not inside it.
         const taken: { picture: CellChartPicture | null } = { picture: null }
@@ -809,12 +874,17 @@ const dispatchToolInner = async (
       case "get_notebook_state": {
         const { buffer_id } = (input as { buffer_id: number }) || {}
         setStatus(AIOperationStatus.InspectingNotebook)
+        const generationBeforeRead = notebookGeneration()
         const seqBeforeRead = captureReadSeq(buffer_id)
         const res = await routeNotebookTool(() =>
           readNotebookState(buffer_id, perms.read),
         )
         if (!res.is_error) {
-          toolContext?.notebookFreshness?.recordRead(buffer_id, seqBeforeRead)
+          toolContext?.notebookFreshness?.recordRead(
+            buffer_id,
+            seqBeforeRead,
+            generationBeforeRead,
+          )
         }
         return res
       }
@@ -856,7 +926,7 @@ const dispatchToolInner = async (
             setStatus(AIOperationStatus.RunningCell, { cellId })
             // The runner's barrier classification decides auto-run
             // eligibility — writes are skipped at launch, never pre-checked.
-            const r = await runCellBound(buffer_id, cellId, signal, sql, {
+            const r = await runCell(buffer_id, cellId, sql, {
               kind: "autoRun",
             })
             if (r.denied !== undefined) {
@@ -1032,11 +1102,14 @@ const dispatchToolInner = async (
         const { buffer_id, cell_id } =
           (input as { buffer_id: number; cell_id: string }) || {}
         setStatus(AIOperationStatus.RunningCell, { cellId: cell_id })
-        const runCell = (await readCells(buffer_id, signal)).find(
+        const cell = (await readCells(buffer_id, signal)).find(
           (c) => c.id === cell_id,
         )
-        const value = runCell?.value ?? null
-        if (runCell?.type === "markdown") {
+        const value = cell?.value ?? null
+        if (cell?.type === "markdown") {
+          setStatus(AIOperationStatus.RunningCell, {
+            cancelled: "Not run: Markdown cells are not executable.",
+          })
           return routeNotebookTool(() =>
             Promise.resolve({
               cellId: cell_id,
@@ -1054,32 +1127,32 @@ const dispatchToolInner = async (
         }
         // The runner's barrier classification enforces the permission — one
         // classification per launch, shared with strategy selection.
-        let deniedReason: string | undefined
+        let refusal: ToolOutcome | undefined
         const routed = await routeNotebookTool(async () => {
-          const summary = await runCellBound(
-            buffer_id,
-            cell_id,
-            signal,
-            value,
-            {
-              kind: "explicit",
-              permissions: perms,
-            },
-          )
+          const summary = await runCell(buffer_id, cell_id, value, {
+            kind: "explicit",
+            permissions: perms,
+          })
           if (summary.denied !== undefined) {
-            deniedReason = runDenialForAgent(
-              perms.read,
-              summary.denied,
-              summary.deniedCode,
+            refusal = refused(
+              runDenialForAgent(perms.read, summary.denied, summary.deniedCode),
+              summary.deniedCode === "permission" ? "write" : undefined,
             )
             return {}
+          }
+          const executed =
+            summary.queryCount > 0 ||
+            (summary.skipped === undefined &&
+              summary.interruption === undefined &&
+              summary.storageFull !== true &&
+              summary.cancelled === undefined)
+          if (executed) {
+            onCommitted(buffer_id)
           }
           if (!perms.read) return { cellId: cell_id, ...readNotice(false) }
           return summary
         })
-        if (deniedReason !== undefined)
-          return { content: deniedReason, is_error: true }
-        return routed
+        return refusal ?? routed
       }
       case "set_layout_mode": {
         const { buffer_id, mode } =
@@ -1665,6 +1738,7 @@ const dispatchToolInner = async (
           signal,
           toolContext,
           resolvePermissions,
+          onCommitted,
         )
       }
 
@@ -1743,7 +1817,27 @@ const dispatchToolInner = async (
   }
 }
 
-/** Check again at egress, including replies from asynchronous controllers. */
+const failedStep = (content: string) => ({ failed: toolErrorDetail(content) })
+
+// A gate can refuse the call before its handler shows a step, including
+// the MCP notebook freshness check that runs before dispatchTool.
+export const reportToolRefusal = (
+  toolName: string,
+  content: string,
+  setStatus: StatusCallback,
+  callId = generateId(),
+) => {
+  const status = toolStatusOf(toolName)
+  if (!status) return
+  setStatus(status, { callId })
+  setStatus(status, { callId, ...failedStep(content) })
+}
+
+/**
+ * Runs a tool for the model. Checks Read again at egress, including replies
+ * from asynchronous controllers. A tool that fails marks the step it shows as
+ * failed, with the reason; a call refused before it showed one gets its step.
+ */
 export const dispatchTool = async (
   toolName: string,
   input: unknown,
@@ -1753,6 +1847,7 @@ export const dispatchTool = async (
   validateSql: (sql: string) => Promise<ValidateQueryResult>,
   signal?: AbortSignal,
   toolContext?: ToolExecutionContext,
+  localConversationId?: string,
 ): Promise<DispatchOutput> => {
   const resolve =
     typeof permsOrResolver === "function"
@@ -1767,15 +1862,88 @@ export const dispatchTool = async (
       write: initial.write && live.write,
     }
   }
-  const out = await dispatchToolInner(
-    toolName,
-    input,
-    client,
-    setStatus,
-    effective,
-    validateSql,
-    signal,
-    toolContext,
-  )
-  return initial.read && !effective().read ? readDenied() : out
+  const callId = generateId()
+  const shown: {
+    current: { status: AIOperationStatus; args: StatusArgs } | null
+  } = { current: null }
+  let outcome: StatusArgs = { ended: true }
+  const report: StatusCallback = (status, args) => {
+    if (signal?.aborted) return
+    // Some tools return a structured result even for a failed or cancelled
+    // step. Publish its outcome only once, after the final Read check.
+    if (args?.failed !== undefined || args?.cancelled !== undefined) {
+      outcome = args
+      return
+    }
+    // A call that adds or writes cells can go on to run them.
+    if (shown.current && shown.current.status !== status) {
+      setStatus(shown.current.status, { ...shown.current.args, ...outcome })
+      outcome = { ended: true }
+    }
+    if (status === null) {
+      shown.current = null
+      setStatus(null)
+      return
+    }
+    const step = { ...args, callId }
+    shown.current = { status, args: step }
+    setStatus(status, step)
+  }
+  // The call can be cut off while the answer goes on: its deadline, a cancel
+  // from the bridge, or a permission the user lowered. The tool may still be
+  // waiting for the server, so close its step now, never as a success. After
+  // Stop the caller drops this, and the answer marks its open steps itself.
+  const closeCutOffStep = () => {
+    if (!shown.current) return
+    const { status, args } = shown.current
+    shown.current = null
+    setStatus(status, { ...args, ...cutOffOutcome(signal?.reason) })
+  }
+  signal?.addEventListener("abort", closeCutOffStep, { once: true })
+  // An edit counts even if its reply is withheld or cancelled. Duplicate
+  // only reads its source; it doesn't change that buffer.
+  const signalsEdit =
+    requiresFreshNotebookRead(toolName) && !createsNotebook(toolName)
+  const onCommitted = (bufferId: number) => {
+    if (!signalsEdit) return
+    signalNotebookMutation(bufferId, localConversationId)
+  }
+  let result: ToolOutcome
+  try {
+    result = await dispatchToolInner(
+      toolName,
+      input,
+      client,
+      report,
+      effective,
+      validateSql,
+      signal,
+      toolContext,
+      onCommitted,
+    )
+  } finally {
+    signal?.removeEventListener("abort", closeCutOffStep)
+  }
+  const { missing, ...out }: ToolOutcome =
+    initial.read && !effective().read ? readDenied() : result
+  // The model and the user's step both say when a grant starts. Asking the
+  // user for a grant is only the model's part.
+  const live = resolve()
+  const startsNextTurn = missing && live.nextTurn?.[missing]
+  if (startsNextTurn) out.content += ` ${grantStartsNextTurn(missing)}`
+  out.content = withReadGrantTiming(out.content, live)
+  const stepReason = out.content
+  if (missing && !startsNextTurn) out.content += ` ${GRANT_PERMISSION_HINT}`
+  if (signal?.aborted) return out
+  if (out.is_error) {
+    if (!shown.current) {
+      reportToolRefusal(toolName, stepReason, setStatus, callId)
+      return out
+    }
+    outcome = failedStep(stepReason)
+  }
+  if (shown.current) {
+    setStatus(shown.current.status, { ...shown.current.args, ...outcome })
+  }
+  return out
 }

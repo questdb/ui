@@ -156,13 +156,13 @@ const updateNotificationKeys = (
 const moveNotificationNamespace = (
   fromBufferId: NotificationNamespaceKey,
   toBufferId: NotificationNamespaceKey,
-  newQueryKey: QueryKey,
+  keyUpdate: QueryKeyUpdate,
 ): QueryAction => ({
   type: QueryAT.MOVE_NOTIFICATION_NAMESPACE,
   payload: {
     fromBufferId,
     toBufferId,
-    newQueryKey,
+    keyUpdate,
   },
 })
 

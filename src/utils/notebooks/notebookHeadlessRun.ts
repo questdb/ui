@@ -49,6 +49,7 @@ import {
   type RunCancellation,
   type RunCancelReason,
   cancelledResult,
+  cancelReasonOf,
   CELL_DELETED_MID_RUN_NOTE,
   NOTEBOOK_ARCHIVED_MID_RUN_NOTE,
   NOTEBOOK_DELETED_MID_RUN_NOTE,
@@ -297,12 +298,9 @@ const executeCellQueries = async (args: {
     supersedeSignal,
   } = args
   const runAbort = new AbortController()
-  let aborted = false
-  const onAbort = () => {
-    aborted = true
-    runAbort.abort()
-  }
   const abortSignals = signal ? [signal, supersedeSignal] : [supersedeSignal]
+  const onAbort = () =>
+    runAbort.abort(abortSignals.find(({ aborted }) => aborted)?.reason)
   for (const abortSignal of abortSignals) {
     if (abortSignal.aborted) onAbort()
     else abortSignal.addEventListener("abort", onAbort, { once: true })
@@ -323,9 +321,12 @@ const executeCellQueries = async (args: {
       // flight when the abort landed still records its REAL awaited outcome
       // below — it may have completed server-side, and reporting it as
       // cancelled would push the agent into re-running a committed write.
-      if (aborted) {
+      if (runAbort.signal.aborted) {
         for (let j = i; j < queries.length; j++) {
-          results[j] = cancelledResult(queries[j], "user")
+          results[j] = cancelledResult(
+            queries[j],
+            cancelReasonOf(runAbort.signal),
+          )
         }
         break
       }
@@ -339,11 +340,14 @@ const executeCellQueries = async (args: {
       if (exec.type === "ddl" || exec.type === "dml") {
         eventBus.publish(EventType.MSG_QUERY_SCHEMA)
       }
-      results[i] = singleResultFromExec(exec, queries[i])
+      results[i] = singleResultFromExec(exec, queries[i], runAbort.signal)
       if (exec.type === "error") {
         failedCount++
+        const trailingReason = runAbort.signal.aborted
+          ? cancelReasonOf(runAbort.signal)
+          : "priorFailure"
         for (let j = i + 1; j < queries.length; j++) {
-          results[j] = cancelledResult(queries[j], "priorFailure")
+          results[j] = cancelledResult(queries[j], trailingReason)
         }
         break
       }
@@ -393,12 +397,9 @@ const executeCellQueriesParallel = async (args: {
     supersedeSignal,
   } = args
   const runAbort = new AbortController()
-  let aborted = false
-  const onAbort = () => {
-    aborted = true
-    runAbort.abort()
-  }
   const abortSignals = signal ? [signal, supersedeSignal] : [supersedeSignal]
+  const onAbort = () =>
+    runAbort.abort(abortSignals.find(({ aborted }) => aborted)?.reason)
   for (const abortSignal of abortSignals) {
     if (abortSignal.aborted) onAbort()
     else abortSignal.addEventListener("abort", onAbort, { once: true })
@@ -418,8 +419,11 @@ const executeCellQueriesParallel = async (args: {
           results[index] = errorResult(query, stmt.error ?? "Invalid statement")
           return
         }
-        if (aborted) {
-          results[index] = cancelledResult(query, "user")
+        if (runAbort.signal.aborted) {
+          results[index] = cancelledResult(
+            query,
+            cancelReasonOf(runAbort.signal),
+          )
           return
         }
         let exec: QueryExecResult
@@ -436,10 +440,13 @@ const executeCellQueriesParallel = async (args: {
             runAbort.signal,
           )
         } catch {
-          results[index] = cancelledResult(query, "user")
+          results[index] = cancelledResult(
+            query,
+            cancelReasonOf(runAbort.signal),
+          )
           return
         }
-        results[index] = singleResultFromExec(exec, query)
+        results[index] = singleResultFromExec(exec, query, runAbort.signal)
         if (exec.type === "error") failedCount++
         else successCount++
       }),
@@ -646,7 +653,7 @@ export const runHeadlessCell = async (
       const startedByUser =
         gate?.kind === "autoRun" && gate.initiator === "user"
       if (!signal?.aborted && !startedByUser)
-        emitAgentEdit({ bufferId, cellId })
+        emitAgentEdit({ bufferId, cellId }, signal)
       return outcome.snapshotSaved
         ? summary
         : { ...summary, note: RESULT_NOT_SAVED_RUN_NOTE }

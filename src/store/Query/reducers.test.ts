@@ -280,6 +280,59 @@ describe("query reducer — UPDATE_NOTIFICATION_KEY", () => {
   })
 })
 
+// Accepting a suggestion copies the chat run's notification to the editor's
+// key; the run then settles only the key it was started under.
+describe("query reducer — a running notification copied to another key", () => {
+  const chatKey = "select 1@-1--1" as QueryKey
+  const editorKey = "select\n  1@0-10" as QueryKey
+  const TAB_ID = 2
+
+  it.each([
+    {
+      copy: "updateNotificationKey with preserveOldKey",
+      action: actions.updateNotificationKey(
+        chatKey,
+        editorKey,
+        BUFFER_ID,
+        true,
+      ),
+      namespace: BUFFER_ID,
+    },
+    {
+      copy: "moveNotificationNamespace",
+      action: actions.moveNotificationNamespace(BUFFER_ID, TAB_ID, {
+        oldKey: chatKey,
+        newKey: editorKey,
+      }),
+      namespace: TAB_ID,
+    },
+  ])(
+    "settles the copy made by $copy when the run finishes",
+    ({ action, namespace }) => {
+      // Given a chat run still showing as running, copied to the editor's key
+      let state = query(
+        initialState,
+        actions.addNotification(
+          { query: chatKey, type: NotificationType.LOADING, content: null },
+          BUFFER_ID,
+        ),
+      )
+      state = query(state, action)
+
+      // When the run succeeds under the key it was started with
+      state = query(
+        state,
+        actions.addNotification({ query: chatKey, content: null }, BUFFER_ID),
+      )
+
+      // Then neither the chat nor the editor still shows it as running
+      const groups = state.queryNotifications[namespace]
+      expect(groups[editorKey].latest.type).toBe(NotificationType.SUCCESS)
+      expect(groups[chatKey].latest.type).toBe(NotificationType.SUCCESS)
+    },
+  )
+})
+
 describe("query reducer — UPDATE_NOTIFICATION_KEYS", () => {
   it("moves chained keys atomically after vacating every source", () => {
     const firstKey = "select 1@0-8" as QueryKey

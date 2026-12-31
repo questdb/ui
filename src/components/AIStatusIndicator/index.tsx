@@ -1,6 +1,5 @@
 import React, { useState, useMemo, useRef, useEffect } from "react"
 import styled, { css, useTheme } from "styled-components"
-import { CheckboxCircle, CloseCircle } from "../icons"
 import { SidebarSimpleIcon, XIcon } from "@phosphor-icons/react"
 import {
   useAIStatus,
@@ -14,11 +13,20 @@ import { assistantLinearGradientHorizontal } from "../../theme"
 import { useAIConversation } from "../../providers/AIConversationProvider"
 import { Button } from "../Button"
 import { AIStopButton } from "../AIStopButton"
-import { AssistantModes, buildOperationSections } from "./AssistantModes"
-import { CircleNotchSpinner } from "../../scenes/Editor/Monaco/icons"
+import {
+  AssistantModes,
+  buildOperationSections,
+  SectionIcon,
+} from "./AssistantModes"
 import { useSelector } from "react-redux"
 import { selectors } from "../../store"
 import { floatingSurfaceStyles } from "../overlayStyles"
+import { OVERLAY_Z_INDEX } from "../Overlay"
+import { useLocalAgent } from "../../utils/localAgent/LocalAgentContext"
+import {
+  useFullscreen,
+  useRevealSelectedPanel,
+} from "../../scenes/Layout/fullscreen"
 
 const CaretGradient = (props: React.SVGProps<SVGSVGElement>) => {
   const theme = useTheme()
@@ -58,14 +66,15 @@ const CaretGradient = (props: React.SVGProps<SVGSVGElement>) => {
 const Container = styled.div`
   ${floatingSurfaceStyles}
   position: absolute;
-  bottom: 2rem;
+  /* The message about an agent's changes shows below it. */
+  bottom: calc(2rem + var(--agent-changes-height, 0px));
   right: 2rem;
-  width: 38.3rem;
+  width: 41rem;
   padding: 1.2rem;
   display: flex;
   flex-direction: column;
   gap: 1rem;
-  z-index: 1000;
+  z-index: ${OVERLAY_Z_INDEX - 1};
   max-height: 50vh;
 `
 
@@ -159,18 +168,6 @@ const ThoughtStreamContent = styled.div`
   padding: 0.95rem 1.2rem;
 `
 
-const CheckIcon = styled(CheckboxCircle)`
-  width: 2.4rem;
-  height: 2.4rem;
-  color: ${color("aiPinkStart")};
-  flex-shrink: 0;
-`
-
-const CloseCircleIcon = styled(CloseCircle)`
-  color: ${color("statusDanger")};
-  flex-shrink: 0;
-`
-
 const ThoughtText = styled.div<{ $active: boolean }>`
   font-weight: 500;
   font-size: 1.6rem;
@@ -201,10 +198,13 @@ const WorkingText = styled.div`
   font-size: 1.6rem;
   color: ${color("contentPrimary")};
   text-transform: uppercase;
+  white-space: nowrap;
 `
 
 const ViewChatButton = styled(Button).attrs({ variant: "ghost" })`
-  gap: 1rem;
+  flex-shrink: 0;
+  padding: 0 0.6rem;
+  white-space: nowrap;
 `
 
 const ChevronButton = styled(Button).attrs({ variant: "ghost" })`
@@ -234,20 +234,55 @@ const AssistantModesContainer = styled.div`
 `
 
 export const AIStatusIndicator: React.FC = () => {
-  const { status, currentOperation, abortOperation, clearOperation } =
-    useAIStatus()
-  const { chatWindowState, openChatWindow } = useAIConversation()
+  const {
+    status,
+    operationId,
+    operationFailed,
+    operationStoppedEarly,
+    currentOperation,
+    abortOperation,
+    clearOperation,
+  } = useAIStatus()
+  const { chatWindowState, isLoadingMessages, openChatWindow } =
+    useAIConversation()
   const [expanded, setExpanded] = useState(false)
-  const [isClosed, setIsClosed] = useState(false)
+  const [dismissed, setDismissed] = useState<{
+    operationId?: number
+    requestId?: string
+  } | null>(null)
   const isCompleted = status === null && currentOperation.length > 0
   const isAborted = status === AIOperationStatus.Aborted
+  const interrupted = isAborted || operationStoppedEarly
   const assistantModesRef = useRef<HTMLDivElement | null>(null)
   const activeSidebar = useSelector(selectors.console.getActiveSidebar)
-  const statusRef = useRef<AIOperationStatus | null>(null)
+  const statusRef = useRef<AIOperationStatus | null>(status)
+  const operationIdRef = useRef<number | undefined>(operationId)
+  const pendingQuestion = useLocalAgent()?.questions[0]
+  const viewChatId =
+    pendingQuestion?.conversationId ?? chatWindowState.activeConversationId
+  // Fullscreen hides the indicator with the console chrome, and the chat with
+  // it. Only a pending request for input still shows.
+  const fullscreen = useFullscreen()
+  const revealSelectedPanel = useRevealSelectedPanel()
+  const chatSelected = activeSidebar?.type === "aiChat"
+  // History and the loading screen replace the composer, even in this chat.
+  const questionVisible =
+    chatSelected &&
+    !fullscreen &&
+    !chatWindowState.isHistoryOpen &&
+    !isLoadingMessages &&
+    chatWindowState.activeConversationId === pendingQuestion?.conversationId
 
   const operationSections = useMemo(
-    () => buildOperationSections(currentOperation, status, true),
-    [currentOperation, status],
+    () =>
+      buildOperationSections(
+        currentOperation,
+        status,
+        status !== null,
+        interrupted,
+        operationFailed,
+      ),
+    [currentOperation, status, interrupted, operationFailed],
   )
 
   const handleToggleExpand = () => {
@@ -266,7 +301,7 @@ export const AIStatusIndicator: React.FC = () => {
     if (isCompleted) {
       clearOperation()
     }
-    setIsClosed(true)
+    setDismissed({ operationId, requestId: pendingQuestion?.requestId })
   }
 
   const handleScrollNeeded = () => {
@@ -285,20 +320,30 @@ export const AIStatusIndicator: React.FC = () => {
   }, [operationSections, expanded])
 
   useEffect(() => {
-    if (statusRef.current === null && status !== null) {
-      setIsClosed(false)
+    if (
+      operationIdRef.current !== operationId ||
+      (!isBlockingAIStatus(statusRef.current) && isBlockingAIStatus(status))
+    ) {
+      setDismissed(null)
     }
     if (status === null && activeSidebar?.type === "aiChat") {
       clearOperation()
     }
     statusRef.current = status
-  }, [status, activeSidebar, clearOperation])
+    operationIdRef.current = operationId
+  }, [status, operationId, activeSidebar, clearOperation])
+
+  const isDismissed =
+    dismissed !== null &&
+    dismissed.operationId === operationId &&
+    (!pendingQuestion || dismissed.requestId === pendingQuestion.requestId)
 
   if (
     !currentOperation ||
     currentOperation.length === 0 ||
-    isClosed ||
-    activeSidebar?.type === "aiChat"
+    // Dismissing progress doesn't dismiss a later question in the same turn.
+    isDismissed ||
+    (pendingQuestion ? questionVisible : fullscreen || chatSelected)
   ) {
     return null
   }
@@ -311,19 +356,13 @@ export const AIStatusIndicator: React.FC = () => {
           {operationSections.map((section, index) => (
             <ThoughtStream
               key={section.id}
-              $active={section.active}
-              $abort={section.abort}
+              $active={section.state === "active"}
+              $abort={section.state === "aborted"}
               $level={index - (operationSections.length - 1)}
             >
               <ThoughtStreamContent>
-                {section.active ? (
-                  <CircleNotchSpinner size={24} />
-                ) : section.abort ? (
-                  <CloseCircleIcon size={24} />
-                ) : (
-                  <CheckIcon />
-                )}
-                <ThoughtText $active={section.active}>
+                <SectionIcon state={section.state} size={24} />
+                <ThoughtText $active={section.state === "active"}>
                   {section.type}
                 </ThoughtText>
               </ThoughtStreamContent>
@@ -339,7 +378,17 @@ export const AIStatusIndicator: React.FC = () => {
             aria-live="polite"
             data-hook="ai-status-text"
           >
-            {isAborted ? "Cancelled" : isCompleted ? "Completed" : "Working..."}
+            {isAborted
+              ? "Cancelled"
+              : isCompleted
+                ? operationFailed
+                  ? "Failed"
+                  : operationStoppedEarly
+                    ? "Stopped early"
+                    : "Completed"
+                : pendingQuestion
+                  ? "Input requested"
+                  : "Working..."}
           </WorkingText>
           {isBlockingAIStatus(status) && (
             <AIStopButton
@@ -349,11 +398,13 @@ export const AIStatusIndicator: React.FC = () => {
               dataHook="ai-status-stop"
             />
           )}
-          {chatWindowState.activeConversationId && (
+          {viewChatId && (
             <ViewChatButton
-              onClick={() =>
-                openChatWindow(chatWindowState.activeConversationId!)
-              }
+              onClick={() => {
+                // A chat opened before Fullscreen is still the selected panel.
+                if (chatSelected) revealSelectedPanel?.()
+                void openChatWindow(viewChatId)
+              }}
               data-hook="ai-status-view-chat"
             >
               View chat
@@ -361,7 +412,12 @@ export const AIStatusIndicator: React.FC = () => {
             </ViewChatButton>
           )}
         </HeaderLeft>
-        <ChevronButton onClick={handleToggleExpand} type="button">
+        <ChevronButton
+          onClick={handleToggleExpand}
+          type="button"
+          aria-label={expanded ? "Hide activity" : "Show activity"}
+          aria-expanded={expanded}
+        >
           {expanded ? (
             <CaretGradient style={{ transform: "rotate(180deg)" }} />
           ) : (
@@ -369,7 +425,11 @@ export const AIStatusIndicator: React.FC = () => {
           )}
         </ChevronButton>
         {!isAborted && (
-          <CloseButton variant="ghost" onClick={handleClose}>
+          <CloseButton
+            variant="ghost"
+            aria-label="Dismiss AI status"
+            onClick={handleClose}
+          >
             <XIcon size={16} weight="bold" />
           </CloseButton>
         )}
@@ -380,7 +440,9 @@ export const AIStatusIndicator: React.FC = () => {
           <AssistantModes
             operationHistory={currentOperation}
             status={status}
-            isLive
+            isLive={status !== null}
+            interrupted={interrupted}
+            turnFailed={operationFailed}
             onScrollNeeded={handleScrollNeeded}
           />
         </AssistantModesContainer>
