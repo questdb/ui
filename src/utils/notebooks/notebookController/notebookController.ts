@@ -457,6 +457,8 @@ export const createNotebookController = (
         result,
       } = outcome
 
+      if (result) onCommitted?.()
+
       if (cancelled !== undefined && notStarted) {
         return cancelledBeforeLaunchSummary(cancelled)
       }
@@ -491,7 +493,6 @@ export const createNotebookController = (
         .getCellsSnapshot()
         .find((c) => c.id === cellId)
       const freshCell = cell && result ? { ...cell, result } : undefined
-      if (freshCell) onCommitted?.()
 
       return summarizeCellResults(freshCell)
     },

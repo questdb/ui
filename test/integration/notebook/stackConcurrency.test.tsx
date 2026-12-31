@@ -144,6 +144,10 @@ const mountLiveNotebook = async (
     expect(liveActions).not.toBeNull()
     expect(globalActions).not.toBeNull()
   })
+  // Flush Dexie useLiveQuery initial hydration before returning to avoid act warnings.
+  await act(async () => {
+    await new Promise((resolve) => setTimeout(resolve, 0))
+  })
   return { rendered, quest }
 }
 
@@ -382,7 +386,10 @@ describe("stack concurrency regressions", () => {
       expect(convA.assertFresh(bufferId)).toBe("not_fetched")
       expect(convB.assertFresh(bufferId)).toBe("fresh")
     } finally {
-      rendered.unmount()
+      await act(async () => {
+        await new Promise((resolve) => setTimeout(resolve, 0))
+        rendered.unmount()
+      })
     }
   })
 
@@ -474,7 +481,10 @@ describe("stack concurrency regressions", () => {
       expect(convA.assertFresh(bufferId)).toBe("stale")
       expect(convB.assertFresh(bufferId)).toBe("stale")
     } finally {
-      rendered.unmount()
+      await act(async () => {
+        await new Promise((resolve) => setTimeout(resolve, 0))
+        rendered.unmount()
+      })
     }
   })
 
@@ -1117,5 +1127,239 @@ describe("stack concurrency regressions", () => {
 
     // Then — the duplicated notebook is also not seeded as fresh
     expect(apiTurn.assertFresh(7109)).toBe("not_fetched")
+  })
+
+  it("invalidates other writers on headless run_cell before persistCellSnapshot resolves and on live committed or superseded-committed runs", async () => {
+    // Given — an unmounted background notebook read by two writers, with db.notebook_results.put paused
+    const headlessId = 7111
+    await seedNotebookBuffer(headlessId, {
+      cells: [{ id: "c1", position: 0, value: "SELECT 1 AS x" }],
+    })
+    const quest = createStubQuest()
+    quest.queryRaw = vi.fn((sql: string) => ({
+      queryId: "q-headless",
+      promise: Promise.resolve({
+        type: Type.DQL,
+        query: sql,
+        columns: [{ name: "x", type: "INT" }],
+        dataset: [[1]],
+        data: [{ x: 1 }],
+        count: 1,
+        timings: { fetch: 1, execute: 1, count: 1, compiler: 1 },
+      }),
+    })) as unknown as Client["queryRaw"]
+    registerNotebookAgentDeps({ getQuest: () => quest })
+    const client = createModelToolsClient(quest)
+    const writerA = createNotebookFreshness(undefined, "conv-a")
+    const writerB = createNotebookFreshness(undefined, "conv-b")
+    for (const [freshness, id] of [
+      [writerA, "conv-a"],
+      [writerB, "conv-b"],
+    ] as const) {
+      await dispatchTool(
+        "get_notebook_state",
+        { buffer_id: headlessId },
+        client,
+        noopStatus,
+        ALL_GRANTED,
+        dqlValidator,
+        undefined,
+        { notebookFreshness: freshness },
+        id,
+      )
+    }
+
+    const putStarted = createGate()
+    const putRelease = createGate()
+    const origPut = db.notebook_results.put.bind(db.notebook_results)
+    const putSpy = vi
+      .spyOn(db.notebook_results, "put")
+      .mockImplementation((item, key) => {
+        putStarted.release()
+        return putRelease.promise.then(() =>
+          origPut(item, key),
+        ) as unknown as ReturnType<typeof db.notebook_results.put>
+      })
+
+    // When — writerA runs the cell and pauses inside persistCellSnapshot
+    const pendingRun = dispatchTool(
+      "run_cell",
+      { buffer_id: headlessId, cell_id: "c1" },
+      client,
+      noopStatus,
+      ALL_GRANTED,
+      dqlValidator,
+      undefined,
+      { notebookFreshness: writerA },
+      "conv-a",
+    )
+    await putStarted.promise
+
+    // Then — writerB is already invalidated before snapshot persistence finishes
+    expect(writerB.assertFresh(headlessId)).toBe("not_fetched")
+    expect(writerA.assertFresh(headlessId)).toBe("fresh")
+    putRelease.release()
+    const headlessResult = await pendingRun
+    putSpy.mockRestore()
+    expect(headlessResult.is_error).not.toBe(true)
+
+    // Given — a live mounted notebook with a blank cell, a SELECT cell, and a write cell
+    const liveId = 7112
+    const writeStarted = createGate()
+    const writeRelease = createGate()
+    let holdWrite = false
+    const liveQuest = createStubQuest()
+    liveQuest.validateQuery = vi.fn((sql: string) =>
+      Promise.resolve(
+        sql.trim().toUpperCase().startsWith("INSERT")
+          ? { queryType: "INSERT" }
+          : { query: sql, columns: [], timestamp: -1 },
+      ),
+    ) as Client["validateQuery"]
+    liveQuest.queryRaw = vi.fn((sql: string) => {
+      if (holdWrite && sql.trim().toUpperCase().startsWith("INSERT")) {
+        return {
+          queryId: "q-write",
+          promise: (async () => {
+            writeStarted.release()
+            await writeRelease.promise
+            return {
+              type: Type.ERROR,
+              query: sql,
+              error: "Cancelled by user",
+              position: -1,
+            }
+          })(),
+        }
+      }
+      return {
+        queryId: "q-live",
+        promise: Promise.resolve({
+          type: Type.DQL,
+          query: sql,
+          columns: [{ name: "x", type: "INT" }],
+          dataset: [[1]],
+          data: [{ x: 1 }],
+          count: 1,
+          timings: { fetch: 1, execute: 1, count: 1, compiler: 1 },
+        }),
+      }
+    }) as unknown as Client["queryRaw"]
+    liveQuest.abort = vi.fn(() => {
+      writeRelease.release()
+    }) as unknown as Client["abort"]
+
+    const { rendered } = await mountLiveNotebook(
+      liveId,
+      [
+        { id: "blank", position: 0, value: "" },
+        { id: "dql", position: 1, value: "SELECT 1 AS x" },
+        { id: "write", position: 2, value: "INSERT INTO t VALUES (1)" },
+      ],
+      {},
+      liveQuest,
+    )
+    try {
+      const liveClient = createModelToolsClient(liveQuest)
+      const liveA = createNotebookFreshness(undefined, "live-a")
+      const liveB = createNotebookFreshness(undefined, "live-b")
+      const liveC = createNotebookFreshness(undefined, "live-c")
+      const readAll = async () => {
+        for (const [freshness, id] of [
+          [liveA, "live-a"],
+          [liveB, "live-b"],
+          [liveC, "live-c"],
+        ] as const) {
+          await dispatchTool(
+            "get_notebook_state",
+            { buffer_id: liveId },
+            liveClient,
+            noopStatus,
+            ALL_GRANTED,
+            liveClient.validateSqlRaw,
+            undefined,
+            { notebookFreshness: freshness },
+            id,
+          )
+        }
+      }
+      await readAll()
+
+      // When — liveA runs the blank cell on the open notebook
+      await act(() =>
+        dispatchTool(
+          "run_cell",
+          { buffer_id: liveId, cell_id: "blank" },
+          liveClient,
+          noopStatus,
+          ALL_GRANTED,
+          liveClient.validateSqlRaw,
+          undefined,
+          { notebookFreshness: liveA },
+          "live-a",
+        ),
+      )
+
+      // Then — blank live run does not invalidate liveB
+      expect(liveB.assertFresh(liveId)).toBe("fresh")
+
+      // When — liveA runs the SELECT cell on the open notebook
+      await act(() =>
+        dispatchTool(
+          "run_cell",
+          { buffer_id: liveId, cell_id: "dql" },
+          liveClient,
+          noopStatus,
+          ALL_GRANTED,
+          liveClient.validateSqlRaw,
+          undefined,
+          { notebookFreshness: liveA },
+          "live-a",
+        ),
+      )
+
+      // Then — committed live run invalidates liveB while keeping liveA fresh
+      expect(liveB.assertFresh(liveId)).toBe("not_fetched")
+      expect(liveA.assertFresh(liveId)).toBe("fresh")
+
+      // When — liveA starts an INSERT run and liveB (without write permission) aborts it via a denied run_cell
+      await readAll()
+      holdWrite = true
+      await act(async () => {
+        const writeRunPromise = dispatchTool(
+          "run_cell",
+          { buffer_id: liveId, cell_id: "write" },
+          liveClient,
+          noopStatus,
+          ALL_GRANTED,
+          liveClient.validateSqlRaw,
+          new AbortController().signal,
+          { notebookFreshness: liveA },
+          "live-a",
+        )
+        await writeStarted.promise
+        const deniedRun = await dispatchTool(
+          "run_cell",
+          { buffer_id: liveId, cell_id: "write" },
+          liveClient,
+          noopStatus,
+          { grantSchemaAccess: true, read: true, write: false },
+          liveClient.validateSqlRaw,
+          new AbortController().signal,
+          { notebookFreshness: liveB },
+          "live-b",
+        )
+        expect(deniedRun.is_error).toBe(true)
+        await writeRunPromise
+      })
+
+      // Then — liveA's recorded stopped result still invalidates observer liveC
+      expect(liveC.assertFresh(liveId)).toBe("not_fetched")
+    } finally {
+      await act(async () => {
+        await new Promise((resolve) => setTimeout(resolve, 0))
+        rendered.unmount()
+      })
+    }
   })
 })

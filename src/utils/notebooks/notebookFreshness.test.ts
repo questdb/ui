@@ -235,7 +235,7 @@ describe("createNotebookFreshness", () => {
     expect(apiTurn1.assertFresh(1)).toBe("not_fetched")
   })
 
-  it("keeps O(1) two-writer tracking accurate across many API turns and intervening foreign edits", () => {
+  it("detects another writer's edit behind the reader's own edit, across many API turns", () => {
     // Given — reader A reads buffer 1 before foreign edit B and then own edit A
     const readerA = createNotebookFreshness(undefined, "conv-a")
     const beforeForeign = readerA.generation()
@@ -260,5 +260,14 @@ describe("createNotebookFreshness", () => {
       expect(priorTurn.assertFresh(1)).toBe("not_fetched")
       priorTurn = turn
     }
+
+    // And — a repeated edit by the latest writer updates its generation for both buffer and globals
+    readerA.recordRead(1, captureReadSeq(1))
+    signalNotebookMutation(1, priorTurn.writer)
+    expect(readerA.assertFresh(1)).toBe("not_fetched")
+
+    readerA.recordRead(2, captureReadSeq(2))
+    signalGlobalVariablesMutation(priorTurn.writer)
+    expect(readerA.assertFresh(2)).toBe("not_fetched")
   })
 })

@@ -641,34 +641,14 @@ const dispatchToolInner = async (
     gate: RunCellGate,
     onRunCommitted?: () => void,
   ) => {
-    let committed = false
-    const markCommitted = onRunCommitted
-      ? () => {
-          if (committed) return
-          committed = true
-          onRunCommitted()
-        }
-      : undefined
     const summary = await withBoundNotebook(
       bufferId,
       (ctrl) =>
-        markCommitted
-          ? ctrl.runCell(cellId, signal, sql, gate, markCommitted)
+        onRunCommitted
+          ? ctrl.runCell(cellId, signal, sql, gate, onRunCommitted)
           : ctrl.runCell(cellId, signal, sql, gate),
       signal,
     )
-    // Fallback for test mock controllers that ignore the onCommitted callback.
-    if (
-      markCommitted &&
-      summary.queryCount > 0 &&
-      summary.interruption === undefined &&
-      summary.storageFull !== true &&
-      summary.cancelled === undefined &&
-      summary.skipped === undefined &&
-      summary.denied === undefined
-    ) {
-      markCommitted()
-    }
     // The tool returns the structured summary even for a cell that did not run.
     const outcome = cellRunOutcome(summary, resolvePermissions().read)
     if (outcome) setStatus(AIOperationStatus.RunningCell, outcome)
@@ -1318,6 +1298,12 @@ const dispatchToolInner = async (
             content: denyReasonUnresolvedSql("run_cell"),
             is_error: true,
           }
+        }
+        const baselineChange = mutationBaseline
+          ? mutationBaselineChange(mutationBaseline)
+          : null
+        if (baselineChange) {
+          return staleNotebookResult(baselineChange)
         }
         // The runner's barrier classification enforces the permission — one
         // classification per launch, shared with strategy selection.

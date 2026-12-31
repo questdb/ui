@@ -109,6 +109,7 @@ const mountLive = (
     signal?: AbortSignal,
     sql?: string,
     gate?: RunCellGate,
+    onCommitted?: () => void,
   ): Promise<RunCellSummary> => {
     if (gate !== undefined && sql !== undefined && opts.validate) {
       const stmts = await classifyStatements(sql, opts.validate)
@@ -134,7 +135,9 @@ const mountLive = (
         }
       }
     }
-    return inner(cellId, signal, sql)
+    const summary = await inner(cellId, signal, sql)
+    if (summary.queryCount > 0) onCommitted?.()
+    return summary
   }
   const controller: NotebookController = {
     bufferId,

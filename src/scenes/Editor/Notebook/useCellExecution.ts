@@ -91,7 +91,7 @@ const settledRunOutcome = (
   result: CellResult,
 ): CellRunOutcome =>
   controllers.some((c) => runCancelReasonOf(c.signal.reason) === "superseded")
-    ? { ok, superseded: true, cancelled: "superseded" }
+    ? { ok, superseded: true, cancelled: "superseded", result }
     : { ok, superseded: false, result }
 
 const supersedeCellRun = (
