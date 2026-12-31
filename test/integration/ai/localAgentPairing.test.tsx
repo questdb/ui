@@ -341,11 +341,8 @@ it("commits edited permissions before reconnecting a chat agent with Try again",
   await userEvent.click(getByHook("mcp-status-pill"))
   await userEvent.click(getByHook("permissions-trigger"))
   await userEvent.click(getByHook("permission-level-read"))
-  await userEvent.click(
-    within(getByHook("agent-popover-reconnect")).getByRole("button", {
-      name: "Try again",
-    }),
-  )
+  expect(queryByHook("agent-popover-reconnect")).not.toBeInTheDocument()
+  await userEvent.click(getByHook("agent-popover-retry"))
 
   // Then the replacement socket sends Read in hello and Read persists after dismiss
   const retry = win.__mcpFakeSockets[1]

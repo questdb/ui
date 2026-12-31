@@ -149,7 +149,10 @@ describe("runLocalAgentTurn", () => {
       bridge.update(
         toolCallUpdate("t1", { status: "failed", error: "User declined" }),
       )
-      bridge.update(toolCall("t2", "tool_search 'questdb_console'"))
+      bridge.update({
+        ...toolCall("t2", "tool_search 'questdb_console'"),
+        toolKind: "search",
+      })
       bridge.update(toolCall("t3", "pwd"))
       bridge.endTurn()
       await turn
@@ -291,6 +294,7 @@ describe("runLocalAgentTurn", () => {
       )
       bridge.update({
         ...toolCall("lookup", "tool_search 'questdb_console'"),
+        toolKind: "search",
         status: "completed",
       })
       bridge.update(
@@ -541,7 +545,10 @@ describe("runLocalAgentTurn", () => {
     bridge.update({ kind: "thought_chunk", text: "\n\nRead the schema." })
     bridge.update({ kind: "message_chunk", messageId: "m1", text: "Ok." })
     bridge.update({ kind: "thought_chunk", text: "\n\nNext step." })
-    bridge.update(toolCall("lookup", "tool_search 'questdb_console'"))
+    bridge.update({
+      ...toolCall("lookup", "tool_search 'questdb_console'"),
+      toolKind: "search",
+    })
     bridge.update({ kind: "thought_chunk", text: "\nNow I" })
     bridge.update(toolCallUpdate("lookup"))
     bridge.update({ kind: "thought_chunk", text: " can answer." })
