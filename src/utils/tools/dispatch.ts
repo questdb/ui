@@ -2123,11 +2123,12 @@ export const dispatchTool = async (
   signal?.addEventListener("abort", closeCutOffStep, { once: true })
   // An edit counts even if its reply is withheld or cancelled. Duplicate
   // only reads its source; it doesn't change that buffer.
+  const writer = localConversationId ?? toolContext?.notebookFreshness?.writer
   const signalsEdit =
     requiresFreshNotebookRead(toolName) && !createsNotebook(toolName)
   const onCommitted = (bufferId: number) => {
     if (!signalsEdit) return
-    signalNotebookMutation(bufferId, localConversationId)
+    signalNotebookMutation(bufferId, writer)
   }
   let result: ToolOutcome
   try {
@@ -2141,7 +2142,7 @@ export const dispatchTool = async (
       signal,
       toolContext,
       onCommitted,
-      localConversationId,
+      writer,
     )
   } finally {
     signal?.removeEventListener("abort", closeCutOffStep)

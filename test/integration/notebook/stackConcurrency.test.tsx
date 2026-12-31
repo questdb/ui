@@ -27,6 +27,8 @@ import {
   type GlobalVariablesActions,
 } from "../../../src/scenes/Editor/Notebook/variables/globals/GlobalVariablesProvider"
 import { createModelToolsClient } from "../../../src/utils/ai/aiAssistant"
+import { buildNotebookFreshness } from "../../../src/utils/ai/executeAIFlow"
+import { dispatchMCPTool } from "../../../src/utils/mcp/dispatchMCPTool"
 import { dispatchTool } from "../../../src/utils/tools/dispatch"
 import type { Permissions } from "../../../src/utils/tools/permissions"
 import { clearStatementClassCache } from "../../../src/utils/tools/permissions"
@@ -49,7 +51,10 @@ import {
   setAgentEditAuthor,
   type AgentEdit,
 } from "../../../src/utils/notebooks/agentActivity"
-import { createNotebookFreshness } from "../../../src/utils/notebooks/notebookFreshness"
+import {
+  createNotebookFreshness,
+  MCP_TERMINAL_WRITER,
+} from "../../../src/utils/notebooks/notebookFreshness"
 import { seedNotebookBuffer } from "./support/seedNotebookBuffer"
 
 vi.mock("../../../src/providers/EditorProvider", () => ({
@@ -602,5 +607,167 @@ describe("stack concurrency regressions", () => {
     )
     const stored = await db.buffers.get(bufferId)
     expect(stored?.notebookViewState?.cells[0].value).toBe("SELECT 1")
+  })
+
+  it("isolates Terminal MCP and API AI Assistant across global and per-buffer mutations (D2 + A1)", async () => {
+    // Given — a notebook with a cell and global @sym, accessed by both Terminal MCP and an API turn
+    const bufferId = 7106
+    await seedNotebookBuffer(bufferId, {
+      cells: [{ id: "c1", position: 0, value: "SELECT @sym" }],
+    })
+    const quest = createStubQuest()
+    registerNotebookAgentDeps({ getQuest: () => quest })
+    const client = createModelToolsClient(quest)
+    const mcpFreshness = createNotebookFreshness(undefined, MCP_TERMINAL_WRITER)
+    const mcpCtx = {
+      modelToolsClient: client,
+      freshness: mcpFreshness,
+      permissions: {
+        get: () => ALL_GRANTED,
+        consumeDirty: () => false,
+      },
+      validateSql: dqlValidator,
+      metaToolContext: {
+        getActiveBufferId: () => bufferId,
+        getWorkspace: () => null,
+        getDigest: () => null,
+        runQuery: null,
+      },
+    }
+
+    // Seed global @sym via API turn
+    const seedGlobals = await dispatchTool(
+      "apply_global_variables",
+      {
+        expected_revision: 0,
+        variables: [{ name: "sym", kind: "text", value: "'BTC'" }],
+      },
+      client,
+      noopStatus,
+      ALL_GRANTED,
+      dqlValidator,
+      undefined,
+      { notebookFreshness: buildNotebookFreshness(null) },
+    )
+    expect(seedGlobals.is_error).not.toBe(true)
+    const seedRev = (JSON.parse(seedGlobals.content) as { revision: number })
+      .revision
+
+    // Terminal MCP reads the notebook
+    const mcpRead = await dispatchMCPTool(
+      {
+        v: "0.6.0",
+        type: "tool_call",
+        requestId: "read-1",
+        name: "get_notebook_state",
+        arguments: { buffer_id: bufferId },
+        deadlineMs: null,
+      },
+      mcpCtx,
+    )
+    expect(mcpRead.isError).toBe(false)
+    expect(mcpFreshness.assertFresh(bufferId)).toBe("fresh")
+
+    // When — an API AI Assistant turn updates global @sym
+    const apiTurn1 = buildNotebookFreshness(null)
+    const apiGlobalEdit = await dispatchTool(
+      "apply_global_variables",
+      {
+        expected_revision: seedRev,
+        variables: [{ name: "sym", kind: "text", value: "'ETH'" }],
+      },
+      client,
+      noopStatus,
+      ALL_GRANTED,
+      dqlValidator,
+      undefined,
+      { notebookFreshness: apiTurn1 },
+    )
+    expect(apiGlobalEdit.is_error).not.toBe(true)
+
+    // Then — Terminal MCP must re-read before mutating the notebook
+    const mcpStaleUpdate = await dispatchMCPTool(
+      {
+        v: "0.6.0",
+        type: "tool_call",
+        requestId: "upd-1",
+        name: "update_cell",
+        arguments: {
+          buffer_id: bufferId,
+          cell_id: "c1",
+          value: "SELECT @sym AS btc",
+        },
+        deadlineMs: null,
+      },
+      mcpCtx,
+    )
+    expect(mcpStaleUpdate.isError).toBe(true)
+    expect(mcpStaleUpdate.content[0]).toMatchObject({ type: "text" })
+    expect(
+      mcpStaleUpdate.content[0].type === "text"
+        ? mcpStaleUpdate.content[0].text
+        : "",
+    ).toContain("STATE_NOT_FETCHED")
+
+    // When — both Terminal MCP and a new API turn read the notebook, and API edits cell c1
+    await dispatchMCPTool(
+      {
+        v: "0.6.0",
+        type: "tool_call",
+        requestId: "read-2",
+        name: "get_notebook_state",
+        arguments: { buffer_id: bufferId },
+        deadlineMs: null,
+      },
+      mcpCtx,
+    )
+    const apiTurn2 = buildNotebookFreshness(null)
+    await dispatchTool(
+      "get_notebook_state",
+      { buffer_id: bufferId },
+      client,
+      noopStatus,
+      ALL_GRANTED,
+      dqlValidator,
+      undefined,
+      { notebookFreshness: apiTurn2 },
+    )
+    const apiCellEdit = await dispatchTool(
+      "update_cell",
+      { buffer_id: bufferId, cell_id: "c1", value: "SELECT 'from_api'" },
+      client,
+      noopStatus,
+      ALL_GRANTED,
+      dqlValidator,
+      undefined,
+      { notebookFreshness: apiTurn2 },
+    )
+    expect(apiCellEdit.is_error).not.toBe(true)
+
+    // Then — Terminal MCP cannot overwrite the API edit without re-reading
+    const mcpOverwrite = await dispatchMCPTool(
+      {
+        v: "0.6.0",
+        type: "tool_call",
+        requestId: "upd-2",
+        name: "update_cell",
+        arguments: {
+          buffer_id: bufferId,
+          cell_id: "c1",
+          value: "SELECT 'from_mcp'",
+        },
+        deadlineMs: null,
+      },
+      mcpCtx,
+    )
+    expect(mcpOverwrite.isError).toBe(true)
+    expect(mcpOverwrite.content[0]).toMatchObject({ type: "text" })
+    expect(
+      mcpOverwrite.content[0].type === "text"
+        ? mcpOverwrite.content[0].text
+        : "",
+    ).toContain("STATE_NOT_FETCHED")
+    const stored = await db.buffers.get(bufferId)
+    expect(stored?.notebookViewState?.cells[0].value).toBe("SELECT 'from_api'")
   })
 })

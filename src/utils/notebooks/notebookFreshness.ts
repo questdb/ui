@@ -8,14 +8,18 @@ import {
 // dispatcher. A read vouches for a buffer from the generation taken before
 // it began, until a writer other than the reader edits that buffer.
 
-// A writer is a local agent chat's conversation, or undefined for an API
-// model or an agent in MCP mode. Only a local writer keeps a local chat's
-// baseline: API models have their own per-turn reads, even if the user
-// switches models in one chat.
+// A writer is a local agent chat's conversation, an internal API turn token,
+// or the terminal MCP session token. Only matching writers keep their own
+// baseline across edits.
 let generation = 0
 let lastUserGlobalEditAt = 0
+let apiWriterSeq = 0
 const lastEditByWriter = new Map<number, Map<string | undefined, number>>()
 const lastGlobalEditByWriter = new Map<string | undefined, number>()
+
+export const MCP_TERMINAL_WRITER = "\0mcp"
+
+export const createApiWriter = (): string => `\0api:${++apiWriterSeq}`
 
 export const notebookGeneration = (): number => generation
 
@@ -93,6 +97,7 @@ export class NotebookStateChangedError extends Error {
 type FreshnessVerdict = "fresh" | "not_fetched" | "stale"
 
 export type NotebookFreshness = {
+  readonly writer?: string
   recordRead: (bufferId: number, seq: number, readAtGeneration?: number) => void
   getReadSeq: (bufferId: number) => number | undefined
   assertFresh: (bufferId: number) => FreshnessVerdict
@@ -134,11 +139,20 @@ export const createNotebookFreshness = (
     return read
   }
   return {
+    writer: reader,
     recordRead: (bufferId, seq, readAtGeneration = generation) => {
-      // A read already in flight must not restore a dropped baseline.
+      // A read already in flight must not restore a dropped baseline, nor
+      // overwrite a newer sequence or a newer generation at the same sequence.
       if (
         readAtGeneration < resetAt ||
         editedByOtherSince(bufferId, reader, readAtGeneration)
+      ) {
+        return
+      }
+      const known = currentRead(bufferId)
+      if (
+        known !== undefined &&
+        (seq < known.seq || (seq === known.seq && readAtGeneration < known.at))
       ) {
         return
       }

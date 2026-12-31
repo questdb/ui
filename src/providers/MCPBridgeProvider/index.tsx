@@ -15,7 +15,10 @@ import {
   createPermissionsNoticeState,
   deferUntilSent,
 } from "../../utils/mcp/deferUntilSent"
-import { createNotebookFreshness } from "../../utils/notebooks/notebookFreshness"
+import {
+  createNotebookFreshness,
+  MCP_TERMINAL_WRITER,
+} from "../../utils/notebooks/notebookFreshness"
 import { bridgeTools } from "../../utils/tools/tools"
 import {
   EXPECTED_MCP_VERSION,
@@ -255,7 +258,9 @@ export const MCPBridgeProvider: React.FC<{ children: React.ReactNode }> = ({
   // (consecutiveFailedAttempts pinned at the cap) is never rebuilt.
   const [connectAttempt, setConnectAttempt] = useState(0)
 
-  const freshnessRef = useRef(createNotebookFreshness())
+  const freshnessRef = useRef(
+    createNotebookFreshness(undefined, MCP_TERMINAL_WRITER),
+  )
   const { hasLocalAgentHistory, captureUserActionDigest } =
     useAIConversationActions()
   // A new bridge can resume the agent's saved session by conversation id.

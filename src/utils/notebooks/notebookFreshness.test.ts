@@ -2,7 +2,9 @@ import { afterEach, beforeEach, describe, expect, it } from "vitest"
 import {
   captureMutationBaseline,
   captureReadSeq,
+  createApiWriter,
   createNotebookFreshness,
+  MCP_TERMINAL_WRITER,
   mutationBaselineChange,
   signalGlobalVariablesMutation,
   signalNotebookMutation,
@@ -171,5 +173,65 @@ describe("createNotebookFreshness", () => {
 
     // Then — reports user cause
     expect(mutationBaselineChange(baselineBeforeUserBuffer)).toBe("user")
+  })
+
+  it("accepts a newer generation at equal seq while rejecting an older read at equal or lower seq", () => {
+    // Given — a read before a user global edit
+    const freshness = createNotebookFreshness(undefined, "conv-a")
+    const seq = captureReadSeq(1)
+    const beforeEdit = freshness.generation()
+    freshness.recordRead(1, seq, beforeEdit)
+    signalUserGlobalVariablesEdit()
+    expect(freshness.assertFresh(1)).toBe("stale")
+
+    // When — a newer snapshot at the same seq arrives after the global edit
+    const afterEdit = freshness.generation()
+    freshness.recordRead(1, seq, afterEdit)
+
+    // Then — freshness is restored
+    expect(freshness.assertFresh(1)).toBe("fresh")
+
+    // When — a slow older snapshot with the same seq arrives after the newer read
+    freshness.recordRead(1, seq, beforeEdit)
+
+    // Then — the newer read stays intact
+    expect(freshness.assertFresh(1)).toBe("fresh")
+
+    // When — a newer sequence is recorded and an older sequence arrives later
+    signalUserEdit(1)
+    const newerSeq = captureReadSeq(1)
+    freshness.recordRead(1, newerSeq, freshness.generation())
+    freshness.recordRead(1, seq, freshness.generation())
+
+    // Then — the newer sequence stays intact
+    expect(freshness.getReadSeq(1)).toBe(newerSeq)
+    expect(freshness.assertFresh(1)).toBe("fresh")
+  })
+
+  it("isolates terminal MCP and API turn writers from each other", () => {
+    // Given — a terminal MCP tracker and two API turn trackers
+    const mcp = createNotebookFreshness(undefined, MCP_TERMINAL_WRITER)
+    const apiTurn1 = createNotebookFreshness(undefined, createApiWriter())
+    const apiTurn2 = createNotebookFreshness(undefined, createApiWriter())
+    mcp.recordRead(1, captureReadSeq(1))
+    apiTurn1.recordRead(1, captureReadSeq(1))
+    apiTurn2.recordRead(1, captureReadSeq(1))
+
+    // When — API turn 1 mutates globals
+    signalGlobalVariablesMutation(apiTurn1.writer)
+
+    // Then — API turn 1 stays fresh while MCP and API turn 2 require a re-read
+    expect(apiTurn1.assertFresh(1)).toBe("fresh")
+    expect(mcp.assertFresh(1)).toBe("not_fetched")
+    expect(apiTurn2.assertFresh(1)).toBe("not_fetched")
+
+    // When — both re-read and terminal MCP edits buffer 1
+    mcp.recordRead(1, captureReadSeq(1))
+    apiTurn1.recordRead(1, captureReadSeq(1))
+    signalNotebookMutation(1, mcp.writer)
+
+    // Then — MCP stays fresh while API turn 1 requires a re-read
+    expect(mcp.assertFresh(1)).toBe("fresh")
+    expect(apiTurn1.assertFresh(1)).toBe("not_fetched")
   })
 })

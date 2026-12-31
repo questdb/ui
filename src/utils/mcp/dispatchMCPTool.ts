@@ -306,7 +306,7 @@ const dispatchInner = async (
     ctx.validateSql,
     ctx.signal,
     undefined,
-    call.conversationId,
+    call.conversationId ?? ctx.freshness.writer,
   )
   if (!out.is_error) {
     if (fullReadTarget !== null && seqBeforeFullRead !== null) {

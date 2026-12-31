@@ -9,7 +9,10 @@ import type {
   AgentResume,
 } from "../../utils/localAgent/protocol"
 import { EXPECTED_MCP_VERSION } from "../../utils/mcp/protocolVersion"
-import { notebookGeneration } from "../../utils/notebooks/notebookFreshness"
+import {
+  notebookGeneration,
+  signalUserGlobalVariablesEdit,
+} from "../../utils/notebooks/notebookFreshness"
 import { withLocalAgentPreferences } from "../../utils/localAgent/localAgentSettings"
 import { DEFAULT_AI_ASSISTANT_SETTINGS } from "../LocalStorageProvider"
 import { DEFAULT_GRANTED } from "../../utils/tools/permissions"
@@ -390,6 +393,133 @@ it("resets all conversations' freshness on agent_restart, status loss, and resum
     expect(bridge.result.current.freshnessFor("c2").assertFresh(2)).toBe(
       "not_fetched",
     )
+  } finally {
+    bridge.detach()
+  }
+})
+
+it("refreshes a continuing chat after a user global edit without letting a slow prompt overwrite a newer tool read", async () => {
+  const bridge = attachBridge()
+  try {
+    // Given — Turn 1 records notebook 1 at seq 0 before a global variable edit
+    bridge.receive({
+      v: EXPECTED_MCP_VERSION,
+      type: "agent_status",
+      state: "ready",
+      config: null,
+      error: null,
+    })
+    const genBeforeGlobal = notebookGeneration()
+    const turn1 = bridge.result.current.channel?.prompt({
+      conversationId: "c1",
+      text: "Check cell",
+      notebookRead: { bufferId: 1, readSeq: 0, generation: genBeforeGlobal },
+      onUpdate: vi.fn(),
+      onToolStatus: vi.fn(),
+    })
+    const prompt1 = bridge.sent.at(-1)
+    if (prompt1?.type !== "agent_prompt") {
+      throw new Error("Expected Turn 1 prompt")
+    }
+    bridge.receive({
+      v: EXPECTED_MCP_VERSION,
+      type: "agent_update",
+      conversationId: "c1",
+      turnId: prompt1.turnId,
+      update: { kind: "dispatched" },
+    })
+    bridge.receive({
+      v: EXPECTED_MCP_VERSION,
+      type: "agent_turn_end",
+      conversationId: "c1",
+      turnId: prompt1.turnId,
+      result: { outcome: "completed", stopReason: "end_turn", usage: null },
+    })
+    await turn1
+    expect(bridge.result.current.freshnessFor("c1").assertFresh(1)).toBe(
+      "fresh",
+    )
+
+    // When — the user edits a global variable (seq stays 0, generation advances)
+    signalUserGlobalVariablesEdit()
+    expect(bridge.result.current.freshnessFor("c1").assertFresh(1)).toBe(
+      "stale",
+    )
+
+    // And — Turn 2 carries the refreshed snapshot at the same seq with the newer generation
+    const genAfterGlobal = notebookGeneration()
+    const turn2 = bridge.result.current.channel?.prompt({
+      conversationId: "c1",
+      text: "Run cell with new global",
+      notebookRead: { bufferId: 1, readSeq: 0, generation: genAfterGlobal },
+      onUpdate: vi.fn(),
+      onToolStatus: vi.fn(),
+    })
+    const prompt2 = bridge.sent.at(-1)
+    if (prompt2?.type !== "agent_prompt") {
+      throw new Error("Expected Turn 2 prompt")
+    }
+    bridge.receive({
+      v: EXPECTED_MCP_VERSION,
+      type: "agent_update",
+      conversationId: "c1",
+      turnId: prompt2.turnId,
+      update: { kind: "dispatched" },
+    })
+
+    // Then — Turn 2's snapshot refreshes c1 to fresh
+    expect(bridge.result.current.freshnessFor("c1").assertFresh(1)).toBe(
+      "fresh",
+    )
+    bridge.receive({
+      v: EXPECTED_MCP_VERSION,
+      type: "agent_turn_end",
+      conversationId: "c1",
+      turnId: prompt2.turnId,
+      result: { outcome: "completed", stopReason: "end_turn", usage: null },
+    })
+    await turn2
+
+    // When — a tool read refreshes after another global edit before an older prompt dispatches
+    const stalePromptGen = notebookGeneration()
+    signalUserGlobalVariablesEdit()
+    bridge.result.current
+      .freshnessFor("c1")
+      .recordRead(1, 0, notebookGeneration())
+    expect(bridge.result.current.freshnessFor("c1").assertFresh(1)).toBe(
+      "fresh",
+    )
+    const lateTurn = bridge.result.current.channel?.prompt({
+      conversationId: "c1",
+      text: "Late prompt",
+      notebookRead: { bufferId: 1, readSeq: 0, generation: stalePromptGen },
+      onUpdate: vi.fn(),
+      onToolStatus: vi.fn(),
+    })
+    const latePrompt = bridge.sent.at(-1)
+    if (latePrompt?.type !== "agent_prompt") {
+      throw new Error("Expected late prompt")
+    }
+    bridge.receive({
+      v: EXPECTED_MCP_VERSION,
+      type: "agent_update",
+      conversationId: "c1",
+      turnId: latePrompt.turnId,
+      update: { kind: "dispatched" },
+    })
+
+    // Then — the slow prompt does not downgrade the newer tool read back to stale
+    expect(bridge.result.current.freshnessFor("c1").assertFresh(1)).toBe(
+      "fresh",
+    )
+    bridge.receive({
+      v: EXPECTED_MCP_VERSION,
+      type: "agent_turn_end",
+      conversationId: "c1",
+      turnId: latePrompt.turnId,
+      result: { outcome: "completed", stopReason: "end_turn", usage: null },
+    })
+    await lateTurn
   } finally {
     bridge.detach()
   }

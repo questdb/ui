@@ -39,6 +39,7 @@ import {
 import { toolStatusOf } from "../tools/toolStatus"
 import { extendContentSlices } from "./turnView"
 import {
+  createApiWriter,
   createNotebookFreshness,
   type NotebookFreshness,
 } from "../notebooks/notebookFreshness"
@@ -147,7 +148,7 @@ const localAgentDisplayNameFor = (
 export const buildNotebookFreshness = (
   read: NotebookRead | null,
 ): NotebookFreshness => {
-  const freshness = createNotebookFreshness()
+  const freshness = createNotebookFreshness(undefined, createApiWriter())
   if (read) freshness.recordRead(read.bufferId, read.readSeq, read.generation)
   return freshness
 }
