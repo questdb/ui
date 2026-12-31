@@ -89,7 +89,7 @@ export type CellClassifyBlock =
 
 export type SlotRefreshTiming = {
   startedAt: number
-  statementTimeoutMs?: number
+  statementTimeoutMs: number
 }
 
 export type CellFetchState = {
@@ -1840,9 +1840,10 @@ export class CellRefreshEngine {
           try {
             const exec = await this.limitRequest(() => {
               if (
-                manual ||
-                (this.currentSlotResult(entry.cellId, key) === undefined &&
-                  !entry.state.slotErrors.has(key))
+                runOptions.statementTimeoutMs !== undefined &&
+                (manual ||
+                  (this.currentSlotResult(entry.cellId, key) === undefined &&
+                    !entry.state.slotErrors.has(key)))
               ) {
                 this.setSlotRefreshTiming(entry, key, {
                   startedAt: Date.now(),

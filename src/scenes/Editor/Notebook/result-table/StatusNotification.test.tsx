@@ -378,4 +378,39 @@ describe("StatusNotification during a refresh round", () => {
     expect(container.textContent).not.toContain("Elapsed:")
     expect(container.textContent).toContain("1 row")
   })
+
+  it("omits elapsed time when no timeout override is active", () => {
+    // Given a running slot and a manual refresh slot using the server default
+    vi.setSystemTime(10_000)
+    const { container, rerender } = renderComponent(
+      <StatusNotification
+        slot={slotOf({
+          result: { type: "running", query: "select 1", startedAt: 10_000 },
+        })}
+        onCancelQuery={vi.fn()}
+      />,
+    )
+
+    // Then Running... renders without an elapsed time readout
+    expect(container.textContent).toContain("Running...")
+    expect(container.textContent).not.toContain("Elapsed:")
+
+    // When rendering a manual refresh without a timeout override
+    rerender(
+      <StatusNotification
+        slot={slotOf({
+          refreshing: "manual",
+          refreshStartedAt: 10_000,
+          result: rowsResult,
+          fetchedAt: 1000,
+          timings,
+        })}
+        onCancelQuery={vi.fn()}
+      />,
+    )
+
+    // Then Refreshing... also omits the elapsed time readout
+    expect(container.textContent).toContain("Refreshing...")
+    expect(container.textContent).not.toContain("Elapsed:")
+  })
 })

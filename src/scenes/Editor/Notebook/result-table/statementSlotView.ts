@@ -92,9 +92,7 @@ export const buildStatementSlotViews = (
       ...(refreshTiming !== undefined
         ? {
             refreshStartedAt: refreshTiming.startedAt,
-            ...(refreshTiming.statementTimeoutMs !== undefined
-              ? { refreshTimeoutMs: refreshTiming.statementTimeoutMs }
-              : {}),
+            refreshTimeoutMs: refreshTiming.statementTimeoutMs,
           }
         : {}),
       ...(refreshError !== undefined ? { refreshError } : {}),

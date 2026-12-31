@@ -3709,6 +3709,20 @@ describe("CellRefreshEngine", () => {
         finish(dqlResult(sql))
         await round
         expect(engine.getState("g1")?.slotRefreshTiming.size).toBe(0)
+
+        // When refreshing without a saved timeout, no live timing entry is recorded
+        setDefaultQueryTimeoutMs(undefined)
+        deps.executeSingle.mockImplementationOnce(
+          () =>
+            new Promise<QueryExecResult>((resolve) => {
+              finish = resolve
+            }),
+        )
+        const defaultRound = engine.refresh("g1")
+        await flushAsync()
+        expect(engine.getState("g1")?.slotRefreshTiming.size).toBe(0)
+        finish(dqlResult(sql))
+        await defaultRound
       } finally {
         setDefaultQueryTimeoutMs(undefined)
         vi.unstubAllGlobals()

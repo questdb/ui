@@ -1626,10 +1626,12 @@ const MonacoEditor = ({
                 : effectiveQueryText}
               &quot;
             </Text>
-            <QueryElapsedTime
-              startedAt={startedAt}
-              timeoutMs={statementTimeoutMs}
-            />
+            {statementTimeoutMs !== undefined && (
+              <QueryElapsedTime
+                startedAt={startedAt}
+                timeoutMs={statementTimeoutMs}
+              />
+            )}
           </Box>
         ),
         createdAt: new Date(),
@@ -2210,10 +2212,12 @@ const MonacoEditor = ({
                   content: (
                     <Box gap="1rem" align="center">
                       <Text color="contentPrimary">Running...</Text>
-                      <QueryElapsedTime
-                        startedAt={runStartedAt}
-                        timeoutMs={statementTimeoutMs}
-                      />
+                      {statementTimeoutMs !== undefined && (
+                        <QueryElapsedTime
+                          startedAt={runStartedAt}
+                          timeoutMs={statementTimeoutMs}
+                        />
+                      )}
                       <CancelButton
                         variant="dangerGhost"
                         onClick={() => toggleRunning()}

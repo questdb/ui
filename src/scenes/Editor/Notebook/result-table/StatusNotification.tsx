@@ -62,7 +62,7 @@ const liveRegionMessage = (
 
 type HeldRefreshTiming = {
   startedAt: number
-  timeoutMs?: number
+  timeoutMs: number
 }
 
 type Props = {
@@ -101,7 +101,7 @@ export const StatusNotification: React.FC<Props> = ({
     BACKGROUND_STOP_MIN_VISIBLE_MS,
   )
   const displayedRefreshTiming = refreshProgress
-    ? slot.refreshStartedAt !== undefined
+    ? slot.refreshStartedAt !== undefined && slot.refreshTimeoutMs !== undefined
       ? {
           startedAt: slot.refreshStartedAt,
           timeoutMs: slot.refreshTimeoutMs,
@@ -114,7 +114,8 @@ export const StatusNotification: React.FC<Props> = ({
   useEffect(() => {
     if (refreshProgress) {
       setHeldRefreshTiming(
-        slot.refreshStartedAt !== undefined
+        slot.refreshStartedAt !== undefined &&
+          slot.refreshTimeoutMs !== undefined
           ? {
               startedAt: slot.refreshStartedAt,
               timeoutMs: slot.refreshTimeoutMs,
@@ -207,12 +208,13 @@ export const StatusNotification: React.FC<Props> = ({
         content={
           <Box gap="1rem" align="center">
             <Text color="contentPrimary">Running...</Text>
-            {activeResult.startedAt !== undefined && (
-              <QueryElapsedTime
-                startedAt={activeResult.startedAt}
-                timeoutMs={activeResult.statementTimeoutMs}
-              />
-            )}
+            {activeResult.startedAt !== undefined &&
+              activeResult.statementTimeoutMs !== undefined && (
+                <QueryElapsedTime
+                  startedAt={activeResult.startedAt}
+                  timeoutMs={activeResult.statementTimeoutMs}
+                />
+              )}
             {cancelButton}
           </Box>
         }

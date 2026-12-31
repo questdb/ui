@@ -13,18 +13,14 @@ const ElapsedText = styled.span`
 
 type Props = {
   startedAt: number
-  timeoutMs?: number
+  timeoutMs: number
 }
 
 export const formatQueryElapsedTime = (
   elapsedMs: number,
-  timeoutMs: number | undefined,
-): string => {
-  const elapsed = formatCompactElapsedDuration(elapsedMs)
-  return timeoutMs === undefined
-    ? `Elapsed: ${elapsed}`
-    : `Elapsed: ${elapsed}/${formatQueryTimeout(timeoutMs)}`
-}
+  timeoutMs: number,
+): string =>
+  `Elapsed: ${formatCompactElapsedDuration(elapsedMs)}/${formatQueryTimeout(timeoutMs)}`
 
 export const QueryElapsedTime = ({ startedAt, timeoutMs }: Props) => {
   const [now, setNow] = useState(Date.now)
