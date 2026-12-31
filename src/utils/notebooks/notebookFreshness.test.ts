@@ -234,4 +234,31 @@ describe("createNotebookFreshness", () => {
     expect(mcp.assertFresh(1)).toBe("fresh")
     expect(apiTurn1.assertFresh(1)).toBe("not_fetched")
   })
+
+  it("keeps O(1) two-writer tracking accurate across many API turns and intervening foreign edits", () => {
+    // Given — reader A reads buffer 1 before foreign edit B and then own edit A
+    const readerA = createNotebookFreshness(undefined, "conv-a")
+    const beforeForeign = readerA.generation()
+    readerA.recordRead(1, captureReadSeq(1), beforeForeign)
+
+    // When — B edits buffer 1, then A itself edits buffer 1
+    signalNotebookMutation(1, "conv-b")
+    signalNotebookMutation(1, "conv-a")
+
+    // Then — reader A's earlier read from before B's edit is still invalidated via the previous-writer slot
+    expect(readerA.assertFresh(1)).toBe("not_fetched")
+
+    // And — after many distinct API turns edit buffer 1 and globals, the latest turn stays fresh while earlier ones invalidate
+    let priorTurn = createNotebookFreshness(undefined, createApiWriter())
+    priorTurn.recordRead(1, captureReadSeq(1))
+    for (let i = 0; i < 20; i++) {
+      const turn = createNotebookFreshness(undefined, createApiWriter())
+      turn.recordRead(1, captureReadSeq(1))
+      signalNotebookMutation(1, turn.writer)
+      signalGlobalVariablesMutation(turn.writer)
+      expect(turn.assertFresh(1)).toBe("fresh")
+      expect(priorTurn.assertFresh(1)).toBe("not_fetched")
+      priorTurn = turn
+    }
+  })
 })

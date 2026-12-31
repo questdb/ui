@@ -513,6 +513,7 @@ export const runHeadlessCell = async (
   signal?: AbortSignal,
   sql?: string,
   gate?: RunCellGate,
+  onCommitted?: () => void,
 ): Promise<RunCellSummary> => {
   const session = authSessionState.capture()
   const prep = await enqueueBufferTask(bufferId, async () => {
@@ -696,6 +697,7 @@ export const runHeadlessCell = async (
         else if (kind === "deleted") reason = "notebook_gone"
         else if (kind !== "stored") reason = "storage_full"
         if (reason) return { committed: false, reason }
+        onCommitted?.()
         const snapshotSaved = await persistCellSnapshot({
           bufferId,
           cellId,

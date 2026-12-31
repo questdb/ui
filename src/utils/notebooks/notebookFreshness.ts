@@ -11,15 +11,41 @@ import {
 // A writer is a local agent chat's conversation, an internal API turn token,
 // or the terminal MCP session token. Only matching writers keep their own
 // baseline across edits.
+type WriterEdit = { writer: string | undefined; at: number }
+type RecentWriters = { latest?: WriterEdit; previous?: WriterEdit }
+
 let generation = 0
 let lastUserGlobalEditAt = 0
 let apiWriterSeq = 0
-const lastEditByWriter = new Map<number, Map<string | undefined, number>>()
-const lastGlobalEditByWriter = new Map<string | undefined, number>()
+const lastEditByBuffer = new Map<number, RecentWriters>()
+const lastGlobalEdits: RecentWriters = {}
 
 export const MCP_TERMINAL_WRITER = "\0mcp"
 
 export const createApiWriter = (): string => `\0api:${++apiWriterSeq}`
+
+const recordWriterEdit = (
+  recent: RecentWriters,
+  writer: string | undefined,
+  at: number,
+): void => {
+  if (recent.latest && recent.latest.writer === writer) {
+    recent.latest = { writer, at }
+    return
+  }
+  recent.previous = recent.latest
+  recent.latest = { writer, at }
+}
+
+const editedByOtherInRecent = (
+  recent: RecentWriters | undefined,
+  reader: string | undefined,
+  since: number,
+): boolean => {
+  if (!recent?.latest) return false
+  if (recent.latest.writer !== reader) return recent.latest.at > since
+  return recent.previous !== undefined && recent.previous.at > since
+}
 
 export const notebookGeneration = (): number => generation
 
@@ -28,34 +54,28 @@ export const signalUserGlobalVariablesEdit = (): void => {
 }
 
 export const signalGlobalVariablesMutation = (localWriter?: string): void => {
-  lastGlobalEditByWriter.set(localWriter, ++generation)
+  recordWriterEdit(lastGlobalEdits, localWriter, ++generation)
 }
 
 export const signalNotebookMutation = (
   bufferId: number,
   localWriter?: string,
 ): void => {
-  let writers = lastEditByWriter.get(bufferId)
-  if (!writers) {
-    writers = new Map()
-    lastEditByWriter.set(bufferId, writers)
+  let recent = lastEditByBuffer.get(bufferId)
+  if (!recent) {
+    recent = {}
+    lastEditByBuffer.set(bufferId, recent)
   }
-  writers.set(localWriter, ++generation)
+  recordWriterEdit(recent, localWriter, ++generation)
 }
 
 const editedByOtherSince = (
   bufferId: number,
   reader: string | undefined,
   since: number,
-): boolean => {
-  for (const [writer, at] of lastEditByWriter.get(bufferId) ?? []) {
-    if (writer !== reader && at > since) return true
-  }
-  for (const [writer, at] of lastGlobalEditByWriter) {
-    if (writer !== reader && at > since) return true
-  }
-  return false
-}
+): boolean =>
+  editedByOtherInRecent(lastEditByBuffer.get(bufferId), reader, since) ||
+  editedByOtherInRecent(lastGlobalEdits, reader, since)
 
 export type NotebookMutationBaseline = {
   bufferId: number

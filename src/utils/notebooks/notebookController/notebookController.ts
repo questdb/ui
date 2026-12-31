@@ -197,6 +197,7 @@ export type NotebookController = {
     signal?: AbortSignal,
     sql?: string,
     gate?: RunCellGate,
+    onCommitted?: () => void,
   ) => Promise<RunCellSummary>
   waitForVariableOptions: () => Promise<VariableValuesEntry[]>
   flushChartSnapshots?: () => Promise<void>
@@ -418,7 +419,7 @@ export const createNotebookController = (
       liveActionsRef.current.readResultStatus(cellId),
     // runCell is not a transition, so it does not inherit requireCellIn — guard
     // it here, matching the passive route's requireCellIn in runHeadlessCell.
-    runCell: async (cellId, signal, sql, gate) => {
+    runCell: async (cellId, signal, sql, gate, onCommitted) => {
       const cellBefore = requireCellIn(
         liveActionsRef.current.getCellsSnapshot(),
         cellId,
@@ -490,6 +491,7 @@ export const createNotebookController = (
         .getCellsSnapshot()
         .find((c) => c.id === cellId)
       const freshCell = cell && result ? { ...cell, result } : undefined
+      if (freshCell) onCommitted?.()
 
       return summarizeCellResults(freshCell)
     },
@@ -722,8 +724,8 @@ export const createDexieNotebookController = (
     mutateWithResultStatus,
     readView: () =>
       enqueueBufferTask(bufferId, () => readNotebookView(bufferId)),
-    runCell: (cellId, signal, sql, gate) =>
-      runHeadlessCell(bufferId, deps, cellId, signal, sql, gate),
+    runCell: (cellId, signal, sql, gate, onCommitted) =>
+      runHeadlessCell(bufferId, deps, cellId, signal, sql, gate, onCommitted),
     waitForVariableOptions: () => Promise.resolve([]),
   }
 }

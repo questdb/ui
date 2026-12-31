@@ -639,12 +639,36 @@ const dispatchToolInner = async (
     cellId: string,
     sql: string,
     gate: RunCellGate,
+    onRunCommitted?: () => void,
   ) => {
+    let committed = false
+    const markCommitted = onRunCommitted
+      ? () => {
+          if (committed) return
+          committed = true
+          onRunCommitted()
+        }
+      : undefined
     const summary = await withBoundNotebook(
       bufferId,
-      (ctrl) => ctrl.runCell(cellId, signal, sql, gate),
+      (ctrl) =>
+        markCommitted
+          ? ctrl.runCell(cellId, signal, sql, gate, markCommitted)
+          : ctrl.runCell(cellId, signal, sql, gate),
       signal,
     )
+    // Fallback for test mock controllers that ignore the onCommitted callback.
+    if (
+      markCommitted &&
+      summary.queryCount > 0 &&
+      summary.interruption === undefined &&
+      summary.storageFull !== true &&
+      summary.cancelled === undefined &&
+      summary.skipped === undefined &&
+      summary.denied === undefined
+    ) {
+      markCommitted()
+    }
     // The tool returns the structured summary even for a cell that did not run.
     const outcome = cellRunOutcome(summary, resolvePermissions().read)
     if (outcome) setStatus(AIOperationStatus.RunningCell, outcome)
@@ -855,9 +879,14 @@ const dispatchToolInner = async (
           )
         }
         setStatus(AIOperationStatus.BuildingNotebook, { label })
+        const readGeneration = notebookGeneration()
         return routeNotebookTool(async () => {
           const res = await modelToolsClient.createNotebook(label, signal)
-          recordNotebookCreation(toolContext?.notebookFreshness, res.bufferId)
+          recordNotebookCreation(
+            toolContext?.notebookFreshness,
+            res.bufferId,
+            readGeneration,
+          )
           return {
             ...res,
             hint: "Created in the background — the tab was not switched. The user is notified and can open it. Only call activate_notebook if they explicitly ask to be taken there.",
@@ -867,12 +896,17 @@ const dispatchToolInner = async (
       case "duplicate_notebook": {
         const { buffer_id } = (input as { buffer_id: number }) || {}
         setStatus(AIOperationStatus.DuplicatingNotebook)
+        const readGeneration = notebookGeneration()
         return routeNotebookTool(async () => {
           const res = await modelToolsClient.duplicateNotebook(
             buffer_id,
             signal,
           )
-          recordNotebookCreation(toolContext?.notebookFreshness, res.bufferId)
+          recordNotebookCreation(
+            toolContext?.notebookFreshness,
+            res.bufferId,
+            readGeneration,
+          )
           return {
             ...res,
             hint: "Duplicated in the background — the tab was not switched. Run history is preserved; matching saved result snapshots copy best-effort in the background and hydrate when opened. The user is notified and can open it. Only call activate_notebook if they explicitly ask to be taken there.",
@@ -1289,25 +1323,22 @@ const dispatchToolInner = async (
         // classification per launch, shared with strategy selection.
         let refusal: ToolOutcome | undefined
         const routed = await routeNotebookTool(async () => {
-          const summary = await runCell(buffer_id, cell_id, value, {
-            kind: "explicit",
-            permissions: perms,
-          })
+          const summary = await runCell(
+            buffer_id,
+            cell_id,
+            value,
+            {
+              kind: "explicit",
+              permissions: perms,
+            },
+            () => onCommitted(buffer_id),
+          )
           if (summary.denied !== undefined) {
             refusal = refused(
               runDenialForAgent(perms.read, summary.denied, summary.deniedCode),
               summary.deniedCode === "permission" ? "write" : undefined,
             )
             return {}
-          }
-          const executed =
-            summary.queryCount > 0 ||
-            (summary.skipped === undefined &&
-              summary.interruption === undefined &&
-              summary.storageFull !== true &&
-              summary.cancelled === undefined)
-          if (executed) {
-            onCommitted(buffer_id)
           }
           if (!perms.read) return { cellId: cell_id, ...readNotice(false) }
           return summary

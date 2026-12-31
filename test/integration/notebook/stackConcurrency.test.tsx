@@ -14,7 +14,10 @@ import type {
 } from "../../../src/store/notebook"
 import { Client } from "../../../src/utils/questdb/client"
 import { QueryExecutionManager } from "../../../src/utils/questdb"
-import type { ValidateQueryResult } from "../../../src/utils/questdb/types"
+import {
+  Type,
+  type ValidateQueryResult,
+} from "../../../src/utils/questdb/types"
 import { QuestContext } from "../../../src/providers/QuestProvider"
 import {
   NotebookProvider,
@@ -165,7 +168,7 @@ describe("stack concurrency regressions", () => {
     vi.restoreAllMocks()
   })
 
-  it("rejects a delayed apply_notebook_state when another chat edits mid-validation even after an intervening read (H1)", async () => {
+  it("rejects a delayed apply_notebook_state when another chat edits mid-validation even after an intervening read", async () => {
     // Given — a background notebook read by Chat A and Chat B
     const bufferId = 7101
     await seedNotebookBuffer(bufferId, {
@@ -283,7 +286,7 @@ describe("stack concurrency regressions", () => {
     ])
   })
 
-  it("handles live persist_failed invalidation, no-op preservation, and single-fire onMutated (H2 + M5)", async () => {
+  it("handles live persist_failed invalidation, no-op preservation, and single-fire onMutated", async () => {
     // Given — a live mounted notebook read by Chat A and Chat B
     const bufferId = 7102
     const range = { from: "now-1h", to: "now" }
@@ -383,7 +386,7 @@ describe("stack concurrency regressions", () => {
     }
   })
 
-  it("invalidates other chats on apply_global_variables and marks reads stale on user global edit (H4)", async () => {
+  it("invalidates other chats on apply_global_variables and marks reads stale on user global edit", async () => {
     // Given — a live mounted notebook read by Chat A and Chat B
     const bufferId = 7103
     const { rendered, quest } = await mountLiveNotebook(bufferId, [
@@ -528,7 +531,7 @@ describe("stack concurrency regressions", () => {
     }
   })
 
-  it("forwards AbortSignal to quest.validateQuery for injected validateSql and validate_query (3.6)", async () => {
+  it("forwards AbortSignal to quest.validateQuery for injected validateSql and validate_query", async () => {
     // Given — a notebook with a draw cell and a QuestDB client whose validateQuery honors AbortSignal
     const bufferId = 7105
     await seedNotebookBuffer(bufferId, {
@@ -609,7 +612,7 @@ describe("stack concurrency regressions", () => {
     expect(stored?.notebookViewState?.cells[0].value).toBe("SELECT 1")
   })
 
-  it("isolates Terminal MCP and API AI Assistant across global and per-buffer mutations (D2 + A1)", async () => {
+  it("isolates Terminal MCP and API AI Assistant across global and per-buffer mutations", async () => {
     // Given — a notebook with a cell and global @sym, accessed by both Terminal MCP and an API turn
     const bufferId = 7106
     await seedNotebookBuffer(bufferId, {
@@ -668,8 +671,19 @@ describe("stack concurrency regressions", () => {
     expect(mcpRead.isError).toBe(false)
     expect(mcpFreshness.assertFresh(bufferId)).toBe("fresh")
 
-    // When — an API AI Assistant turn updates global @sym
+    // When — an API AI Assistant turn reads the notebook and updates global @sym
     const apiTurn1 = buildNotebookFreshness(null)
+    const apiRead1 = await dispatchTool(
+      "get_notebook_state",
+      { buffer_id: bufferId },
+      client,
+      noopStatus,
+      ALL_GRANTED,
+      dqlValidator,
+      undefined,
+      { notebookFreshness: apiTurn1 },
+    )
+    expect(apiRead1.is_error).not.toBe(true)
     const apiGlobalEdit = await dispatchTool(
       "apply_global_variables",
       {
@@ -684,6 +698,7 @@ describe("stack concurrency regressions", () => {
       { notebookFreshness: apiTurn1 },
     )
     expect(apiGlobalEdit.is_error).not.toBe(true)
+    expect(apiTurn1.assertFresh(bufferId)).toBe("fresh")
 
     // Then — Terminal MCP must re-read before mutating the notebook
     const mcpStaleUpdate = await dispatchMCPTool(
@@ -710,7 +725,7 @@ describe("stack concurrency regressions", () => {
     ).toContain("STATE_NOT_FETCHED")
 
     // When — both Terminal MCP and a new API turn read the notebook, and API edits cell c1
-    await dispatchMCPTool(
+    const mcpRead2 = await dispatchMCPTool(
       {
         v: "0.6.0",
         type: "tool_call",
@@ -721,6 +736,7 @@ describe("stack concurrency regressions", () => {
       },
       mcpCtx,
     )
+    expect(mcpRead2.isError).toBe(false)
     const apiTurn2 = buildNotebookFreshness(null)
     await dispatchTool(
       "get_notebook_state",
@@ -743,6 +759,8 @@ describe("stack concurrency regressions", () => {
       { notebookFreshness: apiTurn2 },
     )
     expect(apiCellEdit.is_error).not.toBe(true)
+    expect(apiTurn2.assertFresh(bufferId)).toBe("fresh")
+    expect(apiTurn1.assertFresh(bufferId)).toBe("not_fetched")
 
     // Then — Terminal MCP cannot overwrite the API edit without re-reading
     const mcpOverwrite = await dispatchMCPTool(
@@ -769,5 +787,335 @@ describe("stack concurrency regressions", () => {
     ).toContain("STATE_NOT_FETCHED")
     const stored = await db.buffers.get(bufferId)
     expect(stored?.notebookViewState?.cells[0].value).toBe("SELECT 'from_api'")
+
+    // When — Terminal MCP re-reads and commits its own edit
+    for (const [name, args] of [
+      ["get_notebook_state", { buffer_id: bufferId }],
+      [
+        "update_cell",
+        { buffer_id: bufferId, cell_id: "c1", value: "SELECT 'from_mcp'" },
+      ],
+    ] as const) {
+      const result = await dispatchMCPTool(
+        {
+          v: "0.6.0",
+          type: "tool_call",
+          requestId: `${name}-3`,
+          name,
+          arguments: args,
+          deadlineMs: null,
+        },
+        mcpCtx,
+      )
+      expect(result.isError).toBe(false)
+    }
+
+    // Then — Terminal MCP keeps its own baseline after editing
+    expect(mcpFreshness.assertFresh(bufferId)).toBe("fresh")
+  })
+
+  it("invalidates another writer on committed run_cell but not on blank or interrupted runs", async () => {
+    // Given — a background notebook with a blank cell and a runnable cell
+    const bufferId = 7107
+    await seedNotebookBuffer(bufferId, {
+      cells: [
+        { id: "blank", position: 0, value: "" },
+        { id: "sql", position: 1, value: "SELECT 1 AS x" },
+      ],
+    })
+    let holdSelect = false
+    const selectStarted = createGate()
+    const selectRelease = createGate()
+    const quest = createStubQuest()
+    quest.queryRaw = vi.fn((sql: string) => ({
+      queryId: "q1",
+      promise: (async () => {
+        if (holdSelect) {
+          selectStarted.release()
+          await selectRelease.promise
+        }
+        return {
+          type: Type.DQL,
+          query: sql,
+          columns: [{ name: "x", type: "INT" }],
+          dataset: [[1]],
+          data: [{ x: 1 }],
+          count: 1,
+          timings: { fetch: 1, execute: 1, count: 1, compiler: 1 },
+        }
+      })(),
+    })) as unknown as Client["queryRaw"]
+    registerNotebookAgentDeps({ getQuest: () => quest })
+    const client = createModelToolsClient(quest)
+    const mcpFreshness = createNotebookFreshness(undefined, MCP_TERMINAL_WRITER)
+    const mcpCtx = {
+      modelToolsClient: client,
+      freshness: mcpFreshness,
+      permissions: {
+        get: () => ALL_GRANTED,
+        consumeDirty: () => false,
+      },
+      validateSql: dqlValidator,
+      metaToolContext: {
+        getActiveBufferId: () => bufferId,
+        getWorkspace: () => null,
+        getDigest: () => null,
+        runQuery: null,
+      },
+    }
+
+    // Both Terminal MCP and API turn read the notebook
+    await dispatchMCPTool(
+      {
+        v: "0.6.0",
+        type: "tool_call",
+        requestId: "r-init",
+        name: "get_notebook_state",
+        arguments: { buffer_id: bufferId },
+        deadlineMs: null,
+      },
+      mcpCtx,
+    )
+    const apiTurn = buildNotebookFreshness(null)
+    await dispatchTool(
+      "get_notebook_state",
+      { buffer_id: bufferId },
+      client,
+      noopStatus,
+      ALL_GRANTED,
+      dqlValidator,
+      undefined,
+      { notebookFreshness: apiTurn },
+    )
+
+    // When — API runs the blank cell (nothing executes or commits)
+    const blankRun = await dispatchTool(
+      "run_cell",
+      { buffer_id: bufferId, cell_id: "blank" },
+      client,
+      noopStatus,
+      ALL_GRANTED,
+      dqlValidator,
+      undefined,
+      { notebookFreshness: apiTurn },
+    )
+    expect(blankRun.is_error).not.toBe(true)
+
+    // Then — Terminal MCP stays fresh and edits the blank cell on the first try
+    expect(mcpFreshness.assertFresh(bufferId)).toBe("fresh")
+    const mcpFillBlank = await dispatchMCPTool(
+      {
+        v: "0.6.0",
+        type: "tool_call",
+        requestId: "u-blank",
+        name: "update_cell",
+        arguments: { buffer_id: bufferId, cell_id: "blank", value: "SELECT 1" },
+        deadlineMs: null,
+      },
+      mcpCtx,
+    )
+    expect(mcpFillBlank.isError).toBe(false)
+
+    // When — API starts running cell `sql` while Terminal MCP edits `sql` mid-run
+    const apiTurn2 = buildNotebookFreshness(null)
+    await dispatchTool(
+      "get_notebook_state",
+      { buffer_id: bufferId },
+      client,
+      noopStatus,
+      ALL_GRANTED,
+      dqlValidator,
+      undefined,
+      { notebookFreshness: apiTurn2 },
+    )
+    holdSelect = true
+    const interruptedRunPromise = dispatchTool(
+      "run_cell",
+      { buffer_id: bufferId, cell_id: "sql" },
+      client,
+      noopStatus,
+      ALL_GRANTED,
+      dqlValidator,
+      undefined,
+      { notebookFreshness: apiTurn2 },
+    )
+    await selectStarted.promise
+    const mcpEditMidRun = await dispatchMCPTool(
+      {
+        v: "0.6.0",
+        type: "tool_call",
+        requestId: "u-mid",
+        name: "update_cell",
+        arguments: {
+          buffer_id: bufferId,
+          cell_id: "sql",
+          value: "SELECT 2 AS x",
+        },
+        deadlineMs: null,
+      },
+      mcpCtx,
+    )
+    expect(mcpEditMidRun.isError).toBe(false)
+    selectRelease.release()
+    const interruptedRun = await interruptedRunPromise
+    expect(JSON.parse(interruptedRun.content)).toMatchObject({
+      interruption: "cell_changed",
+    })
+
+    // Then — the discarded run did not invalidate Terminal MCP
+    expect(mcpFreshness.assertFresh(bufferId)).toBe("fresh")
+    const mcpFollowUp = await dispatchMCPTool(
+      {
+        v: "0.6.0",
+        type: "tool_call",
+        requestId: "u-after",
+        name: "update_cell",
+        arguments: {
+          buffer_id: bufferId,
+          cell_id: "sql",
+          value: "SELECT 3 AS x",
+        },
+        deadlineMs: null,
+      },
+      mcpCtx,
+    )
+    expect(mcpFollowUp.isError).toBe(false)
+
+    // When — API reads and commits an actual run of cell `sql`
+    holdSelect = false
+    const apiTurn3 = buildNotebookFreshness(null)
+    await dispatchTool(
+      "get_notebook_state",
+      { buffer_id: bufferId },
+      client,
+      noopStatus,
+      ALL_GRANTED,
+      dqlValidator,
+      undefined,
+      { notebookFreshness: apiTurn3 },
+    )
+    const committedRun = await dispatchTool(
+      "run_cell",
+      { buffer_id: bufferId, cell_id: "sql" },
+      client,
+      noopStatus,
+      ALL_GRANTED,
+      dqlValidator,
+      undefined,
+      { notebookFreshness: apiTurn3 },
+    )
+    expect(JSON.parse(committedRun.content)).toMatchObject({
+      success: true,
+      queryCount: 1,
+    })
+
+    // Then — the committed run invalidates Terminal MCP
+    expect(mcpFreshness.assertFresh(bufferId)).toBe("not_fetched")
+  })
+
+  it("captures pre-await generation for create_notebook and duplicate_notebook so mid-call global edits invalidate creation baselines", async () => {
+    // Given — an API turn whose create_notebook and duplicate_notebook await while another writer updates globals
+    const createStarted = createGate()
+    const createRelease = createGate()
+    const duplicateStarted = createGate()
+    const duplicateRelease = createGate()
+    const quest = createStubQuest()
+    registerNotebookAgentDeps({ getQuest: () => quest })
+    const client = {
+      ...createModelToolsClient(quest),
+      createNotebook: async () => {
+        createStarted.release()
+        await createRelease.promise
+        return { bufferId: 7108, label: "Created" }
+      },
+      duplicateNotebook: async () => {
+        duplicateStarted.release()
+        await duplicateRelease.promise
+        return { bufferId: 7109, label: "Copy" }
+      },
+    }
+    const apiTurn = buildNotebookFreshness(null)
+
+    // When — create_notebook pauses and another writer mutates globals mid-call
+    const createPromise = dispatchTool(
+      "create_notebook",
+      { label: "Created" },
+      client,
+      noopStatus,
+      ALL_GRANTED,
+      dqlValidator,
+      undefined,
+      { notebookFreshness: apiTurn },
+    )
+    await createStarted.promise
+    const globalEdit1 = await dispatchTool(
+      "apply_global_variables",
+      {
+        expected_revision: 0,
+        variables: [{ name: "env", kind: "text", value: "'prod'" }],
+      },
+      client,
+      noopStatus,
+      ALL_GRANTED,
+      dqlValidator,
+      undefined,
+      { notebookFreshness: buildNotebookFreshness(null) },
+    )
+    expect(globalEdit1.is_error).not.toBe(true)
+    const rev1 = (JSON.parse(globalEdit1.content) as { revision: number })
+      .revision
+    createRelease.release()
+    const createOut = await createPromise
+    expect(createOut.is_error).not.toBe(true)
+
+    // Then — the created notebook is not seeded as fresh because globals changed during creation
+    expect(apiTurn.assertFresh(7108)).toBe("not_fetched")
+
+    // When — duplicate_notebook pauses and another writer mutates globals mid-call
+    const sourceId = 7110
+    await seedNotebookBuffer(sourceId, {
+      cells: [{ id: "c1", position: 0, value: "SELECT 1" }],
+    })
+    await dispatchTool(
+      "get_notebook_state",
+      { buffer_id: sourceId },
+      client,
+      noopStatus,
+      ALL_GRANTED,
+      dqlValidator,
+      undefined,
+      { notebookFreshness: apiTurn },
+    )
+    const duplicatePromise = dispatchTool(
+      "duplicate_notebook",
+      { buffer_id: sourceId },
+      client,
+      noopStatus,
+      ALL_GRANTED,
+      dqlValidator,
+      undefined,
+      { notebookFreshness: apiTurn },
+    )
+    await duplicateStarted.promise
+    const globalEdit2 = await dispatchTool(
+      "apply_global_variables",
+      {
+        expected_revision: rev1,
+        variables: [{ name: "env", kind: "text", value: "'stage'" }],
+      },
+      client,
+      noopStatus,
+      ALL_GRANTED,
+      dqlValidator,
+      undefined,
+      { notebookFreshness: buildNotebookFreshness(null) },
+    )
+    expect(globalEdit2.is_error).not.toBe(true)
+    duplicateRelease.release()
+    const duplicateOut = await duplicatePromise
+    expect(duplicateOut.is_error).not.toBe(true)
+
+    // Then — the duplicated notebook is also not seeded as fresh
+    expect(apiTurn.assertFresh(7109)).toBe("not_fetched")
   })
 })

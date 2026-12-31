@@ -4700,10 +4700,16 @@ describe("dispatchTool — notebook tools (happy path)", () => {
     expect(res.is_error).toBeFalsy()
     // The exact authorization-checked SQL is threaded to execution, with the
     // permission gate the runner's barrier enforces.
-    expect(runCell).toHaveBeenCalledWith("c", undefined, "SELECT 1", {
-      kind: "explicit",
-      permissions: { grantSchemaAccess: false, read: false, write: false },
-    })
+    expect(runCell).toHaveBeenCalledWith(
+      "c",
+      undefined,
+      "SELECT 1",
+      {
+        kind: "explicit",
+        permissions: { grantSchemaAccess: false, read: false, write: false },
+      },
+      expect.any(Function),
+    )
   })
 
   it("run_cell executes the checked SQL, not a value swapped in during the validate round-trip", async () => {
@@ -4742,10 +4748,16 @@ describe("dispatchTool — notebook tools (happy path)", () => {
     expect(cellById(state, "c")?.value).toBe("DROP TABLE t")
     // ...but the runner was handed the checked SELECT, never the DROP — its
     // barrier classifies and executes that exact string.
-    expect(runCell).toHaveBeenCalledWith("c", undefined, "SELECT 1", {
-      kind: "explicit",
-      permissions: { grantSchemaAccess: false, read: true, write: false },
-    })
+    expect(runCell).toHaveBeenCalledWith(
+      "c",
+      undefined,
+      "SELECT 1",
+      {
+        kind: "explicit",
+        permissions: { grantSchemaAccess: false, read: true, write: false },
+      },
+      expect.any(Function),
+    )
   })
 
   it("run_cell pins the SQL it read and gates the launch explicitly", async () => {
@@ -4762,10 +4774,16 @@ describe("dispatchTool — notebook tools (happy path)", () => {
     )
     // Then the runner receives the read SQL under an explicit gate
     expect(res.is_error).toBeFalsy()
-    expect(runCell).toHaveBeenCalledWith("c", undefined, "SELECT 1", {
-      kind: "explicit",
-      permissions: ALL_GRANTED,
-    })
+    expect(runCell).toHaveBeenCalledWith(
+      "c",
+      undefined,
+      "SELECT 1",
+      {
+        kind: "explicit",
+        permissions: ALL_GRANTED,
+      },
+      expect.any(Function),
+    )
   })
 
   it("allows add_cell with run=true and SELECT when read and write are both denied", async () => {

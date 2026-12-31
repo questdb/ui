@@ -9,6 +9,7 @@ import {
   __resetNotebookAIBridgeForTests,
   registerWorkspace,
 } from "../../../src/utils/notebooks/notebookAIBridge"
+import { signalNotebookMutation } from "../../../src/utils/notebooks/notebookFreshness"
 
 vi.mock("../../../src/modules/ConsoleEventTracker", () => ({
   trackEvent: vi.fn(),
@@ -102,4 +103,65 @@ describe("MCP bridge tool call events", () => {
       expect(trackedPayloadsOf(ConsoleEvent.MCP_UNKNOWN_TOOL)).toEqual([])
     },
   )
+
+  it("keeps terminal MCP freshness across repeated own edits and rejects blind writes after another writer edits", async () => {
+    // Given a paired bridge reading notebook 1
+    await mountBridge()
+    await connect()
+
+    const callTool = async (
+      name: string,
+      args: Record<string, unknown>,
+      requestId: string,
+    ) => {
+      act(() => {
+        win.__mcpFakeWS.toolCall(name, args, requestId)
+      })
+      let result: Record<string, unknown> | undefined
+      await waitFor(() => {
+        result = win.__mcpFakeWS
+          .framesOfType("tool_result")
+          .find((frame) => frame.requestId === requestId)
+        expect(result).toBeDefined()
+      })
+      return result!
+    }
+
+    const read = await callTool(
+      "get_notebook_state",
+      { buffer_id: NOTEBOOK_ID },
+      "r-1",
+    )
+    expect(read.isError).toBe(false)
+
+    // When the terminal makes two consecutive cell edits without re-reading
+    const edit1 = await callTool(
+      "update_cell",
+      { buffer_id: NOTEBOOK_ID, cell_id: "c1", value: "SELECT 2" },
+      "u-1",
+    )
+    const edit2 = await callTool(
+      "update_cell",
+      { buffer_id: NOTEBOOK_ID, cell_id: "c1", value: "SELECT 3" },
+      "u-2",
+    )
+
+    // Then both succeed because MCPBridgeProvider tracks its own terminal writer identity
+    expect(edit1.isError).toBe(false)
+    expect(edit2.isError).toBe(false)
+
+    // When another writer (even an anonymous undefined writer) mutates notebook 1
+    signalNotebookMutation(NOTEBOOK_ID, undefined)
+    const blocked = await callTool(
+      "update_cell",
+      { buffer_id: NOTEBOOK_ID, cell_id: "c1", value: "SELECT 4" },
+      "u-3",
+    )
+
+    // Then the mounted bridge refuses the stale terminal write (protecting MCP_TERMINAL_WRITER wiring)
+    expect(blocked.isError).toBe(true)
+    expect(
+      (await db.buffers.get(NOTEBOOK_ID))?.notebookViewState?.cells[0].value,
+    ).toBe("SELECT 3")
+  })
 })
