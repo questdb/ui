@@ -8,6 +8,8 @@ export type AgentInfo = {
   id: string
   label: string
   cwd: string
+  // True when connect chose the default workspace because --workspace was omitted.
+  isDefaultWorkspace?: boolean
 }
 
 export type AgentConfigChoice = {

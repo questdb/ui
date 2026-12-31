@@ -51,15 +51,20 @@ export const connectCommandOf = (
 // A workspace can come from the pairing link. Only copy absolute paths
 // that survive double quotes literally across shells. If the path is
 // missing, truncated or needs shell-specific escaping, ask for the original
-// command rather than silently switching to the default workspace.
+// command rather than silently switching to the default workspace. When the
+// bridge already used the default workspace, omit --workspace altogether.
 export const restartCommandOf = (
   consoleUrl: string,
   preset: ChatAgent | null,
   workspace: string | null,
   channel: CommandChannel = "npx",
+  isDefaultWorkspace = false,
 ): string | null => {
+  if (!preset) return null
+  if (isDefaultWorkspace) {
+    return connectCommandOf(consoleUrl, channel, preset.id)
+  }
   if (
-    !preset ||
     typeof workspace !== "string" ||
     !/^(?:\/[a-zA-Z0-9/._ ()-]*|[a-zA-Z]:[\\/][a-zA-Z0-9/\\._ ()-]+)$/.test(
       workspace,

@@ -107,6 +107,7 @@ export const AgentRestartInstructions = ({
     agentInfo.id ? chatAgentOf(agentInfo) : null,
     agentInfo.cwd,
     channel,
+    agentInfo.isDefaultWorkspace,
   )
   if (!restart) {
     return (
@@ -238,6 +239,7 @@ export const ChatAgentPopover = forwardRef<HTMLDivElement, Props>(
               severity={versionMismatch}
               agentId={id ?? null}
               workspace={workspace}
+              isDefaultWorkspace={Boolean(agentInfo.isDefaultWorkspace)}
             />
           </StatusRow>
         )}

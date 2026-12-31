@@ -72,7 +72,13 @@ const notConnected = (info: AgentInfo | null): LocalAgentTurnError => {
   const command = !url
     ? null
     : info
-      ? restartCommandOf(url, chatAgentOf(info), info.cwd)
+      ? restartCommandOf(
+          url,
+          chatAgentOf(info),
+          info.cwd,
+          "npx",
+          info.isDefaultWorkspace,
+        )
       : connectCommandOf(url, "npx")
   if (command) {
     return {

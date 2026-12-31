@@ -1404,6 +1404,9 @@ export const SettingsModal = ({ open, onOpenChange }: SettingsModalProps) => {
                             severity={versionMismatch}
                             agentId={localAgent.info.id}
                             workspace={localAgent.info.cwd}
+                            isDefaultWorkspace={Boolean(
+                              localAgent.info.isDefaultWorkspace,
+                            )}
                           />
                         </SettingsStatusRow>
                       )}

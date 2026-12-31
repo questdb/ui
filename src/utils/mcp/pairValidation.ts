@@ -43,7 +43,7 @@ export const normalizeAgentInfo = (raw: unknown): AgentInfo | undefined => {
   if (typeof raw !== "object" || raw === null || Array.isArray(raw)) {
     return undefined
   }
-  const { id, label, cwd } = raw as Record<string, unknown>
+  const { id, label, cwd, isDefaultWorkspace } = raw as Record<string, unknown>
   if (
     typeof id !== "string" ||
     id.trim() === "" ||
@@ -56,5 +56,6 @@ export const normalizeAgentInfo = (raw: unknown): AgentInfo | undefined => {
     id,
     label: agentLabelForDisplay(label),
     cwd: agentCwdForDisplay(cwd),
+    ...(isDefaultWorkspace === true && { isDefaultWorkspace: true }),
   }
 }

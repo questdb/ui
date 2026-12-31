@@ -22,6 +22,8 @@ export type PendingPairAgent = {
   id?: string
   label: string
   cwd: string
+  // True when connect chose the default workspace because --workspace was omitted.
+  isDefaultWorkspace?: boolean
   // True when a deep link omitted mcp-agent (falling back to the generic label).
   labelOmitted?: true
 }
@@ -43,7 +45,10 @@ const normalizeStoredAgent = (raw: unknown): PendingPairAgent | undefined => {
   if (typeof raw !== "object" || raw === null || Array.isArray(raw)) {
     return undefined
   }
-  const { id, label, cwd, labelOmitted } = raw as Record<string, unknown>
+  const { id, label, cwd, isDefaultWorkspace, labelOmitted } = raw as Record<
+    string,
+    unknown
+  >
   if (
     (id !== undefined && (typeof id !== "string" || id.trim() === "")) ||
     typeof label !== "string" ||
@@ -55,6 +60,7 @@ const normalizeStoredAgent = (raw: unknown): PendingPairAgent | undefined => {
     ...(id !== undefined && { id }),
     label: agentLabelForDisplay(label),
     cwd: agentCwdForDisplay(cwd),
+    ...(isDefaultWorkspace === true && { isDefaultWorkspace: true }),
     ...(labelOmitted === true && { labelOmitted: true }),
   }
 }

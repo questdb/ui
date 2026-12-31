@@ -52,6 +52,41 @@ describe("restarting the same agent", () => {
     // Then it must not offer a different workspace
     expect(command).toBeNull()
   })
+
+  it("omits --workspace when the bridge used the default workspace, even for non-ASCII home paths", () => {
+    // Given a preset agent running in the default workspace under a non-ASCII home path
+    const nonAsciiDefault = "/Users/Emre Öztürk/.questdb/mcp-server/workspace"
+
+    // When building npx and standalone restart commands
+    const npxCommand = restartCommandOf(
+      ORIGIN,
+      preset,
+      nonAsciiDefault,
+      "npx",
+      true,
+    )
+    const standaloneCommand = restartCommandOf(
+      ORIGIN,
+      preset,
+      nonAsciiDefault,
+      "standalone",
+      true,
+    )
+    const customAgentCommand = restartCommandOf(
+      ORIGIN,
+      null,
+      nonAsciiDefault,
+      "npx",
+      true,
+    )
+
+    // Then preset commands omit --workspace while custom agents still fall back
+    expect(npxCommand).toBe(`${NPX} connect ${ORIGIN} --agent codex`)
+    expect(standaloneCommand).toBe(
+      `node mcp-server-questdb-${EXPECTED_MCP_VERSION}.mjs connect ${ORIGIN} --agent codex`,
+    )
+    expect(customAgentCommand).toBeNull()
+  })
 })
 
 describe("the console address in the connect command", () => {

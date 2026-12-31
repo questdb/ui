@@ -441,6 +441,7 @@ export const PairingConsentModal: React.FC<Props> = ({
                   severity={versionMismatch}
                   agentId={agent.id ?? null}
                   workspace={agent.cwd}
+                  isDefaultWorkspace={Boolean(agent.isDefaultWorkspace)}
                 />
               ) : (
                 <BridgeUpgradeNotice

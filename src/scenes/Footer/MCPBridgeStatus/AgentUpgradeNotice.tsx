@@ -42,11 +42,13 @@ export const AgentUpgradeNotice = ({
   severity,
   agentId = null,
   workspace,
+  isDefaultWorkspace,
   channel: controlledChannel,
 }: {
   severity: BridgeVersionMismatch
   agentId?: string | null
   workspace: string | null
+  isDefaultWorkspace: boolean
   channel?: CommandChannel
 }) => {
   const [uncontrolledChannel, setUncontrolledChannel] =
@@ -60,6 +62,7 @@ export const AgentUpgradeNotice = ({
     preset,
     workspace,
     channel,
+    isDefaultWorkspace,
   )
   const fallbackLauncher =
     channel === "standalone"

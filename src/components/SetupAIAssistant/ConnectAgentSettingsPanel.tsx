@@ -152,6 +152,7 @@ export const ConnectAgentSettingsPanel = ({
                   severity="major"
                   agentId={pairedAgent.id ?? null}
                   workspace={pairedAgent.cwd}
+                  isDefaultWorkspace={Boolean(pairedAgent.isDefaultWorkspace)}
                 />
               </UpgradeStatusRow>
             ) : chatAction === "retry" ? (

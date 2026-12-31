@@ -220,6 +220,9 @@ export const ConnectCodingAgentDialog = ({
                     severity="major"
                     agentId={offlineAgent.id ?? null}
                     workspace={offlineAgent.cwd}
+                    isDefaultWorkspace={Boolean(
+                      offlineAgent.isDefaultWorkspace,
+                    )}
                     channel={channel}
                   />
                 </UpgradeStatusRow>

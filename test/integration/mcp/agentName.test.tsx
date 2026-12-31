@@ -775,4 +775,61 @@ describe("post-handshake agent consent contract", () => {
       observer.disconnect()
     }
   })
+
+  it("omits --workspace from upgrade and offline restart commands when hello_ack marks the default workspace", async () => {
+    // Given a chat agent that connects using the default workspace on an older version
+    const [major, minor, patch] = EXPECTED_MCP_VERSION.split(".").map(Number)
+    const agent = {
+      id: "claude",
+      label: "Claude Code",
+      cwd: "/Users/me/.questdb/mcp-server/workspace",
+      isDefaultWorkspace: true,
+    }
+    const expected = `npx @questdb/mcp-server-questdb@${EXPECTED_MCP_VERSION} connect http://localhost:3000 --agent claude`
+    await openLink(
+      "&mcp-agent=Claude%20Code&mcp-agent-cwd=/Users/me/.questdb/mcp-server/workspace",
+    )
+    await acceptWith({ v: `${major}.${minor}.${patch + 1}`, agent })
+
+    // Then the upgrade notice omits --workspace and sessionStorage preserves isDefaultWorkspace
+    expect(
+      within(await findHook("mcp-pair-consent-version-mismatch")).getByRole(
+        "code",
+      ).textContent,
+    ).toBe(expected)
+    expect(readPendingPair()?.agent).toMatchObject({
+      id: "claude",
+      isDefaultWorkspace: true,
+    })
+
+    // When the page reloads offline and reconnect retries exhaust
+    cleanup()
+    openConsole("/")
+    await waitFor(() =>
+      expect(win.__mcpFakeWS.framesOfType("hello")).toHaveLength(1),
+    )
+    vi.useFakeTimers()
+    try {
+      act(() => win.__mcpFakeWS.close())
+      for (let i = 0; i < MAX_RECONNECT_ATTEMPTS; i++) {
+        await act(() => vi.advanceTimersByTimeAsync(4000))
+        act(() => win.__mcpFakeWS.close())
+      }
+    } finally {
+      vi.useRealTimers()
+    }
+    await userEvent.click(
+      screen.getByRole("button", { name: "Claude Code disconnected" }),
+    )
+
+    // Then both offline restart surfaces omit --workspace
+    expect(
+      within(await findHook("agent-popover-reconnect")).getByRole("code")
+        .textContent,
+    ).toBe(expected)
+    expect(
+      within(getHook("ai-settings-connect-agent")).getByRole("code")
+        .textContent,
+    ).toBe(expected)
+  })
 })
