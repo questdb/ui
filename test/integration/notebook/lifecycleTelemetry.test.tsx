@@ -26,7 +26,7 @@ vi.mock("../../../src/providers/AIStatusProvider", async (importOriginal) => ({
   ...(await importOriginal<
     typeof import("../../../src/providers/AIStatusProvider")
   >()),
-  useAIStatus: () => ({ canUse: false, status: null }),
+  useAIStatus: () => ({ canUse: false, unavailableReason: "", status: null }),
 }))
 
 vi.mock("@monaco-editor/react", () => ({

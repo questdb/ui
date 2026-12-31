@@ -247,7 +247,9 @@ const prepareAndKeep = async (
   )
   requireNotAborted(fetcher.signal)
   await enqueueBufferTask(bufferId, () =>
-    keepNotebookListValues(bufferId, prepared, fetcher.only !== undefined),
+    keepNotebookListValues(bufferId, prepared, fetcher.only !== undefined, {
+      expectedGlobalsRevision: globals.revision,
+    }),
   )
   requireNotAborted(fetcher.signal)
   return prepared

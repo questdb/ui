@@ -1,4 +1,5 @@
 import "../../../src/test/stubBrowserGlobals"
+import Dexie from "dexie"
 import type { NotebookVariable } from "../../../src/store/notebook"
 import {
   GLOBAL_OPTIONS_OWNER,
@@ -2993,7 +2994,7 @@ describe("dispatchTool — dashboard tools", () => {
         }),
       )
     const getSpy = vi.spyOn(db.buffers, "get").mockImplementation((...args) => {
-      if (committed) {
+      if (committed && !Dexie.currentTransaction) {
         getSpy.mockRestore()
         return origGet(...args).then(() => {
           throw new Error("transient post-commit read error")

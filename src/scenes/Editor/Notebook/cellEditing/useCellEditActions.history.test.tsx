@@ -79,7 +79,7 @@ vi.mock("../../../../providers/AIConversationProvider", () => ({
   useAIConversationActions: () => ({ openNotebookChat: vi.fn() }),
 }))
 vi.mock("../../../../providers/AIStatusProvider", () => ({
-  useAIStatus: () => ({ canUse: false, status: "idle" }),
+  useAIStatus: () => ({ canUse: false, unavailableReason: "", status: "idle" }),
   isBlockingAIStatus: () => false,
 }))
 vi.mock("../NotebookRefreshControl", () => ({

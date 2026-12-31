@@ -102,16 +102,28 @@ const errorResult = (
   is_error: true,
 })
 
-export const staleNotebookResult = (): NotebookErrorResult =>
-  errorResult("stale", STATE_STALE_MESSAGE)
+export const staleNotebookResult = (
+  causeKind: "user" | "other_writer" = "user",
+): NotebookErrorResult =>
+  errorResult(
+    "stale",
+    causeKind === "other_writer"
+      ? "STATE_STALE: Another edit changed this notebook since your last fetch. Call " +
+          "get_notebook_state for this buffer_id to re-sync, then retry this tool. " +
+          STALE_RETRY_GUIDANCE
+      : STATE_STALE_MESSAGE,
+  )
 
 // A full read must refresh the apply target, which may no longer be active.
 export const applyStaleNotebookResult = (
   bufferId: number,
+  causeKind: "user" | "other_writer" = "user",
 ): NotebookErrorResult =>
   errorResult(
     "stale",
-    "STATE_STALE: The user changed the notebook while applying. " +
+    (causeKind === "other_writer"
+      ? "STATE_STALE: Another edit changed the notebook while applying. "
+      : "STATE_STALE: The user changed the notebook while applying. ") +
       `Call get_notebook_state for buffer_id ${bufferId} to re-sync, then retry. ` +
       STALE_RETRY_GUIDANCE,
   )

@@ -40,7 +40,7 @@ vi.mock("../../../providers/AIConversationProvider", () => ({
   useAIConversationActions: () => ({}),
 }))
 vi.mock("../../../providers/AIStatusProvider", () => ({
-  useAIStatus: () => ({ canUse: false, status: null }),
+  useAIStatus: () => ({ canUse: false, unavailableReason: "", status: null }),
   isBlockingAIStatus: () => false,
 }))
 

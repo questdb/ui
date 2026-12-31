@@ -17,25 +17,35 @@ import { db } from "../../store/db"
 import {
   getNotebookGlobals,
   replaceNotebookGlobals,
+  whenGlobalsRead,
 } from "../../store/notebookGlobals"
 import {
+  enqueueGlobalOptionsTask,
   GLOBAL_OPTIONS_OWNER,
   loadStoredOptions,
   saveStoredOptions,
 } from "../../store/notebookOptions"
+import { keepListValues } from "../../scenes/Editor/Notebook/variables/keepListValues"
 import type { NotebookVariable } from "../../store/notebook"
 import {
   __resetNotebookAIBridgeForTests,
   registerNotebookAgentDeps,
 } from "../notebooks/notebookAIBridge"
+import {
+  captureReadSeq,
+  createNotebookFreshness,
+  notebookGeneration,
+} from "../notebooks/notebookFreshness"
 import type { Client } from "../questdb/client"
 import type { ModelToolsClient } from "../ai/aiAssistant"
 import type { ValidateQueryResult } from "../questdb/types"
 import { dispatchTool } from "./dispatch"
+import { dispatchApplyGlobalVariables } from "./globalVariables"
 import { ALL_DEFINITIONS, toolsForPermission } from "./tools"
 import { DEFAULT_GRANTED } from "./permissions"
 import { storedVariableToWire } from "./variablesWire"
 import {
+  prepareSharedVariables,
   readStoredGlobals,
   resolveHeadlessDeclareEntries,
 } from "../notebooks/notebookVariableOptions"
@@ -763,4 +773,544 @@ describe("global variable tools", () => {
       }
     },
   )
+
+  it.each([
+    { kind: "Stop", reason: new DOMException("Aborted", "AbortError") },
+    { kind: "deadline", reason: new Error("deadline exceeded") },
+    { kind: "permission revocation", reason: new Error("permission revoked") },
+  ])(
+    "refuses global writes when $kind lands after the revision lookup inside replaceNotebookGlobals",
+    async ({ reason }) => {
+      // Given saved globals at revision 1, a fresh reader, and a signal that aborts
+      // right after the transactional revision lookup before db.notebook_globals.put
+      const saved = [expression("g", "1")]
+      await replaceNotebookGlobals(saved)
+      const otherFreshness = createNotebookFreshness(
+        [[1, captureReadSeq(1)]],
+        "chat-other",
+      )
+      const generationBefore = notebookGeneration()
+      const controller = new AbortController()
+      const originalGet = db.notebook_globals.get.bind(db.notebook_globals)
+      let getCount = 0
+      const getSpy = vi.spyOn(db.notebook_globals, "get").mockImplementation(((
+        key: string,
+      ) => {
+        getCount += 1
+        const result = originalGet(key)
+        if (getCount === 2) {
+          return result.then((row) => {
+            controller.abort(reason)
+            return row
+          })
+        }
+        return result
+      }) as typeof db.notebook_globals.get)
+      const putSpy = vi.spyOn(db.notebook_globals, "put")
+
+      try {
+        // When apply_global_variables attempts to replace globals
+        await expect(
+          dispatchApplyGlobalVariables(
+            {
+              variables: [storedVariableToWire(expression("g", "2"))],
+              expected_revision: 1,
+              time_range: null,
+            },
+            validate,
+            () => DEFAULT_GRANTED,
+            controller.signal,
+            "chat-writer",
+          ),
+        ).rejects.toMatchObject({ name: "AbortError" })
+
+        // Then db.notebook_globals.put never runs, globals stay unchanged, and freshness stays intact
+        expect(putSpy).not.toHaveBeenCalled()
+        expect(await getNotebookGlobals()).toEqual({
+          id: "globals",
+          revision: 1,
+          variables: saved,
+        })
+        expect(otherFreshness.assertFresh(1)).toBe("fresh")
+        expect(notebookGeneration()).toBe(generationBefore)
+      } finally {
+        getSpy.mockRestore()
+        putSpy.mockRestore()
+      }
+    },
+  )
+
+  it("does not write globals or invalidate freshness when read permission is revoked before commit", async () => {
+    // Given saved globals at revision 1 and a read permission revoked during validation
+    const saved = [expression("g", "1")]
+    await replaceNotebookGlobals(saved)
+    const otherFreshness = createNotebookFreshness(
+      [[1, captureReadSeq(1)]],
+      "chat-other",
+    )
+    const generationBefore = notebookGeneration()
+    let canRead = true
+    validate.mockImplementationOnce((sql) => {
+      canRead = false
+      return Promise.resolve(valid(sql))
+    })
+    const putSpy = vi.spyOn(db.notebook_globals, "put")
+
+    try {
+      // When apply_global_variables reaches the commit transaction after permission revocation
+      await expect(
+        dispatchApplyGlobalVariables(
+          {
+            variables: [storedVariableToWire(expression("g", "2"))],
+            expected_revision: 1,
+            time_range: null,
+          },
+          validate,
+          () => ({ ...DEFAULT_GRANTED, read: canRead }),
+          undefined,
+          "chat-writer",
+        ),
+      ).rejects.toThrow()
+
+      // Then no write occurs and notebook freshness is not invalidated
+      expect(putSpy).not.toHaveBeenCalled()
+      expect(await getNotebookGlobals()).toEqual({
+        id: "globals",
+        revision: 1,
+        variables: saved,
+      })
+      expect(otherFreshness.assertFresh(1)).toBe("fresh")
+      expect(notebookGeneration()).toBe(generationBefore)
+    } finally {
+      putSpy.mockRestore()
+    }
+  })
+
+  it.each([
+    { name: "QuotaExceededError", message: "The quota is exceeded." },
+    { name: "UnknownError", message: "Disk I/O error" },
+  ])(
+    "produces zero freshness invalidation when a global write rolls back with $name",
+    async ({ name, message }) => {
+      // Given saved globals at revision 1 and an IndexedDB write failure on notebook_globals
+      const saved = [expression("g", "1")]
+      await replaceNotebookGlobals(saved)
+      const otherFreshness = createNotebookFreshness(
+        [[1, captureReadSeq(1)]],
+        "chat-other",
+      )
+      const generationBefore = notebookGeneration()
+      const warnSpy = vi
+        .spyOn(console, "warn")
+        .mockImplementation(() => undefined)
+      const originalPut = Reflect.get(IDBObjectStore.prototype, "put") as (
+        ...args: unknown[]
+      ) => IDBRequest<IDBValidKey>
+      const putSpy = vi
+        .spyOn(IDBObjectStore.prototype, "put")
+        .mockImplementation(function (this: IDBObjectStore, ...args) {
+          if (this.name === "notebook_globals")
+            throw new DOMException(message, name)
+          return originalPut.apply(this, args)
+        })
+
+      try {
+        // When apply_global_variables fails to persist
+        const result = await dispatchApplyGlobalVariables(
+          {
+            variables: [storedVariableToWire(expression("g", "2"))],
+            expected_revision: 1,
+            time_range: null,
+          },
+          validate,
+          () => DEFAULT_GRANTED,
+          undefined,
+          "chat-writer",
+        )
+
+        // Then the tool returns persist_failed and freshness is untouched
+        expect(result.is_error).toBe(true)
+        expect(result.content).toContain("persist_failed")
+        expect(await getNotebookGlobals()).toEqual({
+          id: "globals",
+          revision: 1,
+          variables: saved,
+        })
+        expect(otherFreshness.assertFresh(1)).toBe("fresh")
+        expect(notebookGeneration()).toBe(generationBefore)
+      } finally {
+        putSpy.mockRestore()
+        warnSpy.mockRestore()
+      }
+    },
+  )
+
+  it("produces zero freshness invalidation on late conflict, stale revision, or failed UI pick", async () => {
+    // Given saved globals at revision 1 and a mounted provider
+    const saved = [expression("g", "1")]
+    await replaceNotebookGlobals(saved)
+    const quest = {
+      validateQuery: validate,
+      queryRaw,
+      abort: () => undefined,
+    } as unknown as Client
+    let providerActions!: GlobalVariablesActions
+    const Probe = () => {
+      providerActions = useGlobalVariablesActions()
+      return null
+    }
+    renderComponent(
+      React.createElement(
+        QuestContext.Provider,
+        {
+          value: { quest } as unknown as React.ContextType<typeof QuestContext>,
+        },
+        React.createElement(
+          GlobalVariablesProvider,
+          null,
+          React.createElement(Probe),
+        ),
+      ),
+    )
+    await waitFor(() => expect(providerActions.getStored().revision).toBe(1))
+
+    const freshness = createNotebookFreshness(
+      [[1, captureReadSeq(1)]],
+      "chat-other",
+    )
+    const generationBefore = notebookGeneration()
+
+    // When a stale revision apply fails
+    const staleResult = await dispatchApplyGlobalVariables(
+      {
+        variables: [storedVariableToWire(expression("g", "2"))],
+        expected_revision: 0,
+        time_range: null,
+      },
+      validate,
+      () => DEFAULT_GRANTED,
+      undefined,
+      "chat-writer",
+    )
+
+    // And when a late local-name conflict rolls back inside storeChange
+    validate.mockImplementationOnce(async (sql) => {
+      await db.buffers.put({
+        id: 2,
+        label: "Other notebook",
+        position: 0,
+        value: "",
+        notebookViewState: {
+          cells: [],
+          settings: { variables: [expression("rate", "1")] },
+        },
+      })
+      return valid(sql)
+    })
+    const conflictResult = await dispatchApplyGlobalVariables(
+      {
+        variables: [
+          storedVariableToWire(expression("g", "1")),
+          storedVariableToWire(expression("rate", "5")),
+        ],
+        expected_revision: 1,
+        time_range: null,
+      },
+      validate,
+      () => DEFAULT_GRANTED,
+      undefined,
+      "chat-writer",
+    )
+
+    // And when a UI updateVariable write fails due to storage quota
+    const warnSpy = vi
+      .spyOn(console, "warn")
+      .mockImplementation(() => undefined)
+    const originalPut = Reflect.get(IDBObjectStore.prototype, "put") as (
+      ...args: unknown[]
+    ) => IDBRequest<IDBValidKey>
+    const putSpy = vi
+      .spyOn(IDBObjectStore.prototype, "put")
+      .mockImplementation(function (this: IDBObjectStore, ...args) {
+        if (this.name === "notebook_globals")
+          throw new DOMException("The quota is exceeded.", "QuotaExceededError")
+        return originalPut.apply(this, args)
+      })
+    let picked = true
+    try {
+      await act(async () => {
+        picked = await providerActions.updateVariable("g", (variable) =>
+          variable.kind === "expression"
+            ? { ...variable, value: "9" }
+            : variable,
+        )
+      })
+    } finally {
+      putSpy.mockRestore()
+      warnSpy.mockRestore()
+    }
+
+    // Then none of the failed writes invalidate freshness
+    expect(staleResult.is_error).toBe(true)
+    expect(conflictResult.is_error).toBe(true)
+    expect(picked).toBe(false)
+    expect(freshness.assertFresh(1)).toBe("fresh")
+    expect(notebookGeneration()).toBe(generationBefore)
+  })
+
+  it("prevents stale revision N cache writes and live adoption from overwriting revision N+1", async () => {
+    // Given a mounted provider with query list @g at revision 1
+    const g1 = queryList("g", "SELECT 'V1' AS v")
+    const g2 = queryList("g", "SELECT 'V2' AS v")
+    const g3 = queryList("g", "SELECT 'V3' AS v")
+    const listQueryRaw = vi.fn((sql: string) => {
+      const value = sql.includes("'V3'")
+        ? "V3"
+        : sql.includes("'V2'")
+          ? "V2"
+          : "V1"
+      return {
+        queryId: "options",
+        promise: Promise.resolve({
+          type: "dql",
+          columns: [{ name: "v", type: "SYMBOL" }],
+          dataset: [[value]],
+          count: 1,
+        }),
+      }
+    })
+    const quest = {
+      validateQuery: validate,
+      queryRaw: listQueryRaw,
+      abort: () => undefined,
+    } as unknown as Client
+    registerNotebookAgentDeps({ getQuest: () => quest })
+    await replaceNotebookGlobals([g1])
+
+    let providerState!: GlobalVariablesState
+    let providerActions!: GlobalVariablesActions
+    const Probe = () => {
+      providerState = useGlobalVariablesState()
+      providerActions = useGlobalVariablesActions()
+      return null
+    }
+    renderComponent(
+      React.createElement(
+        QuestContext.Provider,
+        {
+          value: { quest } as unknown as React.ContextType<typeof QuestContext>,
+        },
+        React.createElement(
+          GlobalVariablesProvider,
+          null,
+          React.createElement(Probe),
+        ),
+      ),
+    )
+
+    await waitFor(() => {
+      expect(providerState.listOptions.g?.status).toBe("ready")
+      expect(providerState.listOptions.g?.options.map((o) => o.value)).toEqual([
+        "'V1'",
+      ])
+    })
+
+    // When revision 2 commits while global option persistence is blocked, and revision 3
+    // commits before revision 2's cache write and live adoption can run
+    let releaseQueue!: () => void
+    const queueBarrier = new Promise<void>((resolve) => {
+      releaseQueue = resolve
+    })
+    void enqueueGlobalOptionsTask(() => queueBarrier)
+
+    const rev2Promise = dispatchApplyGlobalVariables(
+      {
+        variables: [storedVariableToWire(g2)],
+        expected_revision: 1,
+        time_range: null,
+      },
+      validate,
+      () => DEFAULT_GRANTED,
+      undefined,
+      "chat-a",
+    )
+    await waitFor(async () => {
+      expect((await getNotebookGlobals())?.revision).toBe(2)
+    })
+
+    const rev3Promise = dispatchApplyGlobalVariables(
+      {
+        variables: [storedVariableToWire(g3)],
+        expected_revision: 2,
+        time_range: null,
+      },
+      validate,
+      () => DEFAULT_GRANTED,
+      undefined,
+      "chat-b",
+    )
+    await waitFor(async () => {
+      expect((await getNotebookGlobals())?.revision).toBe(3)
+    })
+
+    let results!: Array<{ content: string; is_error?: boolean }>
+    await act(async () => {
+      releaseQueue()
+      results = await Promise.all([rev2Promise, rev3Promise])
+    })
+
+    // Then revision 3's options and live state prevail
+    expect(results.every((r) => !r.is_error)).toBe(true)
+    expect(
+      (await loadStoredOptions(GLOBAL_OPTIONS_OWNER)).find(
+        (row) => row.name === "g",
+      )?.options,
+    ).toEqual([{ value: "'V3'", label: "V3" }])
+    expect(providerState.listOptions.g?.options.map((o) => o.value)).toEqual([
+      "'V3'",
+    ])
+    expect(providerActions.getDeclareEntries()).toEqual([
+      { name: "g", value: "'V3'" },
+    ])
+
+    // And when a delayed revision 2 keepListValues and whenGlobalsRead finish strictly after revision 3
+    const stalePrepared = await prepareSharedVariables(
+      {
+        quest,
+        signal: new AbortController().signal,
+        validateSql: validate,
+        validateAll: true,
+        changed: ["g"],
+        force: new Set(["g"]),
+      },
+      [g2],
+      undefined,
+    )
+    await keepListValues(GLOBAL_OPTIONS_OWNER, stalePrepared, false, {
+      expectedGlobalsRevision: 2,
+    })
+    await act(async () => {
+      await whenGlobalsRead(stalePrepared, 2)
+    })
+
+    // Then revision 3's cache and mounted live state remain untouched
+    expect(
+      (await loadStoredOptions(GLOBAL_OPTIONS_OWNER)).find(
+        (row) => row.name === "g",
+      )?.options,
+    ).toEqual([{ value: "'V3'", label: "V3" }])
+    expect(providerState.listOptions.g?.options.map((o) => o.value)).toEqual([
+      "'V3'",
+    ])
+    expect(providerState.variables).toEqual([g3])
+    expect(providerActions.getDeclareEntries()).toEqual([
+      { name: "g", value: "'V3'" },
+    ])
+  })
+
+  it("marks freshness stale on cross-tab and UI edits while keeping a local apply_global_variables writer fresh", async () => {
+    // Given a mounted provider at revision 1 and freshness baselines for the writer, another chat, and MCP
+    await replaceNotebookGlobals([expression("g", "1")])
+    const quest = {
+      validateQuery: validate,
+      queryRaw,
+      abort: () => undefined,
+    } as unknown as Client
+    let providerState!: GlobalVariablesState
+    let providerActions!: GlobalVariablesActions
+    const Probe = () => {
+      providerState = useGlobalVariablesState()
+      providerActions = useGlobalVariablesActions()
+      return null
+    }
+    renderComponent(
+      React.createElement(
+        QuestContext.Provider,
+        {
+          value: { quest } as unknown as React.ContextType<typeof QuestContext>,
+        },
+        React.createElement(
+          GlobalVariablesProvider,
+          null,
+          React.createElement(Probe),
+        ),
+      ),
+    )
+    await waitFor(() => {
+      expect(providerActions.getStored().revision).toBe(1)
+      expect(providerState.variables).toEqual([expression("g", "1")])
+    })
+
+    const writerFreshness = createNotebookFreshness(
+      [[1, captureReadSeq(1)]],
+      "chat-writer",
+    )
+    const otherFreshness = createNotebookFreshness(
+      [[1, captureReadSeq(1)]],
+      "chat-other",
+    )
+    const mcpFreshness = createNotebookFreshness([[1, captureReadSeq(1)]])
+
+    // When a local apply_global_variables commits revision 2 and liveQuery observes it
+    // before whenGlobalsRead finishes
+    let releaseQueue!: () => void
+    const queueBarrier = new Promise<void>((resolve) => {
+      releaseQueue = resolve
+    })
+    void enqueueGlobalOptionsTask(() => queueBarrier)
+
+    const applyPromise = dispatchApplyGlobalVariables(
+      {
+        variables: [storedVariableToWire(expression("g", "2"))],
+        expected_revision: 1,
+        time_range: null,
+      },
+      validate,
+      () => DEFAULT_GRANTED,
+      undefined,
+      "chat-writer",
+    )
+
+    await waitFor(() => {
+      expect(providerState.variables).toEqual([expression("g", "2")])
+    })
+    expect(writerFreshness.assertFresh(1)).toBe("fresh")
+
+    await act(async () => {
+      releaseQueue()
+      const result = await applyPromise
+      expect(result.is_error).toBeFalsy()
+    })
+
+    // Then the writing chat remains fresh while other chats and MCP are invalidated
+    expect(writerFreshness.assertFresh(1)).toBe("fresh")
+    expect(otherFreshness.assertFresh(1)).toBe("not_fetched")
+    expect(mcpFreshness.assertFresh(1)).toBe("not_fetched")
+
+    // When another browser tab writes revision 3 directly to IndexedDB
+    writerFreshness.recordRead(1, captureReadSeq(1))
+    expect(writerFreshness.assertFresh(1)).toBe("fresh")
+    await act(async () => {
+      await replaceNotebookGlobals([expression("g", "3")], 2)
+    })
+    await waitFor(() => {
+      expect(providerState.variables).toEqual([expression("g", "3")])
+    })
+
+    // Then the cross-tab update marks notebook freshness as stale
+    expect(writerFreshness.assertFresh(1)).toBe("stale")
+
+    // And when the user edits a global through GlobalVariablesProvider.updateVariable
+    writerFreshness.recordRead(1, captureReadSeq(1))
+    expect(writerFreshness.assertFresh(1)).toBe("fresh")
+    await act(async () => {
+      const updated = await providerActions.updateVariable("g", (variable) =>
+        variable.kind === "expression" ? { ...variable, value: "4" } : variable,
+      )
+      expect(updated).toBe(true)
+    })
+
+    // Then the user edit also marks notebook freshness as stale
+    expect(writerFreshness.assertFresh(1)).toBe("stale")
+  })
 })

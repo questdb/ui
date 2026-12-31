@@ -196,7 +196,8 @@ export const keepNotebookListValues = async (
   bufferId: number,
   { global, notebook }: PreparedNotebookVariables,
   partial = false,
+  options: KeepListValuesOptions = {},
 ): Promise<void> => {
-  await keepListValues(GLOBAL_OPTIONS_OWNER, global, partial)
+  await keepListValues(GLOBAL_OPTIONS_OWNER, global, partial, options)
   await keepListValues(notebookOptionsOwner(bufferId), notebook, partial)
 }

@@ -1,6 +1,6 @@
 import { db } from "./db"
 import type { NotebookVariable } from "./notebook"
-import { refuse, type StoreOutcome } from "./storeChange"
+import { refuse, refuseIfStopped, type StoreOutcome } from "./storeChange"
 import type { PreparedVariables } from "../scenes/Editor/Notebook/variables/prepareVariables"
 
 export type NotebookGlobals = {
@@ -42,11 +42,13 @@ export const untilGlobalsHold = async (
 export const replaceNotebookGlobals = (
   variables: NotebookVariable[],
   expectedRevision?: number,
+  signal?: AbortSignal,
 ): Promise<number> =>
   db.transaction("rw", db.notebook_globals, async () => {
     const revision = revisionOf(await getNotebookGlobals())
     if (expectedRevision !== undefined && revision !== expectedRevision)
       refuse({ kind: "globals_changed" })
+    refuseIfStopped(signal)
     const nextRevision = revision + 1
     await db.notebook_globals.put({
       id: GLOBALS_ID,
@@ -56,13 +58,29 @@ export const replaceNotebookGlobals = (
     return nextRevision
   })
 
+const localGlobalRevisions = new Set<number>()
+
+export const noteLocalGlobalRevision = (revision: number): void => {
+  localGlobalRevisions.add(revision)
+}
+
+export const isLocalGlobalRevision = (revision: number): boolean =>
+  localGlobalRevisions.has(revision)
+
+export const clearLocalGlobalRevision = (revision: number): void => {
+  localGlobalRevisions.delete(revision)
+}
+
+type GlobalsReader = (
+  prepared?: PreparedVariables,
+  revision?: number,
+) => Promise<void>
+
 // What shows the stored globals. An agent's write waits until each of them has
 // it, so that a run right after uses the new values.
-const readers = new Set<(prepared?: PreparedVariables) => Promise<void>>()
+const readers = new Set<GlobalsReader>()
 
-export const registerGlobalsReader = (
-  read: (prepared?: PreparedVariables) => Promise<void>,
-) => {
+export const registerGlobalsReader = (read: GlobalsReader) => {
   readers.add(read)
   return () => {
     readers.delete(read)
@@ -71,6 +89,7 @@ export const registerGlobalsReader = (
 
 export const whenGlobalsRead = async (
   prepared?: PreparedVariables,
+  revision?: number,
 ): Promise<void> => {
-  await Promise.all([...readers].map((read) => read(prepared)))
+  await Promise.all([...readers].map((read) => read(prepared, revision)))
 }

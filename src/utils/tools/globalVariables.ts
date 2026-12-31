@@ -10,10 +10,13 @@ import {
 import { changedVariableNames } from "../../scenes/Editor/Notebook/variables/variableChanges"
 import { GLOBAL_OPTIONS_OWNER } from "../../store/notebookOptions"
 import {
+  clearLocalGlobalRevision,
   getNotebookGlobals,
+  noteLocalGlobalRevision,
   replaceNotebookGlobals,
   whenGlobalsRead,
 } from "../../store/notebookGlobals"
+import { signalGlobalVariablesMutation } from "../notebooks/notebookFreshness"
 import { normalizeVariables } from "../../scenes/Editor/Notebook/variables/normalizeVariables"
 import {
   describeGlobalNameConflict,
@@ -92,6 +95,7 @@ export const dispatchApplyGlobalVariables = async (
   validateSql: ((sql: string) => Promise<ValidateQueryResult>) | undefined,
   resolvePermissions: () => Permissions,
   signal?: AbortSignal,
+  localConversationId?: string,
 ): Promise<{ content: string; is_error?: boolean }> => {
   const { variables, expected_revision, time_range } = (input ?? {}) as Record<
     string,
@@ -153,13 +157,14 @@ export const dispatchApplyGlobalVariables = async (
     )
   }
   const timeRange = time_range ?? undefined
+  const changedNames = changedVariableNames(saved, next)
   const prepared = await prepareSharedVariables(
     {
       quest,
       signal: signal ?? new AbortController().signal,
       validateSql: validate,
       validateAll: true,
-      changed: changedVariableNames(saved, next),
+      changed: changedNames,
       force: new Set(),
     },
     next,
@@ -175,8 +180,8 @@ export const dispatchApplyGlobalVariables = async (
     if (canRead && !resolvePermissions().read)
       throw new NotebookToolError("validation", READ_DETAILS_WITHHELD)
     refuseIfStopped(signal)
-    revision = await replaceNotebookGlobals(next, expected_revision)
-  })
+    revision = await replaceNotebookGlobals(next, expected_revision, signal)
+  }, signal)
   if (lateConflict) return lateConflict
   if (outcome.kind === "globals_changed") return staleGlobals()
   if (outcome.kind === "full")
@@ -190,10 +195,20 @@ export const dispatchApplyGlobalVariables = async (
       "The shared variables could not be saved due to a browser storage error, and nothing was changed.",
     )
   if (outcome.kind !== "stored") throw new DOMException("Aborted", "AbortError")
-  await keepListValues(GLOBAL_OPTIONS_OWNER, prepared)
-  // The provider adopts the prepared values and notifies mounted notebooks.
-  // Headless runs resolve their own context.
-  await whenGlobalsRead(prepared)
+  noteLocalGlobalRevision(revision)
+  try {
+    if (changedNames.length > 0) {
+      signalGlobalVariablesMutation(localConversationId)
+    }
+    await keepListValues(GLOBAL_OPTIONS_OWNER, prepared, false, {
+      expectedGlobalsRevision: revision,
+    })
+    // The provider adopts the prepared values and notifies mounted notebooks.
+    // Headless runs resolve their own context.
+    await whenGlobalsRead(prepared, revision)
+  } finally {
+    clearLocalGlobalRevision(revision)
+  }
   return {
     content: JSON.stringify({
       applied: true,

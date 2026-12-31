@@ -13,9 +13,19 @@ import {
 // baseline: API models have their own per-turn reads, even if the user
 // switches models in one chat.
 let generation = 0
+let lastUserGlobalEditAt = 0
 const lastEditByWriter = new Map<number, Map<string | undefined, number>>()
+const lastGlobalEditByWriter = new Map<string | undefined, number>()
 
 export const notebookGeneration = (): number => generation
+
+export const signalUserGlobalVariablesEdit = (): void => {
+  lastUserGlobalEditAt = ++generation
+}
+
+export const signalGlobalVariablesMutation = (localWriter?: string): void => {
+  lastGlobalEditByWriter.set(localWriter, ++generation)
+}
 
 export const signalNotebookMutation = (
   bufferId: number,
@@ -37,10 +47,48 @@ const editedByOtherSince = (
   for (const [writer, at] of lastEditByWriter.get(bufferId) ?? []) {
     if (writer !== reader && at > since) return true
   }
+  for (const [writer, at] of lastGlobalEditByWriter) {
+    if (writer !== reader && at > since) return true
+  }
   return false
 }
 
-export class NotebookStateChangedError extends Error {}
+export type NotebookMutationBaseline = {
+  bufferId: number
+  seq: number
+  generation: number
+  writer: string | undefined
+}
+
+export const captureMutationBaseline = (
+  bufferId: number,
+  writer?: string,
+): NotebookMutationBaseline => ({
+  bufferId,
+  seq: getBufferActionSeq(bufferId),
+  generation,
+  writer,
+})
+
+export const mutationBaselineChange = (
+  baseline: NotebookMutationBaseline,
+): "user" | "other_writer" | null => {
+  if (getBufferActionSeq(baseline.bufferId) !== baseline.seq) {
+    return "user"
+  }
+  if (
+    editedByOtherSince(baseline.bufferId, baseline.writer, baseline.generation)
+  ) {
+    return "other_writer"
+  }
+  return null
+}
+
+export class NotebookStateChangedError extends Error {
+  constructor(readonly causeKind: "user" | "other_writer" = "user") {
+    super("Notebook state changed")
+  }
+}
 
 type FreshnessVerdict = "fresh" | "not_fetched" | "stale"
 
@@ -100,7 +148,10 @@ export const createNotebookFreshness = (
     assertFresh: (bufferId) => {
       const read = currentRead(bufferId)
       if (read === undefined) return "not_fetched"
-      return getBufferActionSeq(bufferId) === read.seq ? "fresh" : "stale"
+      return getBufferActionSeq(bufferId) === read.seq &&
+        lastUserGlobalEditAt <= read.at
+        ? "fresh"
+        : "stale"
     },
     generation: () => generation,
     reset: () => {

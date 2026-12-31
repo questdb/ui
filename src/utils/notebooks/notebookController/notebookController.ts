@@ -136,6 +136,7 @@ export type RunCellSummary = {
 export type NotebookMutateOptions = {
   initiator?: "user"
   signal?: AbortSignal
+  onMutated?: () => void
   // Gets the variable values that went into use with the change. The ones the
   // transition brought are replaced when they no longer fit what is stored.
   onStored?: (prepared: PreparedNotebookVariables) => void
@@ -551,6 +552,7 @@ export const createDexieNotebookController = (
     {
       initiator,
       signal: mutateSignal,
+      onMutated,
       onStored,
       validateVariables,
     }: NotebookMutateOptions = {},
@@ -570,6 +572,7 @@ export const createDexieNotebookController = (
         let before!: ViewParts
         let out!: NotebookTransitionResult<T>
         let values: PreparedNotebookVariables | undefined
+        let globalsRevision: number | undefined
         let prepare: (() => Promise<PreparedNotebookVariables>) | undefined
         // Another browser tab does not wait in this queue. The read and the
         // write are one transaction, so that nothing it stores in between is
@@ -581,7 +584,9 @@ export const createDexieNotebookController = (
           if (out.parts === before) return
           if (changesVariables(out.variables)) {
             const diff = out.variables
-            const { variables: globals } = await readStoredGlobals()
+            const storedGlobals = await readStoredGlobals()
+            const { variables: globals } = storedGlobals
+            globalsRevision = storedGlobals.revision
             values = preparedForSettings(
               prepared ?? out.preparedVariables,
               out.parts.settings,
@@ -621,8 +626,11 @@ export const createDexieNotebookController = (
           throw refusalError(bufferId, outcome, { isOpen: false })
         if (prepare) return { prepare }
         if (out.parts === before) return { result: out.result, changed: false }
+        onMutated?.()
         if (values) {
-          await keepNotebookListValues(bufferId, values)
+          await keepNotebookListValues(bufferId, values, false, {
+            expectedGlobalsRevision: globalsRevision,
+          })
           onStored?.(values)
         } else if (out.preparedVariables) {
           await keepFreshListValues(

@@ -16,10 +16,13 @@ import type {
   VariableOption,
 } from "../../../../../store/notebook"
 import {
+  clearLocalGlobalRevision,
   getNotebookGlobals,
+  isLocalGlobalRevision,
   registerGlobalsReader,
   replaceNotebookGlobals,
 } from "../../../../../store/notebookGlobals"
+import { signalUserGlobalVariablesEdit } from "../../../../../utils/notebooks/notebookFreshness"
 import {
   readStoredGlobals,
   type StoredGlobals,
@@ -189,6 +192,7 @@ export const GlobalVariablesProvider: React.FC<React.PropsWithChildren> = ({
   const noteStored = useCallback((next: StoredGlobals) => {
     if (next.revision >= (storedRef.current?.revision ?? 0))
       storedRef.current = next
+    clearLocalGlobalRevision(next.revision)
   }, [])
 
   const { listOptions, errors, waiting, live } = useVariableOptions({
@@ -262,9 +266,11 @@ export const GlobalVariablesProvider: React.FC<React.PropsWithChildren> = ({
       picksRef.current = [...picksRef.current, picked]
       live.changed(show())
 
+      let beforeVariables: NotebookVariable[] = []
       let next: StoredGlobals | undefined
       const outcome = await storeChange(async () => {
-        const merged = withPick((await readStoredGlobals()).variables, picked)
+        beforeVariables = (await readStoredGlobals()).variables
+        const merged = withPick(beforeVariables, picked)
         if (!merged) return refuse({ kind: "globals_changed" })
         next = {
           variables: merged,
@@ -272,7 +278,12 @@ export const GlobalVariablesProvider: React.FC<React.PropsWithChildren> = ({
         }
       })
       picksRef.current = picksRef.current.filter((other) => other !== picked)
-      if (outcome.kind === "stored" && next) noteStored(next)
+      if (outcome.kind === "stored" && next) {
+        noteStored(next)
+        if (changedVariableNames(beforeVariables, next.variables).length > 0) {
+          signalUserGlobalVariablesEdit()
+        }
+      }
       // What another tab or an agent stored just before came with it. If it is
       // not stored, the value from before the pick is back.
       const changed = show()
@@ -287,8 +298,13 @@ export const GlobalVariablesProvider: React.FC<React.PropsWithChildren> = ({
       const known = storedRef.current
       // The live query can still deliver what came before.
       if (known && next.revision <= known.revision) return
+      const isCrossTab =
+        known !== null &&
+        next.revision > known.revision &&
+        !isLocalGlobalRevision(next.revision)
       storedRef.current = next
       const changed = show()
+      if (isCrossTab && changed.length > 0) signalUserGlobalVariablesEdit()
       if (!known) live.update()
       else if (changed.length > 0) live.changed(changed)
     },
@@ -306,11 +322,17 @@ export const GlobalVariablesProvider: React.FC<React.PropsWithChildren> = ({
   // For an agent, which can run a cell before the live query answers.
   useEffect(
     () =>
-      registerGlobalsReader(async (prepared) => {
+      registerGlobalsReader(async (prepared, revision) => {
         const current = await readStoredGlobals().catch(() => null)
         if (!current) return
-        if (prepared) adoptVariables(current, prepared)
-        else receiveStored(current)
+        if (
+          prepared &&
+          (revision === undefined || current.revision === revision)
+        ) {
+          adoptVariables(current, prepared)
+        } else {
+          receiveStored(current)
+        }
       }),
     [adoptVariables, receiveStored],
   )

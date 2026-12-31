@@ -23,11 +23,13 @@ const buildToolStatuses = (): Record<string, AIOperationStatus> => ({
   get_questdb_documentation: AIOperationStatus.InvestigatingDocs,
   create_notebook: AIOperationStatus.BuildingNotebook,
   apply_notebook_state: AIOperationStatus.BuildingNotebook,
+  apply_global_variables: AIOperationStatus.UpdatingGlobalVariables,
   activate_notebook: AIOperationStatus.InspectingNotebook,
   list_cells: AIOperationStatus.InspectingNotebook,
   get_cell: AIOperationStatus.InspectingNotebook,
   get_notebook_state: AIOperationStatus.InspectingNotebook,
   get_cell_image: AIOperationStatus.InspectingNotebook,
+  get_global_variables: AIOperationStatus.InspectingNotebook,
   duplicate_notebook: AIOperationStatus.DuplicatingNotebook,
   archive_tab: AIOperationStatus.ClosingTab,
   restore_tab: AIOperationStatus.RestoringTab,
@@ -38,6 +40,7 @@ const buildToolStatuses = (): Record<string, AIOperationStatus> => ({
   duplicate_cell: AIOperationStatus.AddingCell,
   update_cell: AIOperationStatus.UpdatingCell,
   set_cell_name: AIOperationStatus.UpdatingCell,
+  set_cell_time_range: AIOperationStatus.UpdatingCell,
   delete_cell: AIOperationStatus.DeletingCell,
   run_cell: AIOperationStatus.RunningCell,
   move_cell_up: AIOperationStatus.ConfiguringLayout,
@@ -87,7 +90,12 @@ const REFUSALS_FOR_USER: [code: string, text: string][] = [
   ["STATE_STALE:", "Not done: the notebook changed in the meantime."],
   ["STATE_NOT_FETCHED:", "Not done: the notebook had not been read first."],
 ]
+const GLOBAL_VARIABLE_REFUSALS: Record<string, string> = {
+  state_stale: "Not done: global variables changed in the meantime.",
+  state_not_fetched: "Not done: global variables had not been read first.",
+}
 const RE_SYNC_INSTRUCTION = /\s*Call get_\w+ (?:to|first) [\s\S]*$/
+const TELL_USER_INSTRUCTION = /\s*Tell the user [\s\S]*$/
 const PERMISSION_LABELS: Record<string, string> = {
   grantSchemaAccess: "Schema access",
   read: "Read",
@@ -117,24 +125,45 @@ const permissionDenialForUser = (detail: string): string => {
     : "Not allowed: missing required permission."
 }
 
-const forUser = (detail: string): string => {
+const forUser = (
+  detail: string,
+  errorCode: string | undefined,
+  toolName: string | undefined,
+): string => {
   if (detail.startsWith("PERMISSION_DENIED:")) {
     return permissionDenialForUser(detail)
   }
-  return (
-    REFUSALS_FOR_USER.find(([code]) => detail.startsWith(code))?.[1] ??
-    detail.replace(RE_SYNC_INSTRUCTION, "")
-  )
+  const refusal = REFUSALS_FOR_USER.find(([code]) => detail.startsWith(code))
+  if (refusal) {
+    return refusal[1]
+  }
+  if (toolName === "apply_global_variables" && errorCode) {
+    const globalRefusal = ownValue(GLOBAL_VARIABLE_REFUSALS, errorCode)
+    if (globalRefusal) {
+      return globalRefusal
+    }
+    if (errorCode === "persist_failed") {
+      return detail
+        .replace(TELL_USER_INSTRUCTION, "")
+        .replace(RE_SYNC_INSTRUCTION, "")
+    }
+  }
+  return detail.replace(RE_SYNC_INSTRUCTION, "")
 }
 
 // The short reason a failed tool result gives, for the user. Tools return
 // either plain text or JSON with a message.
-export const toolErrorDetail = (content: string): string => {
+export const toolErrorDetail = (content: string, toolName?: string): string => {
   let detail = content.trim()
+  let errorCode: string | undefined
   try {
     const parsed: unknown = JSON.parse(detail)
     if (parsed && typeof parsed === "object") {
-      const { message, error, reason } = parsed as Record<string, unknown>
+      const { error_code, message, error, reason } = parsed as Record<
+        string,
+        unknown
+      >
+      if (typeof error_code === "string") errorCode = error_code
       const text = [message, error, reason].find(
         (value): value is string => typeof value === "string",
       )
@@ -143,7 +172,7 @@ export const toolErrorDetail = (content: string): string => {
   } catch {
     // Plain text
   }
-  detail = forUser(detail)
+  detail = forUser(detail, errorCode, toolName)
   return detail.length > ERROR_DETAIL_LIMIT
     ? `${detail.slice(0, ERROR_DETAIL_LIMIT - 1)}…`
     : detail

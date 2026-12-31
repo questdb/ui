@@ -114,17 +114,26 @@ const mountLive = (runCell?: NotebookController["runCell"]) => {
   const controller: NotebookController = {
     bufferId: BUFFER,
     kind: "live",
-    mutate: (transition) => {
+    mutate: (transition, options) => {
       try {
+        if (options?.signal?.aborted) {
+          return Promise.reject(new DOMException("Aborted", "AbortError"))
+        }
         const out = transition(state.parts)
-        state.parts = out.parts
+        if (out.parts !== state.parts) {
+          state.parts = out.parts
+          options?.onMutated?.()
+        }
         return Promise.resolve(out.result)
       } catch (error) {
         return Promise.reject(error)
       }
     },
-    mutateWithResultStatus: (transition) =>
-      controller.mutate((parts) => transition(parts, () => "unrequested")),
+    mutateWithResultStatus: (transition, options) =>
+      controller.mutate(
+        (parts) => transition(parts, () => "unrequested"),
+        options,
+      ),
     readView: () =>
       Promise.resolve({
         cells: state.parts.cells,
@@ -139,8 +148,9 @@ const mountLive = (runCell?: NotebookController["runCell"]) => {
           queryCount: 1,
           results: ["success"],
         })),
+    waitForVariableOptions: () => Promise.resolve([]),
     flushChartSnapshots: () => Promise.resolve(),
-  } as NotebookController
+  }
   registerController(controller)
   return {
     value: () => state.parts.cells[0].value,
@@ -527,7 +537,7 @@ it.each(tabRemovals)(
 )
 
 it.each([
-  ["lookup", false],
+  ["initial_read", false],
   ["transaction", false],
   ["preparing", false],
   ["committed", true],
@@ -542,15 +552,22 @@ it.each([
     await turn.run("get_notebook_state", "read", target)
     expect(resultOf(socket, "read")?.isError).toBe(false)
 
-    // When Stop precedes release of the initial or transaction lookup,
+    // When Stop precedes release of the initial or commit transaction lookup,
     // interrupts update's own read, or lands when the transaction commits
     const { getById, update } = bufferStore
+    let transactionalReads = 0
     vi.spyOn(bufferStore, "getById").mockImplementation((id) => {
       const tx = Dexie.currentTransaction
       const pending = getById(id)
-      if (id !== target.buffer_id) return pending
-      if (stage === "committed") tx?.on("complete", turn.stop)
-      if (stage !== (tx ? "transaction" : "lookup")) return pending
+      if (id !== target.buffer_id || !tx) return pending
+      transactionalReads += 1
+      if (stage === "committed" && transactionalReads === 1) {
+        tx.on("complete", turn.stop)
+      }
+      const shouldStop =
+        (stage === "initial_read" && transactionalReads === 1) ||
+        (stage === "transaction" && transactionalReads === 2)
+      if (!shouldStop) return pending
       return pending.then((row) => {
         turn.stop()
         return row
@@ -584,7 +601,7 @@ it.each([
     )
     if (interrupted) expect(resultOf(socket, "add")).toBeUndefined()
     else expect(resultOf(socket, "add")?.isError).toBe(false)
-    if (stage === "lookup" || stage === "transaction")
+    if (stage === "initial_read" || stage === "transaction")
       expect(write).not.toHaveBeenCalled()
     const row = await db.buffers.get(target.buffer_id)
     expect(row?.notebookViewState?.cells.map((c) => c.value)).toEqual(
@@ -593,6 +610,48 @@ it.each([
     expect(edit).toHaveBeenCalledTimes(saved ? 1 : 0)
   },
 )
+
+it("treats a turn stopped inside storeChange as aborted rather than persist_failed", async () => {
+  // Given an agent that has read a background notebook
+  const socket = await connectWithTab(backgroundNotebook)
+  const failedSteps: string[] = []
+  const turn = startStoppableTurn(socket, null, "conv-1", (_, args) => {
+    if (args?.failed !== undefined) failedSteps.push(args.failed)
+  })
+  const target = { buffer_id: backgroundNotebook.id }
+  await turn.run("get_notebook_state", "read", target)
+  expect(resultOf(socket, "read")?.isError).toBe(false)
+
+  // When Stop aborts the turn inside storeChange's transaction during update
+  const { update } = bufferStore
+  vi.spyOn(bufferStore, "update").mockImplementationOnce((...args) => {
+    const pending = update(...args)
+    turn.stop()
+    return pending
+  })
+  const dispatch = vi.mocked(dispatchMCPTool)
+  const nextResultIndex = dispatch.mock.calls.length
+  await turn.run("apply_notebook_state", "apply-stopped", {
+    ...target,
+    cells: [{ id: "note", type: "markdown", value: "Should not persist" }],
+  })
+  const payload = await (dispatch.mock.results[nextResultIndex]
+    ?.value as ReturnType<typeof dispatchMCPTool>)
+
+  // Then the tool reports a clean abort (not persist_failed) and leaves storage intact
+  expect(resultOf(socket, "apply-stopped")).toBeUndefined()
+  expect(payload.isError).toBe(true)
+  expect(payload.content[0].type).toBe("text")
+  const text = payload.content[0].type === "text" ? payload.content[0].text : ""
+  expect(text).not.toContain("persist_failed")
+  expect(text).not.toContain("local storage")
+  expect(JSON.parse(text.split("\n\n")[0])).toMatchObject({
+    error_code: "aborted",
+  })
+  expect(failedSteps).toEqual([])
+  const row = await db.buffers.get(target.buffer_id)
+  expect(row?.notebookViewState?.cells.map((c) => c.value)).toEqual(["Keep"])
+})
 
 it.each(
   bridgeTools

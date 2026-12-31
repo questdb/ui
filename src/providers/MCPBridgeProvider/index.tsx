@@ -332,7 +332,7 @@ export const MCPBridgeProvider: React.FC<{ children: React.ReactNode }> = ({
     useBridgeToolRunner(getDigest)
 
   const validateSql = useCallback(
-    (sql: string) => quest.validateQuery(sql),
+    (sql: string, signal?: AbortSignal) => quest.validateQuery(sql, signal),
     [quest],
   )
 

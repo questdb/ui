@@ -57,7 +57,7 @@ vi.mock("../../../providers/AIConversationProvider", () => ({
 }))
 vi.mock("../../../providers/AIStatusProvider", () => ({
   isBlockingAIStatus: () => false,
-  useAIStatus: () => ({ canUse: true, status: null }),
+  useAIStatus: () => ({ canUse: true, unavailableReason: null, status: null }),
 }))
 vi.mock("../../../modules/ConsoleEventTracker", () => ({ trackEvent: vi.fn() }))
 // The controls stand in by name; each has its own tests.

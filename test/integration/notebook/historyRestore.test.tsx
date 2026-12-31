@@ -5,6 +5,7 @@ import React from "react"
 import { act, fireEvent, waitFor } from "@testing-library/react"
 import { beforeEach, describe, expect, it, vi } from "vitest"
 import { EditorProvider, useEditor } from "../../../src/providers"
+import { AIConversationProvider } from "../../../src/providers/AIConversationProvider"
 import { Tabs } from "../../../src/scenes/Editor/Monaco/tabs"
 import { Notebook } from "../../../src/scenes/Editor/Notebook"
 import { NotebookWorkspaceBridge } from "../../../src/scenes/Editor/Notebook/NotebookWorkspaceBridge"
@@ -85,12 +86,10 @@ const probe: {
   editor: ReturnType<typeof useEditor> | null
   meta: MetaToolContext | null
 } = { editor: null, meta: null }
+const noDigest = () => null
 const Probe = () => {
   probe.editor = useEditor()
-  probe.meta = useBridgeToolRunner(
-    () => null,
-    () => null,
-  ).metaToolContext
+  probe.meta = useBridgeToolRunner(noDigest).metaToolContext
   return null
 }
 
@@ -108,10 +107,12 @@ const ActiveNotebook = () => {
 
 const Console = () => (
   <EditorProvider>
-    <NotebookWorkspaceBridge />
-    <Probe />
-    <Tabs />
-    <ActiveNotebook />
+    <AIConversationProvider>
+      <NotebookWorkspaceBridge />
+      <Probe />
+      <Tabs />
+      <ActiveNotebook />
+    </AIConversationProvider>
   </EditorProvider>
 )
 

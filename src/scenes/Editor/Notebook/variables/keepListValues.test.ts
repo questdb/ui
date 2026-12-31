@@ -7,7 +7,11 @@ import {
   notebookOptionsOwner,
 } from "../../../../store/notebookOptions"
 import { expressions } from "../../../../test/variables"
-import { keepFreshListValues, keepListValues } from "./keepListValues"
+import {
+  keepFreshListValues,
+  keepListValues,
+  keepNotebookListValues,
+} from "./keepListValues"
 import type { FetchedVariableOptions } from "./options/fetchVariableOptions"
 import { fetchedFromStored } from "./options/storedOptions"
 import type { PreparedVariables } from "./prepareVariables"
@@ -366,5 +370,76 @@ describe("keepListValues", () => {
     await keepFreshListValues(owner, prepared({}))
 
     expect(await kept(owner)).toEqual({ steady: steadyRow })
+  })
+
+  it("keepNotebookListValues skips stale global options while still writing local options", async () => {
+    // Given globals at revision 2 with cached options for @g
+    await db.notebook_globals.put({
+      id: "globals",
+      revision: 2,
+      variables: [],
+    })
+    const currentGlobal: FetchedVariableOptions = {
+      ...valuesOf("CURRENT"),
+      context: "ctx-2",
+      fetchedAt: 200,
+    }
+    const localValue: FetchedVariableOptions = {
+      ...valuesOf("LOCAL"),
+      context: "local-ctx",
+      fetchedAt: 150,
+    }
+    await keepListValues(GLOBAL_OPTIONS_OWNER, prepared({ g: currentGlobal }))
+
+    // When a stale revision-1 prepared pair is kept for buffer 1
+    await keepNotebookListValues(
+      1,
+      {
+        global: prepared({
+          g: { ...valuesOf("STALE"), context: "ctx-1", fetchedAt: 100 },
+        }),
+        notebook: prepared({ localVar: localValue }),
+      },
+      false,
+      { expectedGlobalsRevision: 1 },
+    )
+
+    // Then revision 2's global options stay intact while local options are stored
+    expect(await kept(GLOBAL_OPTIONS_OWNER)).toEqual({ g: currentGlobal })
+    expect(await kept(OWNER)).toEqual({ localVar: localValue })
+  })
+
+  it("keepNotebookListValues writes both global and local options when expectedGlobalsRevision matches", async () => {
+    // Given globals at revision 2 with older options for @g
+    await db.notebook_globals.put({
+      id: "globals",
+      revision: 2,
+      variables: [],
+    })
+    const freshGlobal: FetchedVariableOptions = {
+      ...valuesOf("FRESH"),
+      context: "ctx-2",
+      fetchedAt: 200,
+    }
+    const localValue: FetchedVariableOptions = {
+      ...valuesOf("LOCAL"),
+      context: "local-ctx",
+      fetchedAt: 200,
+    }
+
+    // When a matching revision-2 prepared pair is kept for buffer 1
+    await keepNotebookListValues(
+      1,
+      {
+        global: prepared({ g: freshGlobal }),
+        notebook: prepared({ localVar: localValue }),
+      },
+      false,
+      { expectedGlobalsRevision: 2 },
+    )
+
+    // Then both global and local options are stored
+    expect(await kept(GLOBAL_OPTIONS_OWNER)).toEqual({ g: freshGlobal })
+    expect(await kept(OWNER)).toEqual({ localVar: localValue })
   })
 })

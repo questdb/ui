@@ -31,6 +31,7 @@ import {
   type StoredGlobals,
 } from "../../../../utils/notebooks/notebookVariableOptions"
 import {
+  noteLocalGlobalRevision,
   replaceNotebookGlobals,
   requireGlobalsRevision,
 } from "../../../../store/notebookGlobals"
@@ -41,7 +42,10 @@ import {
 } from "../../../../utils/notebooks/notebookAIBridge"
 import { trackEvent } from "../../../../modules/ConsoleEventTracker"
 import { ConsoleEvent } from "../../../../modules/ConsoleEventTracker/events"
-import { NotebookStateChangedError } from "../../../../utils/notebooks/notebookFreshness"
+import {
+  NotebookStateChangedError,
+  signalUserGlobalVariablesEdit,
+} from "../../../../utils/notebooks/notebookFreshness"
 import { refusalError } from "../../../../utils/notebooks/refusalError"
 import type {
   NotebookTransitionResult,
@@ -656,6 +660,7 @@ export const useNotebookVariableUpdates = ({
             return values.notebook
           },
           store: async (prepared, signal) => {
+            let globalsChanged = false
             const first = async () => {
               refuseIfStopped(signal)
               if (!dialog?.globalVariables)
@@ -668,6 +673,8 @@ export const useNotebookVariableUpdates = ({
                 others: NotebookVariable[],
               ) => variables.filter(({ name }) => !findVariable(others, name))
               const { variables: before } = await readStoredGlobals()
+              globalsChanged =
+                changedVariableNames(before, shared.variables).length > 0
               await removeLocalVariables(
                 without(shared.variables, before).map(({ name }) => name),
                 writesLocal && overriddenHere.size === 0 ? bufferId : undefined,
@@ -682,10 +689,15 @@ export const useNotebookVariableUpdates = ({
               shared.revision = await replaceNotebookGlobals(
                 shared.variables,
                 expectedRevision,
+                signal,
               )
             }
             const outcome = await update.store(prepared, signal, first)
             if (outcome.kind === "stored") {
+              if (dialog?.globalVariables) {
+                noteLocalGlobalRevision(shared.revision)
+                if (globalsChanged) signalUserGlobalVariablesEdit()
+              }
               globals.noteStored(shared)
               if (
                 dialog?.globalVariables ||
@@ -745,7 +757,12 @@ export const useNotebookVariableUpdates = ({
   const applyAgentTransition = useCallback(
     async <T>(
       transition: (parts: ViewParts) => NotebookTransitionResult<T>,
-      { signal, onStored, validateVariables }: NotebookMutateOptions = {},
+      {
+        signal,
+        onMutated,
+        onStored,
+        validateVariables,
+      }: NotebookMutateOptions = {},
     ): Promise<T> => {
       const readParts = () => ({ ...readDocument(), cells: cellsRef.current })
       const actionSeq = getBufferActionSeq(bufferId)
@@ -755,6 +772,7 @@ export const useNotebookVariableUpdates = ({
       const preview = transition(start)
       const setsVariables = changesVariables(preview.variables)
       let out = preview
+      let beforeCommit = start
       const store = (
         stop: AbortSignal | undefined,
         first?: () => Promise<void>,
@@ -762,6 +780,7 @@ export const useNotebookVariableUpdates = ({
         storeDocument(
           () => {
             const before = readParts()
+            beforeCommit = before
             out = transition(before)
             refuseIfStopped(stop)
             // It waited for the server, or for earlier writes. What the user
@@ -787,7 +806,14 @@ export const useNotebookVariableUpdates = ({
                   },
             )
           },
-          { byAgent: true, first, onAccepted: () => publishTransition(out) },
+          {
+            byAgent: true,
+            first,
+            onAccepted: () => {
+              publishTransition(out)
+              if (out.parts !== beforeCommit) onMutated?.()
+            },
+          },
         )
 
       const { preparedVariables } = preview
@@ -936,8 +962,10 @@ export const useNotebookVariableUpdates = ({
             expectedGlobalsRevision,
           }),
         },
-        store: (_prepared, _signal, first) =>
-          writesLocal ? storeSettings(() => edited, first) : storeChange(first),
+        store: (_prepared, stop, first) =>
+          writesLocal
+            ? storeSettings(() => edited, first)
+            : storeChange(first, stop),
         ...((writesLocal || overriddenHere.size > 0) && {
           onCommit: () =>
             publishSettings(

@@ -37,7 +37,7 @@ const SCHEMA_ACCESS_DENY_MARKER = "requires the 'grantSchemaAccess' permission"
 const WRITE_SQL_DENY_MARKER = "(write operation)"
 const DRAW_WRITE_DENY_PREFIX = "Cannot draw a write query"
 const CLASSIFY_FAILED_DENY_PREFIX = "Cannot classify cell SQL"
-const DIGEST_SEPARATOR = "\n\n<since_last_check>"
+const BLOCK_SEPARATOR = "\n\n"
 
 const firstText = (result: McpToolResultLike): string => {
   for (const item of result.content) {
@@ -48,7 +48,7 @@ const firstText = (result: McpToolResultLike): string => {
 
 const jsonFreshnessReason = (text: string): McpDeniedReasonCode | undefined => {
   if (!text.startsWith("{")) return undefined
-  const body = text.split(DIGEST_SEPARATOR, 1)[0]
+  const body = text.split(BLOCK_SEPARATOR, 1)[0]
   try {
     const parsed = JSON.parse(body) as { error_code?: unknown }
     if (parsed.error_code === "state_stale") return "stale"

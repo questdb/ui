@@ -46,7 +46,6 @@ import {
   parseDocItems,
   DocCategory,
 } from "../questdbDocsRetrieval"
-import { getBufferActionSeq } from "../notebooks/notebookAIBridge"
 import { NotebookToolError } from "../notebooks/notebookToolError"
 import { requireCellIn } from "../notebooks/notebookDexieView"
 import type {
@@ -157,11 +156,14 @@ import {
 } from "../notebooks/notebookToolMessages"
 import { toolArgumentsError } from "./toolArguments"
 import {
+  captureMutationBaseline,
   captureReadSeq,
+  mutationBaselineChange,
   notebookGeneration,
   NotebookStateChangedError,
   recordNotebookCreation,
   signalNotebookMutation,
+  type NotebookMutationBaseline,
 } from "../notebooks/notebookFreshness"
 import {
   withBoundNotebook,
@@ -224,16 +226,12 @@ import {
 // identically on both routes.
 class DuplicateSourceChangedError extends Error {}
 
-const requireUnchangedSince = (
-  bufferId: number,
-  expectedActionSeq: number | undefined,
+const requireBaselineUnchanged = (
+  baseline: NotebookMutationBaseline | undefined,
 ): void => {
-  if (
-    expectedActionSeq !== undefined &&
-    getBufferActionSeq(bufferId) !== expectedActionSeq
-  ) {
-    throw new NotebookStateChangedError()
-  }
+  if (!baseline) return
+  const change = mutationBaselineChange(baseline)
+  if (change) throw new NotebookStateChangedError(change)
 }
 
 // Opening a notebook does not wait for a slow list query: its cells do.
@@ -289,44 +287,78 @@ const openedListValues = async (
   )
 }
 
-const commitTransition = <T>(
+const commitTransition = async <T>(
   bufferId: number,
   transition: (parts: ViewParts) => NotebookTransitionResult<T>,
   signal?: AbortSignal,
-  expectedActionSeq?: number,
-): Promise<T> =>
-  withBoundNotebook(
+  mutationBaseline?: NotebookMutationBaseline,
+  onMutated?: () => void,
+): Promise<T> => {
+  let mutated = false
+  const markMutated = () => {
+    if (mutated) return
+    mutated = true
+    onMutated?.()
+  }
+  let changed = false
+  const result = await withBoundNotebook(
     bufferId,
     (ctrl) => {
-      requireUnchangedSince(bufferId, expectedActionSeq)
+      changed = false
+      requireBaselineUnchanged(mutationBaseline)
       return ctrl.mutate(
-        (parts) => ({ ...transition(parts), clearUndoHistory: true }),
-        { signal },
+        (parts) => {
+          requireBaselineUnchanged(mutationBaseline)
+          const out = transition(parts)
+          changed = out.parts !== parts
+          return out.parts === parts ? out : { ...out, clearUndoHistory: true }
+        },
+        { signal, onMutated: markMutated },
       )
     },
     signal,
   )
+  if (changed) markMutated()
+  return result
+}
 
-const commitTransitionWithResultStatus = <T>(
+const commitTransitionWithResultStatus = async <T>(
   bufferId: number,
   transition: (
     parts: ViewParts,
     resultStatusOf: CellResultStatusReader,
   ) => NotebookTransitionResult<T>,
   signal?: AbortSignal,
-): Promise<T> =>
-  withBoundNotebook(
+  mutationBaseline?: NotebookMutationBaseline,
+  onMutated?: () => void,
+): Promise<T> => {
+  let mutated = false
+  const markMutated = () => {
+    if (mutated) return
+    mutated = true
+    onMutated?.()
+  }
+  let changed = false
+  const result = await withBoundNotebook(
     bufferId,
-    (ctrl) =>
-      ctrl.mutateWithResultStatus(
-        (parts, resultStatusOf) => ({
-          ...transition(parts, resultStatusOf),
-          clearUndoHistory: true,
-        }),
-        { signal },
-      ),
+    (ctrl) => {
+      changed = false
+      requireBaselineUnchanged(mutationBaseline)
+      return ctrl.mutateWithResultStatus(
+        (parts, resultStatusOf) => {
+          requireBaselineUnchanged(mutationBaseline)
+          const out = transition(parts, resultStatusOf)
+          changed = out.parts !== parts
+          return out.parts === parts ? out : { ...out, clearUndoHistory: true }
+        },
+        { signal, onMutated: markMutated },
+      )
+    },
     signal,
   )
+  if (changed) markMutated()
+  return result
+}
 
 // Reads the bound notebook's cells without moving the user's tab.
 const readCells = (
@@ -360,7 +392,7 @@ const routeNotebookResponse = async <T>(
     return { content: JSON.stringify(result ?? { ok: true }) }
   } catch (e) {
     if (e instanceof NotebookStateChangedError) {
-      return staleNotebookResult()
+      return staleNotebookResult(e.causeKind)
     }
     if (e instanceof NotebookToolError) {
       return notebookToolErrorResult(e, canRead)
@@ -540,45 +572,48 @@ const dispatchToolInner = async (
   modelToolsClient: ModelToolsClient,
   setStatus: StatusCallback,
   resolvePermissions: () => Permissions,
-  rawValidateSql: (sql: string) => Promise<ValidateQueryResult>,
+  rawValidateSql: (
+    sql: string,
+    signal?: AbortSignal,
+  ) => Promise<ValidateQueryResult>,
   signal?: AbortSignal,
   toolContext?: ToolExecutionContext,
   onCommitted: (bufferId: number) => void = () => undefined,
+  localConversationId?: string,
 ): Promise<ToolOutcome> => {
   const perms = resolvePermissions()
-  // A committed edit counts at once, even if the tool then fails, as
-  // add_cell does when its run is stopped after the cell is added.
-  const runTransition = async <T>(
+  const targetBufferId = notebookBufferIdOf(input)
+  const mutationBaseline =
+    requiresFreshNotebookRead(toolName) &&
+    !createsNotebook(toolName) &&
+    targetBufferId !== null
+      ? captureMutationBaseline(targetBufferId, localConversationId)
+      : undefined
+  // A committed edit counts at once via onMutated, even if the tool then fails,
+  // as add_cell does when its run is stopped after the cell is added.
+  const runTransition = <T>(
     bufferId: number,
     transition: (parts: ViewParts) => NotebookTransitionResult<T>,
     signal?: AbortSignal,
-    expectedActionSeq?: number,
-  ): Promise<T> => {
-    const result = await commitTransition(
-      bufferId,
-      transition,
-      signal,
-      expectedActionSeq,
+  ): Promise<T> =>
+    commitTransition(bufferId, transition, signal, mutationBaseline, () =>
+      onCommitted(bufferId),
     )
-    onCommitted(bufferId)
-    return result
-  }
-  const runTransitionWithResultStatus = async <T>(
+  const runTransitionWithResultStatus = <T>(
     bufferId: number,
     transition: (
       parts: ViewParts,
       resultStatusOf: CellResultStatusReader,
     ) => NotebookTransitionResult<T>,
     signal?: AbortSignal,
-  ): Promise<T> => {
-    const result = await commitTransitionWithResultStatus(
+  ): Promise<T> =>
+    commitTransitionWithResultStatus(
       bufferId,
       transition,
       signal,
+      mutationBaseline,
+      () => onCommitted(bufferId),
     )
-    onCommitted(bufferId)
-    return result
-  }
   const requireCurrentRead = () => {
     if (perms.read && !resolvePermissions().read) {
       throw new NotebookToolError("validation", diagnosticForAgent(false, ""))
@@ -596,7 +631,9 @@ const dispatchToolInner = async (
     }
   }
   const validateSql = (sql: string) =>
-    validateRequest(() => rawValidateSql(sql))
+    validateRequest(() =>
+      signal ? rawValidateSql(sql, signal) : rawValidateSql(sql),
+    )
   const runCell = async (
     bufferId: number,
     cellId: string,
@@ -667,6 +704,7 @@ const dispatchToolInner = async (
           validateSql,
           resolvePermissions,
           signal,
+          localConversationId,
         )
       case "suggest_query": {
         const query = (input as { query: string })?.query
@@ -763,7 +801,9 @@ const dispatchToolInner = async (
         const step = { content: formatSqlForStatus(query) }
         setStatus(AIOperationStatus.ValidatingQuery, step)
         const result = await validateRequest(() =>
-          modelToolsClient.validateQuery(query),
+          signal
+            ? modelToolsClient.validateQuery(query, signal)
+            : modelToolsClient.validateQuery(query),
         )
         if (result.valid)
           return { content: JSON.stringify({ valid: true }, null, 2) }
@@ -1088,9 +1128,6 @@ const dispatchToolInner = async (
             value: string
           }) || {}
         setStatus(AIOperationStatus.UpdatingCell, { cellId: cell_id })
-        const updateBaseline =
-          toolContext?.notebookFreshness?.getReadSeq(buffer_id) ??
-          getBufferActionSeq(buffer_id)
         const current = (await readCells(buffer_id, signal)).find(
           (c) => c.id === cell_id,
         )
@@ -1100,10 +1137,13 @@ const dispatchToolInner = async (
             return { content: decision.reason, is_error: true }
           }
         }
-        // The read above awaits a round-trip; re-check the baseline so a user
-        // edit landing mid-probe still rejects.
-        if (getBufferActionSeq(buffer_id) !== updateBaseline) {
-          return staleNotebookResult()
+        // The read above awaits a round-trip; re-check the baseline so an edit
+        // landing mid-probe still rejects.
+        const baselineChange = mutationBaseline
+          ? mutationBaselineChange(mutationBaseline)
+          : null
+        if (baselineChange) {
+          return staleNotebookResult(baselineChange)
         }
         return routeNotebookTool(() =>
           runTransition(
@@ -1155,7 +1195,6 @@ const dispatchToolInner = async (
           (input as { buffer_id: number; cell_id: string }) || {}
         setStatus(AIOperationStatus.AddingCell, { cellId: cell_id })
         return routeNotebookTool(async () => {
-          const seqBeforeRead = captureReadSeq(buffer_id)
           const { cells, controller } = await withBoundNotebookReadOnly(
             buffer_id,
             (view, ctrl) =>
@@ -1201,7 +1240,6 @@ const dispatchToolInner = async (
                 return duplicateCellTransition(parts, buffer_id, cell_id, newId)
               },
               signal,
-              seqBeforeRead,
             )
 
           try {
@@ -1352,7 +1390,6 @@ const dispatchToolInner = async (
             mode: CellMode
           }) || {}
         setStatus(AIOperationStatus.ConfiguringLayout, { cellId: cell_id })
-        const modeBaseline = getBufferActionSeq(buffer_id)
         if (mode === "draw") {
           const modeCell = (await readCells(buffer_id, signal)).find(
             (c) => c.id === cell_id,
@@ -1378,7 +1415,6 @@ const dispatchToolInner = async (
             buffer_id,
             (parts) => setCellModeTransition(parts, buffer_id, cell_id, mode),
             signal,
-            modeBaseline,
           ),
         )
       }
@@ -1407,7 +1443,6 @@ const dispatchToolInner = async (
             right_axis?: ToolValueAxis | null
           } & ToolChartOptions) || {}
         setStatus(AIOperationStatus.ConfiguringChart, { cellId: cell_id })
-        const chartBaseline = getBufferActionSeq(buffer_id)
         // Patch: top-level null = preserve; a non-null queries array replaces
         // all per-query configs (queries:[] clears them, back to inference).
         const patch: Partial<ChartConfig> = {}
@@ -1482,7 +1517,6 @@ const dispatchToolInner = async (
                 }),
               }),
             signal,
-            chartBaseline,
           )
           if (
             queries?.some(
@@ -1500,7 +1534,6 @@ const dispatchToolInner = async (
             visual?: VisualWire | null
           }) || {}
         setStatus(AIOperationStatus.ConfiguringChart, { cellId: cell_id })
-        const baseline = getBufferActionSeq(buffer_id)
         let parsed: ReturnType<typeof parseVisual> | undefined
         try {
           parsed = visual
@@ -1542,7 +1575,6 @@ const dispatchToolInner = async (
               })
             },
             signal,
-            baseline,
           )
           return {
             ok: true,
@@ -1567,7 +1599,6 @@ const dispatchToolInner = async (
             option_json?: string | null
           }) || {}
         setStatus(AIOperationStatus.ConfiguringChart, { cellId: cell_id })
-        const baseline = getBufferActionSeq(buffer_id)
         let option: Record<string, unknown> | undefined
         try {
           option = option_json
@@ -1598,7 +1629,6 @@ const dispatchToolInner = async (
                 ...(option ? { visual: undefined } : {}),
               }),
             signal,
-            baseline,
           )
           return {
             ok: true,
@@ -1624,7 +1654,6 @@ const dispatchToolInner = async (
             formats?: FormatWire[] | null
           }) || {}
         setStatus(AIOperationStatus.ConfiguringHighlight, { cellId: cell_id })
-        const baseline = getBufferActionSeq(buffer_id)
         const patch: Parameters<typeof setCellDashboardTransition>[3] = {}
         try {
           if (formats != null) {
@@ -1641,7 +1670,6 @@ const dispatchToolInner = async (
             (parts) =>
               setCellDashboardTransition(parts, buffer_id, cell_id, patch),
             signal,
-            baseline,
           ).then(() => ({ ok: true })),
         )
       }
@@ -1653,7 +1681,6 @@ const dispatchToolInner = async (
             click?: InteractionsWire["click"]
           }) || {}
         setStatus(AIOperationStatus.ConfiguringChart, { cellId: cell_id })
-        const baseline = getBufferActionSeq(buffer_id)
         let interactions: ReturnType<typeof parseInteractions>
         try {
           interactions = parseInteractions({ click }, "interactions")
@@ -1697,7 +1724,6 @@ const dispatchToolInner = async (
               })
             },
             signal,
-            baseline,
           )
           return {
             ok: true,
@@ -1718,7 +1744,6 @@ const dispatchToolInner = async (
             zoom?: boolean | null
           }) || {}
         setStatus(AIOperationStatus.ConfiguringLayout)
-        const baseline = getBufferActionSeq(buffer_id)
         const sync = parseChartSync({ crosshair, zoom })
         return routeNotebookTool(() =>
           runTransition(
@@ -1729,7 +1754,6 @@ const dispatchToolInner = async (
                   sync.crosshair === "off" && !sync.zoom ? undefined : sync,
               }),
             signal,
-            baseline,
           ).then(() => ({ ok: true })),
         )
       }
@@ -1741,7 +1765,6 @@ const dispatchToolInner = async (
             highlight_config?: HighlightConfigWire | null
           }) || {}
         setStatus(AIOperationStatus.ConfiguringHighlight, { cellId: cell_id })
-        const highlightBaseline = getBufferActionSeq(buffer_id)
         if (highlight_config && wireUsesPatterns(highlight_config)) {
           await loadRe2()
         }
@@ -1776,7 +1799,6 @@ const dispatchToolInner = async (
               )
             },
             signal,
-            highlightBaseline,
           )
           return {
             ok: true,
@@ -1821,7 +1843,6 @@ const dispatchToolInner = async (
           return validationErrorResult(`time_shift: ${TIME_SHIFT_ERROR}`)
         }
         setStatus(AIOperationStatus.UpdatingCell, { cellId: cell_id })
-        const timeBaseline = getBufferActionSeq(buffer_id)
         return routeNotebookTool(() =>
           runTransition(
             buffer_id,
@@ -1863,7 +1884,6 @@ const dispatchToolInner = async (
               })
             },
             signal,
-            timeBaseline,
           ),
         )
       }
@@ -1930,15 +1950,17 @@ const dispatchToolInner = async (
         )
       }
       case "apply_notebook_state": {
+        const bufferId = (input as { buffer_id: number }).buffer_id
         return await dispatchApplyNotebookState(
           input,
           setStatus,
           perms,
           validateSql,
           signal,
-          toolContext,
           resolvePermissions,
           onCommitted,
+          mutationBaseline ??
+            captureMutationBaseline(bufferId, localConversationId),
         )
       }
 
@@ -1965,17 +1987,11 @@ const dispatchToolInner = async (
             is_error: true,
           }
         }
-        const baseline =
-          toolContext?.notebookFreshness?.getReadSeq(buffer_id) ??
-          captureReadSeq(buffer_id)
         setStatus(AIOperationStatus.ConfiguringLayout)
         return routeNotebookTool(async () => {
           const changed = await runTransition(
             buffer_id,
-            (parts) => {
-              requireUnchangedSince(buffer_id, baseline)
-              return setNotebookModeTransition(parts, mode)
-            },
+            (parts) => setNotebookModeTransition(parts, mode),
             signal,
           )
           if (changed) {
@@ -2017,7 +2033,9 @@ const dispatchToolInner = async (
   }
 }
 
-const failedStep = (content: string) => ({ failed: toolErrorDetail(content) })
+const failedStep = (content: string, toolName?: string) => ({
+  failed: toolErrorDetail(content, toolName),
+})
 
 // A gate can refuse the call before its handler shows a step, including
 // the MCP notebook freshness check that runs before dispatchTool.
@@ -2030,7 +2048,7 @@ export const reportToolRefusal = (
   const status = toolStatusOf(toolName)
   if (!status) return
   setStatus(status, { callId })
-  setStatus(status, { callId, ...failedStep(content) })
+  setStatus(status, { callId, ...failedStep(content, toolName) })
 }
 
 /**
@@ -2044,7 +2062,10 @@ export const dispatchTool = async (
   client: ModelToolsClient,
   setStatus: StatusCallback,
   permsOrResolver: Permissions | (() => Permissions),
-  validateSql: (sql: string) => Promise<ValidateQueryResult>,
+  validateSql: (
+    sql: string,
+    signal?: AbortSignal,
+  ) => Promise<ValidateQueryResult>,
   signal?: AbortSignal,
   toolContext?: ToolExecutionContext,
   localConversationId?: string,
@@ -2120,6 +2141,7 @@ export const dispatchTool = async (
       signal,
       toolContext,
       onCommitted,
+      localConversationId,
     )
   } finally {
     signal?.removeEventListener("abort", closeCutOffStep)
@@ -2140,7 +2162,7 @@ export const dispatchTool = async (
       reportToolRefusal(toolName, stepReason, setStatus, callId)
       return out
     }
-    outcome = failedStep(stepReason)
+    outcome = failedStep(stepReason, toolName)
   }
   if (shown.current) {
     setStatus(shown.current.status, { ...shown.current.args, ...outcome })

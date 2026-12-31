@@ -1224,7 +1224,7 @@ Cypress.Commands.add("connectMcpBridge", () => {
     expect(win.__mcpFakeWS.framesOfType("hello")).not.to.be.empty
   })
   cy.window().then((win) => win.__mcpFakeWS.helloAck())
-  cy.getByDataHook("mcp-status-pill").should("contain", "MCP connected")
+  cy.getByDataHook("mcp-status-pill").should("contain", "Agent connected")
 })
 
 Cypress.Commands.add("callMcpTool", (name, args) => {

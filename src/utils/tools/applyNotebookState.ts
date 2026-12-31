@@ -26,10 +26,7 @@ import {
 import type { StatusCallback } from "../ai/aiAssistant"
 import type { RunCancellation } from "../../scenes/Editor/Notebook/runCancellation"
 import { AIOperationStatus } from "../../providers/AIStatusProvider"
-import {
-  getAgentQuest,
-  getBufferActionSeq,
-} from "../notebooks/notebookAIBridge"
+import { getAgentQuest } from "../notebooks/notebookAIBridge"
 import { NotebookToolError } from "../notebooks/notebookToolError"
 import {
   applyNotebookStateTransition,
@@ -92,7 +89,6 @@ import {
   variableReferences,
 } from "../../scenes/Editor/Notebook/variables/references"
 import type { VariableValuesEntry } from "../../scenes/Editor/Notebook/variables/options/fetchVariableOptions"
-import type { ToolExecutionContext } from "../ai/shared"
 import {
   cellRunFailure,
   cellRunOutcome,
@@ -139,14 +135,15 @@ import {
   validationErrorResult,
 } from "../notebooks/notebookToolMessages"
 import {
-  captureReadSeq,
+  mutationBaselineChange,
   NotebookStateChangedError,
+  type NotebookMutationBaseline,
 } from "../notebooks/notebookFreshness"
 
 type ToolResult = { content: string; is_error?: boolean }
 
 const isAbortError = (e: unknown): boolean =>
-  e instanceof Error && e.name === "AbortError"
+  (e instanceof Error || e instanceof DOMException) && e.name === "AbortError"
 
 const appliedPayload = (
   { applied, resultsCleared }: AppliedNotebookState,
@@ -389,9 +386,9 @@ export const dispatchApplyNotebookState = async (
   perms: Permissions,
   validateSql: (sql: string) => Promise<ValidateQueryResult>,
   signal: AbortSignal | undefined,
-  toolContext: ToolExecutionContext | undefined,
   resolvePermissions: () => Permissions,
   onCommitted: (bufferId: number) => void,
+  mutationBaseline: NotebookMutationBaseline,
 ): Promise<{ content: string; is_error?: boolean }> => {
   const {
     buffer_id,
@@ -444,12 +441,6 @@ export const dispatchApplyNotebookState = async (
       }>
       chart_sync?: { crosshair?: string | null; zoom?: boolean | null } | null
     }) || {}
-  // The MCP freshness gate is checked once before dispatch, but the
-  // per-variable/per-cell validation below awaits server round-trips.
-  // Pin this request's baseline and re-check before the destructive commit.
-  const staleBaseline =
-    toolContext?.notebookFreshness?.getReadSeq(buffer_id) ??
-    captureReadSeq(buffer_id)
   setStatus(AIOperationStatus.BuildingNotebook)
   if (notebook_mode != null && !isNotebookMode(notebook_mode))
     return validationErrorResult(
@@ -904,38 +895,59 @@ export const dispatchApplyNotebookState = async (
   if (signal?.aborted) {
     return abortedResult("notebook state was not applied.")
   }
-  if (getBufferActionSeq(buffer_id) !== staleBaseline) {
-    return applyStaleNotebookResult(buffer_id)
+  const baselineChange = mutationBaselineChange(mutationBaseline)
+  if (baselineChange) {
+    return applyStaleNotebookResult(buffer_id, baselineChange)
   }
   let committed: AppliedNotebookState | undefined
   let modeBefore: NotebookMode | undefined
+  let mutated = false
+  const markMutated = () => {
+    if (mutated) return
+    mutated = true
+    onCommitted(buffer_id)
+  }
+  let changed = false
   try {
     committed = await withBoundNotebook(
       buffer_id,
-      (ctrl) =>
-        ctrl.mutateWithResultStatus(
+      (ctrl) => {
+        changed = false
+        const preChange = mutationBaselineChange(mutationBaseline)
+        if (preChange) {
+          throw new NotebookStateChangedError(preChange)
+        }
+        return ctrl.mutateWithResultStatus(
           (parts, resultStatusOf) => {
             // Controller binding or the buffer queue can yield after the check above.
-            if (getBufferActionSeq(buffer_id) !== staleBaseline) {
-              throw new NotebookStateChangedError()
+            const change = mutationBaselineChange(mutationBaseline)
+            if (change) {
+              throw new NotebookStateChangedError(change)
             }
             modeBefore = parts.notebookMode
+            const out = applyNotebookStateTransition(
+              parts,
+              requestFor(parts),
+              resultStatusOf,
+            )
+            changed = out.parts !== parts
             return {
-              ...applyNotebookStateTransition(
-                parts,
-                requestFor(parts),
-                resultStatusOf,
-              ),
+              ...out,
               preparedVariables,
               clearUndoHistory: true,
             }
           },
           {
             signal,
+            onMutated: markMutated,
             onStored: (stored) => {
               preparedVariables = stored
             },
             validateVariables: (prepared) => {
+              const change = mutationBaselineChange(mutationBaseline)
+              if (change) {
+                throw new NotebookStateChangedError(change)
+              }
               const problem = findInvalidGivenVariable(
                 latestGiven,
                 prepared,
@@ -948,10 +960,11 @@ export const dispatchApplyNotebookState = async (
                 )
             },
           },
-        ),
+        )
+      },
       signal,
     )
-    onCommitted(buffer_id)
+    if (changed) markMutated()
     if (request.notebookMode && request.notebookMode !== modeBefore) {
       void trackEvent(ConsoleEvent.NOTEBOOK_MODE_CHANGE, {
         notebookId: buffer_id,
@@ -1036,7 +1049,7 @@ export const dispatchApplyNotebookState = async (
     }
   } catch (e) {
     if (e instanceof NotebookStateChangedError) {
-      return applyStaleNotebookResult(buffer_id)
+      return applyStaleNotebookResult(buffer_id, e.causeKind)
     }
     // Once withBoundNotebook resolved the mutation is durably committed, so an
     // abort during the post-apply read/auto-run must report the state as applied
