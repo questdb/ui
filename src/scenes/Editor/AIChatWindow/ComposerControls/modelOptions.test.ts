@@ -399,6 +399,21 @@ describe("effortControlFor", () => {
       },
     ],
     [
+      "an on-request connect-restart message when the agent needs a connect restart",
+      {
+        ...agent,
+        state: "error" as const,
+        needsConnectRestart: true,
+        config: null,
+      },
+      {
+        choices: [],
+        onRequest: true,
+        pendingText:
+          "Pi is unavailable. Restart the connect command, then set the effort.",
+      },
+    ],
+    [
       "the levels of its own model when a new chat's effort is null",
       { ...agent, config: unknownEffort },
       { choices: levels },

@@ -204,6 +204,7 @@ type View = Pick<
   | "succeeded"
   | "agentStarting"
   | "agentWarning"
+  | "onRestartAgent"
   | "retryAttempt"
   | "error"
   | "versionMismatch"
@@ -213,7 +214,6 @@ export const PairingConsentModal: React.FC<Props> = ({
   permissions,
   onConnect,
   onCancel,
-  onRestartAgent,
   ...live
 }) => {
   const open = live.pending !== null
@@ -228,6 +228,7 @@ export const PairingConsentModal: React.FC<Props> = ({
     retryAttempt,
     agentWarning,
     agentStarting,
+    onRestartAgent,
     error,
     versionMismatch,
   } = open ? live : lastOpenView.current

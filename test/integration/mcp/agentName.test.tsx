@@ -749,5 +749,30 @@ describe("post-handshake agent consent contract", () => {
     expect(
       screen.queryByRole("button", { name: "Try again" }),
     ).not.toBeInTheDocument()
+
+    // When dismissing the modal, Try again never mounts during close
+    const addedButtons: string[] = []
+    const observer = new MutationObserver((records) => {
+      for (const record of records) {
+        for (const node of Array.from(record.addedNodes)) {
+          if (node instanceof HTMLElement && node.tagName === "BUTTON") {
+            addedButtons.push(node.textContent ?? "")
+          }
+        }
+      }
+    })
+    observer.observe(screen.getByRole("alertdialog"), {
+      childList: true,
+      subtree: true,
+    })
+    try {
+      await userEvent.click(screen.getByRole("button", { name: "Dismiss" }))
+      await waitFor(() =>
+        expect(screen.queryByRole("alertdialog")).not.toBeInTheDocument(),
+      )
+      expect(addedButtons).not.toContain("Try again")
+    } finally {
+      observer.disconnect()
+    }
   })
 })
