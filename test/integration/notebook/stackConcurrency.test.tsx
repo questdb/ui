@@ -1324,6 +1324,7 @@ describe("stack concurrency regressions", () => {
 
       // When — liveA starts an INSERT run and liveB (without write permission) aborts it via a denied run_cell
       await readAll()
+      expect(liveC.assertFresh(liveId)).toBe("fresh")
       holdWrite = true
       await act(async () => {
         const writeRunPromise = dispatchTool(
@@ -1350,7 +1351,11 @@ describe("stack concurrency regressions", () => {
           "live-b",
         )
         expect(deniedRun.is_error).toBe(true)
-        await writeRunPromise
+        const stoppedRun = await writeRunPromise
+        expect(JSON.parse(stoppedRun.content)).toMatchObject({
+          cancelled: "superseded",
+          unverified: true,
+        })
       })
 
       // Then — liveA's recorded stopped result still invalidates observer liveC
@@ -1361,5 +1366,52 @@ describe("stack concurrency regressions", () => {
         rendered.unmount()
       })
     }
+  })
+
+  it("refuses run_cell when another writer's edit lands while the call reads the notebook", async () => {
+    // Given — a background notebook read by two writers
+    const bufferId = 7113
+    await seedNotebookBuffer(bufferId, {
+      cells: [
+        { id: "c1", position: 0, value: "SELECT 1 AS x" },
+        { id: "c2", position: 1, value: "SELECT 2 AS y" },
+      ],
+    })
+    const quest = createStubQuest()
+    const queryRaw = vi.fn()
+    quest.queryRaw = queryRaw
+    registerNotebookAgentDeps({ getQuest: () => quest })
+    const client = createModelToolsClient(quest)
+    const callAs = (writer: string) => {
+      const notebookFreshness = createNotebookFreshness(undefined, writer)
+      return (tool: string, args: Record<string, unknown>) =>
+        dispatchTool(
+          tool,
+          { buffer_id: bufferId, ...args },
+          client,
+          noopStatus,
+          ALL_GRANTED,
+          dqlValidator,
+          undefined,
+          { notebookFreshness },
+          writer,
+        )
+    }
+    const writerA = callAs("conv-a")
+    const writerB = callAs("conv-b")
+    await writerA("get_notebook_state", {})
+    await writerB("get_notebook_state", {})
+
+    // When — writerA runs a cell while writerB's edit is queued ahead of its read
+    const [edit, run] = await Promise.all([
+      writerB("delete_cell", { cell_id: "c2" }),
+      writerA("run_cell", { cell_id: "c1" }),
+    ])
+
+    // Then — the edit is kept, no SQL is sent, and writerA must read again
+    expect(edit.is_error).not.toBe(true)
+    expect(run.is_error).toBe(true)
+    expect(JSON.parse(run.content)).toMatchObject({ error_code: "stale" })
+    expect(queryRaw).not.toHaveBeenCalled()
   })
 })

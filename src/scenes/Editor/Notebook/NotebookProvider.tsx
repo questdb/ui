@@ -1462,15 +1462,11 @@ export const NotebookProvider: React.FC<{
           gate,
           fromEdit,
         )
-        if (
-          outcome.sessionEndedError ||
-          outcome.notStarted ||
-          outcome.superseded
-        )
-          return outcome
+        if (outcome.sessionEndedError || outcome.notStarted) return outcome
         if (outcome.result) {
           cellRefreshEngineRef.current?.noteCellRan(cellId)
         }
+        if (outcome.superseded) return outcome
         // Size the result-double-view to the result shape, unless the user
         // locked the bottom height (bottomResized).
         const cell = store.cellsRef.current.find((c) => c.id === cellId)

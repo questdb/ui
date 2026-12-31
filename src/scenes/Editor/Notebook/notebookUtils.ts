@@ -520,12 +520,12 @@ export const RESULT_NOT_SAVED_RUN_NOTE =
   "history or notebooks). No re-run is needed."
 
 // The outcome of a live cell run. `superseded` is true when a newer run (or a
-// cancel) discarded this run's result before it could be recorded, so the cell
-// now holds someone else's result — the agent route must not read it back as
-// its own (see notebookController's live runCell). Agent runs
-// (expectFullValue) never record a result they can no longer attribute. User
-// runs keep their result when the user edits during execution, but roll back
-// when an external transition changed the SQL and cleared the in-flight result.
+// cancel) stopped this run; `result` is absent if its result was discarded, or
+// present if it settled and recorded its stopped frame before the newer run
+// took over. Agent runs (expectFullValue) never record a result they can no
+// longer attribute. User runs keep their result when the user edits during
+// execution, but roll back when an external transition changed the SQL and
+// cleared the in-flight result.
 export type CellRunOutcome = {
   ok: boolean
   superseded: boolean

@@ -463,8 +463,9 @@ export const createNotebookController = (
         return cancelledBeforeLaunchSummary(cancelled)
       }
       if (superseded || cellChanged || resultCleared) {
-        // Every run the runner did not record names why: a newer run or a
-        // cleared result when nothing aborted it, or its changed SQL.
+        // Every superseded, cleared, or SQL-changed run names why; a run with
+        // `superseded && result` was stopped after recording its frame and has
+        // already signaled `onCommitted` above.
         const cause =
           cancelled ??
           (superseded
