@@ -798,7 +798,7 @@ describe("LocalAgentChannel session reset notifications", () => {
   const agentStatus = (
     state: "starting" | "ready" | "error",
     error: string | null = null,
-  ): AgentOutboundMessage => ({
+  ): Extract<AgentOutboundMessage, { type: "agent_status" }> => ({
     v: EXPECTED_MCP_VERSION,
     type: "agent_status",
     state,
@@ -940,6 +940,31 @@ describe("LocalAgentChannel session reset notifications", () => {
     // Then both diagnostics reach the UI unchanged
     expect(channel.getSnapshot().error).toBe(startupError)
     await expect(turn).resolves.toEqual({ outcome: "failed", error: turnError })
+    channel.dispose()
+  })
+
+  it("tracks needsConnectRestart only on error status frames that set it", () => {
+    // Given a connected local agent channel
+    const { channel, deliver } = connect()
+
+    // When an env-key error sets needsConnectRestart
+    deliver({
+      ...agentStatus("error", "Check GEMINI_API_KEY, then restart connect."),
+      needsConnectRestart: true,
+    })
+
+    // Then the snapshot exposes needsConnectRestart: true
+    expect(channel.getSnapshot().needsConnectRestart).toBe(true)
+
+    // When a later non-error or recoverable error arrives
+    deliver({
+      ...agentStatus("ready"),
+      needsConnectRestart: true,
+    })
+    expect(channel.getSnapshot().needsConnectRestart).toBe(false)
+
+    deliver(agentStatus("error", "Sign in and try again."))
+    expect(channel.getSnapshot().needsConnectRestart).toBe(false)
     channel.dispose()
   })
 })

@@ -1386,7 +1386,8 @@ export const SettingsModal = ({ open, onOpenChange }: SettingsModalProps) => {
                         info={localAgent.info}
                         status={agentError ?? agentStatus.chatStatus}
                         onRestart={
-                          agentState === "error"
+                          agentState === "error" &&
+                          !localAgent.needsConnectRestart
                             ? () => localAgentChannel?.restart()
                             : undefined
                         }

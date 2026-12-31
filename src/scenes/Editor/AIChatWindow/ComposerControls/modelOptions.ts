@@ -62,9 +62,13 @@ export type EffortControl = {
 export const EFFORT_PENDING_TEXT =
   "The agent has not reported this model's effort levels yet. Send a message to get them."
 
-const effortPendingText = ({ info, state }: LocalAgentSnapshot): string =>
+const effortPendingText = ({
+  info,
+  state,
+  needsConnectRestart,
+}: LocalAgentSnapshot): string =>
   state === "error"
-    ? `${info.label} is unavailable. Start it again, then set the effort.`
+    ? `${info.label} is unavailable. ${needsConnectRestart ? "Restart the connect command" : "Start it again"}, then set the effort.`
     : `${info.label} is still starting. Set the effort once it is ready.`
 
 const agentGroupKey = (agentId: string) => `agent:${agentId}`

@@ -436,7 +436,7 @@ export const getQueueRow = (
         : offered.join(" or ")
     }
     if (unreported && agent && !waitsForAgent)
-      return `${agent.info.label} is unavailable. Start it again, or ${steps("this message")}.`
+      return `${agent.info.label} is unavailable. ${agent.needsConnectRestart ? "Restart the connect command" : "Start it again"}, or ${steps("this message")}.`
     if (unsupported && currentModel && !waitsForAgent)
       return unsupported === "image"
         ? `The selected model does not read images. ${capitalize(steps("this message"))}.`
@@ -1289,7 +1289,7 @@ export const ChatInput = forwardRef<ChatInputHandle, ChatInputProps>(
     return (
       <InputContainer
         ref={inputContainerRef}
-        {...escapeClaimOf(hasUnsentDraft && !hasQuestionCard)}
+        {...escapeClaimOf(hasUnsentDraft && !hasQuestionCard && !disabled)}
         onKeyDown={(event) => {
           // Keep Enter handled by the composer, its questions or a portalled
           // picker out of the editor's window shortcuts.
@@ -1358,13 +1358,15 @@ export const ChatInput = forwardRef<ChatInputHandle, ChatInputProps>(
               <AgentErrorNotice role="alert" data-hook="chat-agent-error">
                 <WarningIcon size={16} weight="duotone" aria-hidden="true" />
                 <AgentErrorText>{agentErrorText(selectedAgent)}</AgentErrorText>
-                <AgentErrorAction
-                  type="button"
-                  onClick={() => localAgentChannel?.restart()}
-                  data-hook="chat-agent-restart"
-                >
-                  Start again
-                </AgentErrorAction>
+                {!selectedAgent.needsConnectRestart && (
+                  <AgentErrorAction
+                    type="button"
+                    onClick={() => localAgentChannel?.restart()}
+                    data-hook="chat-agent-restart"
+                  >
+                    Start again
+                  </AgentErrorAction>
+                )}
               </AgentErrorNotice>
             )}
             <ComposerField

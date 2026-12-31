@@ -303,4 +303,121 @@ describe("ChatAgentPopover", () => {
       bridge.retryAttempt = 0
     }
   })
+
+  it("shows a live connecting and retry progress row while connecting or reconnecting", () => {
+    // Given a paired chat agent in the initial connecting state
+    bridge.status = "connecting"
+    bridge.versionMismatch = null
+    bridge.retryAttempt = 0
+    try {
+      const { rerender } = renderComponent(
+        <ChatAgentPopover
+          open
+          onClose={vi.fn()}
+          agentChanges={noAgentChanges}
+          agentInfo={{
+            label: "Claude Code",
+            id: "claude",
+            cwd: "/tmp/agent workspace",
+          }}
+        />,
+      )
+
+      // Then the status live region shows Connecting…
+      const connecting = getHook("agent-popover-connecting")
+      expect(connecting).toHaveAttribute("role", "status")
+      expect(connecting).toHaveAttribute("aria-live", "polite")
+      expect(getHook("agent-popover-retries")).toHaveTextContent("Connecting…")
+
+      // When the bridge enters reconnecting on retry 2
+      bridge.status = "reconnecting"
+      bridge.retryAttempt = 2
+      rerender(
+        <ChatAgentPopover
+          open
+          onClose={vi.fn()}
+          agentChanges={noAgentChanges}
+          agentInfo={{
+            label: "Claude Code",
+            id: "claude",
+            cwd: "/tmp/agent workspace",
+          }}
+        />,
+      )
+
+      // Then the live region shows Retry 2 of 5
+      expect(getHook("agent-popover-retries")).toHaveTextContent("Retry 2 of 5")
+    } finally {
+      bridge.status = "connected"
+      bridge.retryAttempt = 0
+    }
+  })
+
+  it("hides Start again when an agent error requires restarting connect", () => {
+    // Given a connected agent whose error requires restarting the connect command
+    bridge.status = "connected"
+    bridge.versionMismatch = null
+    const error =
+      "Check your Google AI Studio API key in GEMINI_API_KEY, then restart the connect command."
+    let needsConnectRestart = true
+    const agentSpy = vi
+      .spyOn(localAgent, "useLocalAgent")
+      .mockImplementation(() => ({
+        info: { id: "antigravity", label: "Antigravity", cwd: "~/work" },
+        state: "error",
+        error,
+        needsConnectRestart,
+        config: null,
+        commands: [],
+        questions: [],
+        acceptsImages: false,
+      }))
+    const channelSpy = vi
+      .spyOn(localAgent, "useLocalAgentChannel")
+      .mockReturnValue({
+        restart: vi.fn(),
+      } as unknown as ReturnType<typeof localAgent.useLocalAgentChannel>)
+    try {
+      // When rendered with needsConnectRestart: true
+      const { rerender } = renderComponent(
+        <ChatAgentPopover
+          open
+          onClose={vi.fn()}
+          agentChanges={noAgentChanges}
+          agentInfo={{
+            label: "Antigravity",
+            id: "antigravity",
+            cwd: "~/work",
+          }}
+        />,
+      )
+
+      // Then the warning shows the error text without a Start again button
+      expect(getHook("agent-popover-warning")).toHaveTextContent(error)
+      expect(
+        screen.queryByRole("button", { name: "Start again" }),
+      ).not.toBeInTheDocument()
+
+      // When the error is recoverable in-process
+      needsConnectRestart = false
+      rerender(
+        <ChatAgentPopover
+          open
+          onClose={vi.fn()}
+          agentChanges={noAgentChanges}
+          agentInfo={{
+            label: "Antigravity",
+            id: "antigravity",
+            cwd: "~/work",
+          }}
+        />,
+      )
+
+      // Then Start again renders
+      expect(screen.getByRole("button", { name: "Start again" })).toBeVisible()
+    } finally {
+      agentSpy.mockRestore()
+      channelSpy.mockRestore()
+    }
+  })
 })

@@ -276,9 +276,11 @@ const AgentNotice = ({
     return (
       <Notice role="alert">
         {agentErrorText(agent)}
-        <NoticeAction type="button" onClick={onRestart}>
-          Start again
-        </NoticeAction>
+        {!agent.needsConnectRestart && (
+          <NoticeAction type="button" onClick={onRestart}>
+            Start again
+          </NoticeAction>
+        )}
       </Notice>
     )
   }

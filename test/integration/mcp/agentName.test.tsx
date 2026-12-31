@@ -717,4 +717,37 @@ describe("post-handshake agent consent contract", () => {
       `node mcp-server-questdb-${EXPECTED_MCP_VERSION}.mjs connect`,
     )
   })
+
+  it("hides Try again in PairingConsentModal when agent_status sets needsConnectRestart", async () => {
+    // Given a paired chat agent that connects and emits an env-key error with needsConnectRestart
+    const agent = {
+      id: "antigravity",
+      label: "Antigravity",
+      cwd: "/tmp/work",
+    }
+    const error =
+      "Check your Google AI Studio API key in GEMINI_API_KEY, then restart the connect command."
+    await openLink("&mcp-agent=Antigravity&mcp-agent-cwd=/tmp/work")
+    await acceptWith({ agent })
+    act(() => {
+      win.__mcpFakeWS.receive({
+        v: EXPECTED_MCP_VERSION,
+        type: "agent_status",
+        state: "error",
+        error,
+        needsConnectRestart: true,
+        config: null,
+        commands: [],
+        acceptsImages: false,
+      })
+    })
+
+    // Then the modal displays the error message without offering Try again
+    expect(await findHook("mcp-pair-consent-agent-error")).toHaveTextContent(
+      error,
+    )
+    expect(
+      screen.queryByRole("button", { name: "Try again" }),
+    ).not.toBeInTheDocument()
+  })
 })

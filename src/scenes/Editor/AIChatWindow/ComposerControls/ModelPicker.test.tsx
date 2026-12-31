@@ -272,6 +272,43 @@ describe("ModelPicker", () => {
     expect(onRestartAgent).toHaveBeenCalledOnce()
   })
 
+  it("hides Start again in the agent notice when needsConnectRestart is true", async () => {
+    // Given an unavailable agent whose error requires restarting connect
+    const error =
+      "Check XAI_API_KEY or run grok login, then restart the connect command."
+    renderComponent(
+      <ModelPicker
+        groups={groups}
+        selectedKey="anthropic:Claude Sonnet"
+        triggerLabel="Claude Sonnet"
+        triggerProvider="anthropic"
+        agent={{
+          info: { id: "grok", label: "Grok Build", cwd: "/work" },
+          state: "error",
+          error,
+          needsConnectRestart: true,
+          config: null,
+          questions: [],
+          commands: [],
+          acceptsImages: false,
+        }}
+        agentInvite={null}
+        disabled={false}
+        onSelect={vi.fn()}
+        onRestartAgent={vi.fn()}
+      />,
+    )
+
+    // When opened
+    await userEvent.click(screen.getByRole("button", { name: /Model:/ }))
+
+    // Then the alert shows the error text without a Start again button
+    expect(screen.getByRole("alert")).toHaveTextContent(error)
+    expect(
+      screen.queryByRole("button", { name: "Start again" }),
+    ).not.toBeInTheDocument()
+  })
+
   it("ignores IME Escape, clears search on first Escape or Clear button, and closes on second Escape", async () => {
     // Given an open picker with a non-empty search query
     renderPicker()

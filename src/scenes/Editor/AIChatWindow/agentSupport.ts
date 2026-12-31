@@ -28,11 +28,11 @@ export const commandSupport = (
 // What the user can do while the support is not known yet. An agent that is
 // starting gets ready by itself; one that failed has to be started again.
 export const notYetText = (
-  { info, state }: LocalAgentSnapshot,
+  { info, state, needsConnectRestart }: LocalAgentSnapshot,
   action: string,
 ): string =>
   state === "error"
-    ? `${info.label} is unavailable. Start it again, then ${action}.`
+    ? `${info.label} is unavailable. ${needsConnectRestart ? "Restart the connect command" : "Start it again"}, then ${action}.`
     : `${info.label} is still starting. ${action[0].toUpperCase()}${action.slice(1)} once it is ready.`
 
 export const agentErrorText = ({ info, error }: LocalAgentSnapshot): string =>

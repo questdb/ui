@@ -1032,7 +1032,11 @@ export const MCPBridgeProvider: React.FC<{ children: React.ReactNode }> = ({
         stoppedForUpdate={stoppedForUpdate}
         agentWarning={agentWarning}
         agentStarting={waitingForAgent && !agentWarning}
-        onRestartAgent={() => localAgentChannel?.restart()}
+        onRestartAgent={
+          pairingAgent?.needsConnectRestart
+            ? undefined
+            : () => localAgentChannel?.restart()
+        }
         retryAttempt={retryAttempt}
         error={consentInFlight ? null : lastError}
         versionMismatch={effectiveVersionMismatch}

@@ -349,6 +349,9 @@ export type AgentStatusMessage = {
   // of a conversation left out is not known.
   conversationConfigs?: Record<string, AgentConfig>
   error: string | null
+  // True when an in-process agent restart cannot recover the error and the
+  // user must restart the connect command instead.
+  needsConnectRestart?: boolean
   // The commands the agent takes; absent from bridges that do not report them.
   commands?: AgentCommand[]
   // Whether the agent reads images the user attaches.

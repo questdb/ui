@@ -846,6 +846,85 @@ describe("the alert that a draft cannot join the queued message", () => {
     // Then
     expect(alertText()).toBeNull()
   })
+
+  it("does not claim Drawer Escape when the composer is disabled with an unsent draft", async () => {
+    // Given a chat composer with an unsent draft while enabled, then disabled
+    configure(null, LOCAL_AGENT_MODEL)
+    const channel = fakeChannel("claude", { label: "Claude Code" })
+    const { rerender } = renderComponent(
+      <LocalAgentContext.Provider value={channel}>
+        <ChatInput
+          conversationId="c1"
+          localAgentTransportReady
+          queue={{}}
+          setQueue={() => false}
+          onContextClick={vi.fn()}
+        />
+      </LocalAgentContext.Provider>,
+    )
+    await userEvent.type(getHook("chat-input-textarea"), "Unsent draft")
+    expect(
+      getHook("chat-input-textarea").closest("[data-drawer-escape-claim]"),
+    ).not.toBeNull()
+
+    // When the composer becomes disabled while the draft remains
+    rerender(
+      <LocalAgentContext.Provider value={channel}>
+        <ChatInput
+          conversationId="c1"
+          disabled
+          localAgentTransportReady={false}
+          queue={{}}
+          setQueue={() => false}
+          onContextClick={vi.fn()}
+        />
+      </LocalAgentContext.Provider>,
+    )
+
+    // Then it releases the Drawer Escape claim so Escape can dismiss the drawer
+    expect(
+      getHook("chat-input-textarea").closest("[data-drawer-escape-claim]"),
+    ).toBeNull()
+  })
+
+  it("hides Start again in the composer error banner when needsConnectRestart is true", () => {
+    // Given a local agent error that requires restarting connect in the terminal
+    configure(null, LOCAL_AGENT_MODEL)
+    const error =
+      "Check your Google AI Studio API key in GEMINI_API_KEY, then restart the connect command."
+    const makeErrorChannel = (needsConnectRestart?: boolean) => {
+      const snapshot: LocalAgentSnapshot = {
+        info: { id: "antigravity", label: "Antigravity", cwd: "/tmp/work" },
+        state: "error",
+        error,
+        needsConnectRestart,
+        config: null,
+        questions: [],
+        commands: [],
+        acceptsImages: false,
+      }
+      return {
+        info: snapshot.info,
+        getSnapshot: () => snapshot,
+        isTransportReady: () => true,
+        subscribe: () => () => undefined,
+        restart: vi.fn(),
+      } as unknown as LocalAgentChannel
+    }
+
+    // When needsConnectRestart is true
+    const { rerender } = renderInput(makeErrorChannel(true))
+
+    // Then the error message is shown without a Start again button
+    expect(getHook("chat-agent-error")).toHaveTextContent(error)
+    expect(queryHook("chat-agent-restart")).not.toBeInTheDocument()
+
+    // When a recoverable error does not set needsConnectRestart
+    rerender(makeErrorChannel(false))
+
+    // Then Start again is shown
+    expect(getHook("chat-agent-restart")).toBeVisible()
+  })
 })
 
 const abortedSignal = () => {
@@ -976,6 +1055,21 @@ it.each<QueueRowCase>([
     image,
     { ...onAgent, agent: { ...queuedAgent, state: "error", ...unreported } },
     "Agent A is unavailable. Start it again, or edit or remove this message.",
+    null,
+  ],
+  [
+    "image after an env-key error that requires restarting connect",
+    image,
+    {
+      ...onAgent,
+      agent: {
+        ...queuedAgent,
+        state: "error",
+        needsConnectRestart: true,
+        ...unreported,
+      },
+    },
+    "Agent A is unavailable. Restart the connect command, or edit or remove this message.",
     null,
   ],
   [

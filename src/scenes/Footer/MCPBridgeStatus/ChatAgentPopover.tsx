@@ -1,9 +1,10 @@
 import React, { forwardRef, useEffect, useState } from "react"
 import styled from "styled-components"
 import { ChatsCircleIcon, WarningIcon } from "@phosphor-icons/react"
-import { Button } from "../../../components"
+import { Button, LoadingSpinner } from "../../../components"
 import { AgentLogo } from "../../../components/AgentLogo"
 import { useMCPBridge } from "../../../providers/MCPBridgeProvider"
+import { MAX_RECONNECT_ATTEMPTS } from "../../../utils/mcp/MCPBridgeClient"
 import {
   useLocalAgent,
   useLocalAgentChannel,
@@ -133,6 +134,7 @@ export const ChatAgentPopover = forwardRef<HTMLDivElement, Props>(
   ({ open, onClose, agentChanges, agentInfo, ...rest }, ref) => {
     const {
       status,
+      retryAttempt,
       versionMismatch,
       lastError,
       url,
@@ -157,6 +159,7 @@ export const ChatAgentPopover = forwardRef<HTMLDivElement, Props>(
     })
     const preset = chatAgentOf(agentInfo)
     const isConnected = status === "connected"
+    const isConnecting = status === "connecting" || status === "reconnecting"
     const agentWarning = isConnected && agent?.state === "error" && agent.error
     const isDisconnected =
       agentStatus.tone === "error" && versionMismatch !== "major"
@@ -239,6 +242,24 @@ export const ChatAgentPopover = forwardRef<HTMLDivElement, Props>(
           </StatusRow>
         )}
 
+        {isConnecting && (
+          <StatusRow
+            $tone="info"
+            data-hook="agent-popover-connecting"
+            role="status"
+            aria-live="polite"
+          >
+            <LoadingSpinner size="16px" />
+            <StatusText>
+              <StatusDetail data-hook="agent-popover-retries">
+                {status === "reconnecting" && retryAttempt > 0
+                  ? `Retry ${retryAttempt} of ${MAX_RECONNECT_ATTEMPTS}`
+                  : "Connecting…"}
+              </StatusDetail>
+            </StatusText>
+          </StatusRow>
+        )}
+
         {status !== "connecting" &&
           status !== "reconnecting" &&
           versionMismatch !== "major" &&
@@ -298,15 +319,17 @@ export const ChatAgentPopover = forwardRef<HTMLDivElement, Props>(
             </Button>
           )}
           <RightActions>
-            {agent?.state === "error" && channel && (
-              <Button
-                variant="secondary"
-                onClick={() => channel.restart()}
-                dataHook="agent-popover-restart"
-              >
-                Start again
-              </Button>
-            )}
+            {agent?.state === "error" &&
+              !agent.needsConnectRestart &&
+              channel && (
+                <Button
+                  variant="secondary"
+                  onClick={() => channel.restart()}
+                  dataHook="agent-popover-restart"
+                >
+                  Start again
+                </Button>
+              )}
             <Button
               variant="secondary"
               onClick={onClose}

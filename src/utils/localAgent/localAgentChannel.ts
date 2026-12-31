@@ -119,6 +119,7 @@ export type LocalAgentSnapshot = {
   info: AgentInfo
   state: AgentState
   error: string | null
+  needsConnectRestart?: boolean
   // What a new chat starts with. For a given chat, see agentConfigFor.
   config: AgentConfig | null
   // The configuration of each chat whose agent session is open.
@@ -727,6 +728,8 @@ export class LocalAgentChannel {
         this.update({
           state: msg.state,
           error: msg.error,
+          needsConnectRestart:
+            msg.state === "error" && msg.needsConnectRestart === true,
           config: msg.config,
           conversationConfigs: msg.conversationConfigs,
           commands: msg.commands ?? [],

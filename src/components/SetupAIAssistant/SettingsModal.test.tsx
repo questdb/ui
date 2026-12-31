@@ -693,4 +693,41 @@ describe("the coding agent tab", () => {
     )
     expect(getByHook("ai-settings-disconnect-agent")).toBeVisible()
   })
+
+  it("hides Start again in Settings when a local agent error requires restarting connect", () => {
+    // Given a connected local agent in an unrecoverable env-key error state
+    modelServer().reply = () => Response.json({ data: [] })
+    agentBridge.status = "connected"
+    agentBridge.versionMismatch = null
+    const error =
+      "Check your Google AI Studio API key in GEMINI_API_KEY, then restart the connect command."
+    const errorSnapshot: LocalAgentSnapshot = {
+      ...pairedAgent,
+      info: { id: "antigravity", label: "Antigravity", cwd: "/tmp/work" },
+      state: "error",
+      error,
+      needsConnectRestart: true,
+    }
+    const errorChannel = {
+      ...channel,
+      getSnapshot: () => errorSnapshot,
+    } as unknown as LocalAgentChannel
+
+    // When SettingsModal renders the Agent tab
+    renderAISettings(
+      <LocalAgentContext.Provider value={errorChannel}>
+        <SettingsModal open onOpenChange={() => undefined} />
+      </LocalAgentContext.Provider>,
+      {
+        ...configuredOpenAI,
+        selectedModel: LOCAL_AGENT_MODEL,
+      },
+    )
+
+    // Then the error message is shown without a Start again action
+    expect(getByHook("ai-settings-local-agent")).toHaveTextContent(error)
+    expect(
+      screen.queryByRole("button", { name: "Start again" }),
+    ).not.toBeInTheDocument()
+  })
 })
