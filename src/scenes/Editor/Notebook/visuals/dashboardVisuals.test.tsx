@@ -120,7 +120,7 @@ describe("dashboard visuals", () => {
         read={statTiles({ type: "stat" }, statements)}
         pickLiteral={literalOf(statements)}
         onSelect={onSelect}
-        selectedValue={selectedValue}
+        selectedValues={[selectedValue]}
       />
     )
     const { rerender } = renderComponent(tiles("'BTC'"))
@@ -225,7 +225,7 @@ describe("dashboard visuals", () => {
         )}
         pickLiteral={literalOf(statements, "id")}
         onSelect={vi.fn()}
-        selectedValue="42"
+        selectedValues={["42"]}
       />,
     )
     // Then the tile with that id is the pressed one

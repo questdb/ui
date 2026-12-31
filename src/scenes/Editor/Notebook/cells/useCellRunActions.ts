@@ -2,7 +2,10 @@ import { useCallback, useEffect } from "react"
 import type { editor } from "monaco-editor"
 import type { NotebookCell } from "../../../../store/notebook"
 import { useNotebookActions, useNotebookBufferId } from "../NotebookProvider"
-import { useCellRefresh } from "../cellRefresh/CellRefreshContext"
+import {
+  selectWriteBlocked,
+  useCellRefresh,
+} from "../cellRefresh/CellRefreshContext"
 import { useLocalStorage } from "../../../../providers/LocalStorageProvider"
 import {
   getQueryFromCursor,
@@ -261,26 +264,25 @@ export const useCellRunActions = ({
     [runResolved],
   )
   const cellRefresh = useCellRefresh()
-  // Refresh on a classified non-write grid routes to the engine: every
-  // statement refreshes in parallel while the old rows stay visible. A write
-  // cell — and a cell without a grid — keeps the run gesture (never a stray
-  // editor selection).
+  // Refresh on a grid routes to the engine: every statement refreshes in
+  // parallel while the old rows stay visible. The engine checks them first and
+  // sends none if one writes. A cell that is known to write — and a cell without
+  // a grid — keeps the run gesture (never a stray editor selection).
   const refreshRun = useCallback(() => {
-    const state = cellRefresh?.getState(cell.id)
-    const engineRefreshable =
+    const writes = () => selectWriteBlocked(cellRefresh?.getState(cell.id))
+    if (
       cellRefresh !== null &&
       cell.mode !== "draw" &&
       cell.result != null &&
-      state !== undefined &&
-      state.classifiedKey === state.queriesKey &&
-      state.classifyBlock === null
-    if (engineRefreshable) {
+      !writes()
+    ) {
       void trackEvent(ConsoleEvent.NOTEBOOK_CELL_RUN, {
         phase: "requested",
         trigger: "manual",
       })
       signalUserEdit(bufferIdForEvents)
       void cellRefresh.refresh(cell.id).then(() => {
+        if (writes()) return
         const settled = cellRefresh.getState(cell.id)
         emitRanEvent(
           settled !== undefined && settled.slotErrors.size > 0

@@ -234,6 +234,24 @@ describe("MCP bridge 0.6.0 tool catalog", () => {
     },
   )
 
+  it("asks for no field that the bridge does not know", () => {
+    // Given the schemas of its tools, which the bridge checks a call against
+    const schemas = JSON.stringify(
+      mcpTools.filter(({ name }) => BRIDGE_0_6_0_TOOL_NAMES.includes(name)),
+    )
+
+    // When their required fields are read
+    const required = schemas.match(/"required":\[[^\]]*\]/g) ?? []
+
+    // Then those that came after bridge 0.6.0 are not among them
+    expect(required.length).toBeGreaterThan(0)
+    expect(
+      required.filter((fields) =>
+        /"(volume|time_range|time_shift)"/.test(fields),
+      ),
+    ).toEqual([])
+  })
+
   it("keeps a retired tool only while the bridge still lists it", () => {
     // Given the tools this console retired for a replacement
     const retired = [...RETIRED_MCP_TOOL_REPLACEMENTS]

@@ -67,6 +67,7 @@ const makeController = (
 ): NotebookController => ({
   bufferId,
   kind: "live",
+  waitForVariableOptions: () => Promise.resolve([]),
   mutate: (transition) =>
     Promise.resolve(
       transition({
@@ -236,6 +237,7 @@ const makeLiveActions = (
     readRefreshState: () => new Map(),
     readResultStatus: () => "unrequested" as const,
     noteResultMissing: vi.fn(),
+    settleVariableOptions: () => Promise.resolve([]),
   }
   return { live, applied }
 }
@@ -383,6 +385,7 @@ describe("createNotebookController — live runCell supersession", () => {
     readRefreshState: () => new Map(),
     readResultStatus: () => "unrequested" as const,
     noteResultMissing: () => undefined,
+    settleVariableOptions: () => Promise.resolve([]),
   })
 
   const cellWith = (result: CellResult): NotebookCell => ({
@@ -557,7 +560,7 @@ describe("createNotebookController — live runCell supersession", () => {
 
   // Every way the open notebook's runner ends a run, with the typed reason
   // the agent and the console read from the summary, and the console's
-  // verdict on it (settled.md). A run the runner did not record always
+  // verdict on it. A run the runner did not record always
   // carries its reason; one without a reason holds its own result or had
   // nothing to run. `executionOutcome`: what both NOTEBOOK_CELL_EXECUTION
   // and the MCP tool event report for it; unset when the MCP tool event never
@@ -792,7 +795,7 @@ describe("mount handoff", () => {
   })
 
   // Who opened the notebook, in the words the agent is told: the user, or
-  // the agent's own tab tool (settled.md).
+  // the agent's own tab tool.
   const OPENER_WORDS: Record<"user" | "agent", RegExp> = {
     user: /the user opened/i,
     agent: /the agent opened/i,

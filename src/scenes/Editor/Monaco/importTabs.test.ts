@@ -1,4 +1,13 @@
 import { describe, it, expect, vi } from "vitest"
+import { buildDeclareEntries, expressions } from "../../../test/variables"
+import { variablesParameterFor } from "../Notebook/declareUtils"
+import {
+  TYPE_OPTIONS,
+  withVariableType,
+} from "../Notebook/variables/editor/variableTypes"
+import { inlineReferencedGlobals } from "../Notebook/variables/inlineGlobals"
+import { normalizeVariable } from "../Notebook/variables/normalizeVariables"
+import { createListVariable } from "../Notebook/variables/variableDrafts"
 import {
   MAX_CELL_NAME_LENGTH,
   MAX_NOTEBOOK_CELLS,
@@ -35,7 +44,12 @@ import {
   sanitizeBuffer,
   DEFAULT_METRIC_COLOR,
   createBufferContentKey,
+  importNotebookVariables,
 } from "./importTabs"
+
+// Imports a tab into a console without globals.
+const importBuffer = (item: Record<string, unknown>) =>
+  sanitizeBuffer(item, []).buffer
 
 describe("validateBufferSchema", () => {
   describe("array validation", () => {
@@ -173,6 +187,24 @@ describe("validateBufferSchema", () => {
     const notebookTab = (notebookViewState: unknown) => [
       { label: "Notebook", value: "", position: 0, notebookViewState },
     ]
+
+    it.each(["settings", "cells[0]"])(
+      "rejects sub-microsecond %s bounds instead of losing the range",
+      (path) => {
+        // Given
+        const timeRange = { from: "2026-01-01T10:00:00.1234567Z", to: "now" }
+        const tab = notebookTab(
+          path === "settings"
+            ? { cells: [], settings: { timeRange } }
+            : { cells: [{ id: "c1", value: "SELECT 1", timeRange }] },
+        )
+
+        // When / Then
+        expect(validateBufferSchema(tab)).toBe(
+          `Item [0]: notebookViewState.${path}.timeRange: use at most six fractional digits`,
+        )
+      },
+    )
 
     it("rejects a non-object notebookViewState", () => {
       expect(validateBufferSchema(notebookTab("nope"))).toContain(
@@ -655,7 +687,7 @@ describe("sanitizeBuffer", () => {
         position: 5,
         editorViewState: {},
       }
-      const result = sanitizeBuffer(input)
+      const { buffer: result } = sanitizeBuffer(input, [])
       expect(result.label).toBe("Test Tab")
       expect(result.value).toBe("SELECT 1")
       expect(result.position).toBe(5)
@@ -668,7 +700,7 @@ describe("sanitizeBuffer", () => {
         position: 0,
         editorViewState: { malicious: "data" },
       }
-      const result = sanitizeBuffer(input)
+      const { buffer: result } = sanitizeBuffer(input, [])
       expect(result.editorViewState).toBeDefined()
       expect(
         (result.editorViewState as unknown as Record<string, unknown>)
@@ -686,7 +718,7 @@ describe("sanitizeBuffer", () => {
         editorViewState: {},
         archived: true,
       }
-      const result = sanitizeBuffer(input)
+      const { buffer: result } = sanitizeBuffer(input, [])
       expect(result.archived).toBe(true)
     })
 
@@ -698,7 +730,7 @@ describe("sanitizeBuffer", () => {
         editorViewState: {},
         archived: false,
       }
-      const result = sanitizeBuffer(input)
+      const { buffer: result } = sanitizeBuffer(input, [])
       expect(result.archived).toBeUndefined()
     })
 
@@ -711,7 +743,7 @@ describe("sanitizeBuffer", () => {
         editorViewState: {},
         archivedAt: timestamp,
       }
-      const result = sanitizeBuffer(input)
+      const { buffer: result } = sanitizeBuffer(input, [])
       expect(result.archivedAt).toBe(timestamp)
     })
 
@@ -723,7 +755,7 @@ describe("sanitizeBuffer", () => {
         editorViewState: {},
         archivedAt: "2024-01-01",
       }
-      const result = sanitizeBuffer(input)
+      const { buffer: result } = sanitizeBuffer(input, [])
       expect(result.archivedAt).toBeUndefined()
     })
   })
@@ -737,7 +769,7 @@ describe("sanitizeBuffer", () => {
         editorViewState: {},
         isTemporary: true,
       }
-      const result = sanitizeBuffer(input)
+      const { buffer: result } = sanitizeBuffer(input, [])
       expect(result.isTemporary).toBeUndefined()
     })
 
@@ -749,7 +781,7 @@ describe("sanitizeBuffer", () => {
         editorViewState: {},
         isPreviewBuffer: true,
       }
-      const result = sanitizeBuffer(input)
+      const { buffer: result } = sanitizeBuffer(input, [])
       expect(result.isPreviewBuffer).toBeUndefined()
     })
 
@@ -761,7 +793,7 @@ describe("sanitizeBuffer", () => {
         editorViewState: {},
         previewContent: { type: "diff", original: "", modified: "" },
       }
-      const result = sanitizeBuffer(input)
+      const { buffer: result } = sanitizeBuffer(input, [])
       expect(result.previewContent).toBeUndefined()
     })
   })
@@ -776,7 +808,7 @@ describe("sanitizeBuffer", () => {
         maliciousField: "evil",
         anotherField: { nested: "data" },
       }
-      const result = sanitizeBuffer(input) as Record<string, unknown>
+      const result = sanitizeBuffer(input, []).buffer as Record<string, unknown>
       expect(result.maliciousField).toBeUndefined()
       expect(result.anotherField).toBeUndefined()
     })
@@ -808,7 +840,7 @@ describe("sanitizeBuffer", () => {
       const exported = JSON.parse(JSON.stringify(input)) as typeof input
       expect(validateBufferSchema([exported])).toBe(true)
       const formats =
-        sanitizeBuffer(exported).notebookViewState?.cells[0]?.formats
+        importBuffer(exported).notebookViewState?.cells[0]?.formats
 
       // Then both saved column formats still apply their precision
       expect(
@@ -824,7 +856,7 @@ describe("sanitizeBuffer", () => {
 
     it("preserves every treemap path column saved in an exported notebook", () => {
       const path = Array.from({ length: 9 }, (_, index) => `level_${index}`)
-      const imported = sanitizeBuffer({
+      const imported = importBuffer({
         label: "Notebook",
         value: "",
         position: 0,
@@ -872,7 +904,7 @@ describe("sanitizeBuffer", () => {
       }
 
       // When the buffer is sanitized
-      const cells = sanitizeBuffer(input).notebookViewState?.cells
+      const cells = sanitizeBuffer(input, []).buffer.notebookViewState?.cells
 
       // Then each cell carries one preferred view and the legacy boolean is gone
       expect(cells?.map((cell) => cell.paneView)).toEqual([
@@ -920,7 +952,7 @@ describe("sanitizeBuffer", () => {
       }
 
       // When it is imported
-      const cells = sanitizeBuffer(input).notebookViewState?.cells
+      const cells = sanitizeBuffer(input, []).buffer.notebookViewState?.cells
 
       // Then only the legacy cells keep their former size — a chart with no
       // stored result height folds its default; a head export with a stored
@@ -950,7 +982,7 @@ describe("sanitizeBuffer", () => {
       }
 
       // When it is imported
-      const cells = sanitizeBuffer(input).notebookViewState?.cells
+      const cells = sanitizeBuffer(input, []).buffer.notebookViewState?.cells
 
       // Then the fold sums the raw heights and the floor applies once
       expect(cells?.[0].bottomHeight).toBe(296)
@@ -977,7 +1009,7 @@ describe("sanitizeBuffer", () => {
         },
       }
       // When the buffer is sanitized
-      const cell = sanitizeBuffer(input).notebookViewState?.cells[0]
+      const cell = sanitizeBuffer(input, []).buffer.notebookViewState?.cells[0]
       // Then the legacy chart name still becomes the cell name, but the
       // run/draw sub-state apply_notebook_state would reject is gone
       expect(cell).toMatchObject({ type: "markdown", name: "Legacy title" })
@@ -1002,7 +1034,7 @@ describe("sanitizeBuffer", () => {
       }
 
       // When the buffer is sanitized
-      const cells = sanitizeBuffer(input).notebookViewState?.cells
+      const cells = sanitizeBuffer(input, []).buffer.notebookViewState?.cells
 
       // Then run mode is dropped and draw mode is preserved
       expect(cells?.[0].mode).toBeUndefined()
@@ -1033,7 +1065,7 @@ describe("sanitizeBuffer", () => {
         },
       }
       // When the buffer is sanitized
-      const cells = sanitizeBuffer(input).notebookViewState?.cells
+      const cells = sanitizeBuffer(input, []).buffer.notebookViewState?.cells
       // Then every height lands inside its pane's floor and ceiling, and
       // in-range values pass through untouched
       expect(cells?.[0]).toMatchObject({ topHeight: 72, bottomHeight: 100 })
@@ -1078,7 +1110,7 @@ describe("sanitizeBuffer", () => {
           },
         },
       }
-      const result = sanitizeBuffer(input)
+      const { buffer: result } = sanitizeBuffer(input, [])
       const state = result.notebookViewState
       expect(state).toBeDefined()
       expect(state?.cells.map((c) => [c.id, c.position, c.value])).toEqual([
@@ -1097,7 +1129,98 @@ describe("sanitizeBuffer", () => {
       expect(state?.settings?.layout).toEqual([
         { i: "c1", x: 0, y: 0, w: 6, h: 4 },
       ])
-      expect(state?.settings?.variables).toEqual([{ name: "v", value: "1" }])
+      expect(state?.settings?.variables).toMatchObject([
+        { name: "v", kind: "expression", value: "1" },
+      ])
+    })
+
+    it("keeps a cell's time override and shift, drops invalid ones, and strips them from markdown", () => {
+      // Given
+      const input = {
+        label: "Notebook",
+        value: "",
+        position: 0,
+        notebookViewState: {
+          cells: [
+            {
+              id: "c1",
+              position: 0,
+              value: "SELECT 1",
+              timeRange: { from: "now-15m", to: "now" },
+              timeShift: "-1d",
+            },
+            {
+              id: "c2",
+              position: 1,
+              value: "SELECT 2",
+              timeRange: { from: "yesterday", to: "now" },
+              timeShift: "1d",
+            },
+            {
+              id: "c3",
+              position: 2,
+              value: "# note",
+              type: "markdown",
+              timeRange: { from: "now-15m", to: "now" },
+              timeShift: "-1d",
+            },
+          ],
+        },
+      }
+
+      // When
+      const { buffer } = sanitizeBuffer(input, [])
+      const cells = buffer.notebookViewState?.cells ?? []
+
+      // Then
+      expect(cells[0]).toMatchObject({
+        timeRange: { from: "now-15m", to: "now" },
+        timeShift: "-1d",
+      })
+      expect(cells[1].timeRange).toBeUndefined()
+      expect(cells[1].timeShift).toBeUndefined()
+      expect(cells[2].timeRange).toBeUndefined()
+      expect(cells[2].timeShift).toBeUndefined()
+    })
+
+    it("strips extra properties from settings.timeRange and keeps duplicate keys aligned", () => {
+      // Given an exported notebook whose settings.timeRange carries an extra key
+      const clean = {
+        label: "Notebook",
+        value: "",
+        position: 0,
+        notebookViewState: {
+          cells: [{ id: "c1", position: 0, value: "SELECT 1" }],
+          settings: { timeRange: { from: "now-1h", to: "now" } },
+        },
+      }
+      const withExtra = {
+        ...clean,
+        notebookViewState: {
+          ...clean.notebookViewState,
+          settings: {
+            timeRange: { from: "now-1h", to: "now", extraField: "foo" },
+          },
+        },
+      }
+
+      // When both are sanitized and keyed for duplicate detection
+      const imported = importBuffer(withExtra)
+      const cleanImported = importBuffer(clean)
+
+      // Then only from and to survive, and both notebooks produce the same content key
+      expect(imported.notebookViewState?.settings?.timeRange).toStrictEqual({
+        from: "now-1h",
+        to: "now",
+      })
+      expect(createBufferContentKey(imported)).toBe(
+        createBufferContentKey(cleanImported),
+      )
+      expect(
+        createBufferContentKey(
+          withExtra as unknown as Parameters<typeof createBufferContentKey>[0],
+        ),
+      ).toBe(createBufferContentKey(cleanImported))
     })
 
     it("keeps the notebook mode and drops fullscreen", () => {
@@ -1114,7 +1237,7 @@ describe("sanitizeBuffer", () => {
       }
 
       // When the buffer is sanitized
-      const state = sanitizeBuffer(input).notebookViewState
+      const state = importBuffer(input).notebookViewState
 
       // Then the notebook opens in Preview, outside Fullscreen
       expect(state?.notebookMode).toBe("preview")
@@ -1134,14 +1257,14 @@ describe("sanitizeBuffer", () => {
       }
 
       // When the buffer is sanitized
-      const state = sanitizeBuffer(input).notebookViewState
+      const state = importBuffer(input).notebookViewState
 
       // Then the notebook opens in its default mode
       expect(state?.notebookMode).toBeUndefined()
     })
 
     it("lets an imported transferred chart load because its source result is absent", () => {
-      const { notebookViewState } = sanitizeBuffer({
+      const { notebookViewState } = importBuffer({
         label: "Notebook",
         value: "",
         position: 0,
@@ -1175,17 +1298,20 @@ describe("sanitizeBuffer", () => {
       }
       // A valid token survives import…
       expect(
-        sanitizeBuffer(input).notebookViewState?.settings?.autoRefreshDefault,
+        sanitizeBuffer(input, []).buffer.notebookViewState?.settings
+          ?.autoRefreshDefault,
       ).toBe("30s")
       // …Off (false) is a valid value, not an absent one…
       input.notebookViewState.settings = { autoRefreshDefault: false as never }
       expect(
-        sanitizeBuffer(input).notebookViewState?.settings?.autoRefreshDefault,
+        sanitizeBuffer(input, []).buffer.notebookViewState?.settings
+          ?.autoRefreshDefault,
       ).toBe(false)
       // …and an unknown token is dropped.
       input.notebookViewState.settings = { autoRefreshDefault: "10ms" }
       expect(
-        sanitizeBuffer(input).notebookViewState?.settings?.autoRefreshDefault,
+        sanitizeBuffer(input, []).buffer.notebookViewState?.settings
+          ?.autoRefreshDefault,
       ).toBeUndefined()
     })
 
@@ -1207,7 +1333,7 @@ describe("sanitizeBuffer", () => {
           ],
         },
       }
-      const result = sanitizeBuffer(input)
+      const { buffer: result } = sanitizeBuffer(input, [])
       const cells = result.notebookViewState?.cells
       // A valid interval token survives the round-trip…
       expect(cells?.[0].autoRefresh).toBe("5s")
@@ -1271,8 +1397,8 @@ describe("sanitizeBuffer", () => {
 
       // When importing and re-exporting the notebook
       const input = JSON.parse(exported) as Record<string, unknown>
-      const first = sanitizeBuffer(input)
-      const second = sanitizeBuffer(
+      const first = importBuffer(input)
+      const second = importBuffer(
         JSON.parse(JSON.stringify(first)) as Record<string, unknown>,
       )
 
@@ -1331,8 +1457,8 @@ describe("sanitizeBuffer", () => {
       }
 
       // When importing and reading the next serialized copy
-      const first = sanitizeBuffer(input)
-      const second = sanitizeBuffer(
+      const first = importBuffer(input)
+      const second = importBuffer(
         JSON.parse(JSON.stringify(first)) as Record<string, unknown>,
       )
 
@@ -1417,8 +1543,8 @@ describe("sanitizeBuffer", () => {
       }
 
       // When importing a re-exported notebook
-      const first = sanitizeBuffer(input)
-      const second = sanitizeBuffer(
+      const first = importBuffer(input)
+      const second = importBuffer(
         JSON.parse(JSON.stringify(first)) as Record<string, unknown>,
       )
 
@@ -1449,16 +1575,18 @@ describe("sanitizeBuffer", () => {
               value: "SELECT 2",
               chartConfig: {
                 xColumn: "ts",
+                leftAxis: { min: 0, max: 100 },
                 queries: [{ type: "line", yColumns: ["price"] }, "junk"],
               },
             },
           ],
         },
       }
-      const result = sanitizeBuffer(input)
+      const { buffer: result } = sanitizeBuffer(input, [])
       expect(result.notebookViewState?.cells[0].chartConfig).toBeUndefined()
       expect(result.notebookViewState?.cells[1].chartConfig).toEqual({
         xColumn: "ts",
+        leftAxis: { min: 0, max: 100 },
         queries: [{ type: "line", yColumns: ["price"] }, null],
       })
     })
@@ -1525,7 +1653,7 @@ describe("sanitizeBuffer", () => {
       }
 
       // When
-      const result = sanitizeBuffer(input)
+      const result = importBuffer(input)
 
       // Then
       expect(result.notebookViewState?.cells[0].chartConfig).toEqual({
@@ -1605,7 +1733,7 @@ describe("sanitizeBuffer", () => {
       }
 
       // When the buffer is sanitized
-      const result = sanitizeBuffer(input)
+      const { buffer: result } = sanitizeBuffer(input, [])
 
       // Then the rules survive alongside migrated dimensions, and malformed rules drop
       expect(result.notebookViewState?.cells[0].highlightConfig).toEqual(valid)
@@ -1639,7 +1767,7 @@ describe("sanitizeBuffer", () => {
           ],
         },
       }
-      const result = sanitizeBuffer(input)
+      const { buffer: result } = sanitizeBuffer(input, [])
       const cells = result.notebookViewState?.cells
       // Legacy chart title becomes the cell name; chartConfig keeps no name.
       expect(cells?.[0].name).toBe("BTC price")
@@ -1661,7 +1789,7 @@ describe("sanitizeBuffer", () => {
         },
       }
       // When sanitized
-      const result = sanitizeBuffer(input)
+      const { buffer: result } = sanitizeBuffer(input, [])
       // Then the name is capped to 100 characters (the UI/MCP limit)
       expect(result.notebookViewState?.cells?.[0].name).toBe("a".repeat(100))
     })
@@ -1682,7 +1810,7 @@ describe("sanitizeBuffer", () => {
           extraField: "should not be copied",
         },
       }
-      const result = sanitizeBuffer(input)
+      const { buffer: result } = sanitizeBuffer(input, [])
       expect(result.metricsViewState).toBeDefined()
       expect(result.metricsViewState?.dateFrom).toBe("now-1h")
       expect(result.metricsViewState?.dateTo).toBe("now")
@@ -1715,7 +1843,7 @@ describe("sanitizeBuffer", () => {
           ],
         },
       }
-      const result = sanitizeBuffer(input)
+      const { buffer: result } = sanitizeBuffer(input, [])
       expect(result.metricsViewState?.metrics?.[0].color).toBe(
         DEFAULT_METRIC_COLOR,
       )
@@ -1748,7 +1876,7 @@ describe("sanitizeBuffer", () => {
       }
 
       // When importing the saved buffer
-      const result = sanitizeBuffer(input)
+      const { buffer: result } = sanitizeBuffer(input, [])
 
       // Then the metric uses the matching hue in the shared palette
       expect(result.metricsViewState?.metrics?.[0].color).toBe(expected)
@@ -1773,7 +1901,7 @@ describe("sanitizeBuffer", () => {
       }
 
       // When the buffer is sanitized
-      const result = sanitizeBuffer(input)
+      const { buffer: result } = sanitizeBuffer(input, [])
 
       // Then no arbitrary value survives into the persisted metric
       expect(result.metricsViewState?.metrics?.[0].color).toBe(
@@ -1797,7 +1925,7 @@ describe("sanitizeBuffer", () => {
           ],
         },
       }
-      const result = sanitizeBuffer(input)
+      const { buffer: result } = sanitizeBuffer(input, [])
       expect(result.metricsViewState?.metrics?.[0].color).toBe(
         DEFAULT_METRIC_COLOR,
       )
@@ -1819,7 +1947,7 @@ describe("sanitizeBuffer", () => {
           ],
         },
       }
-      const result = sanitizeBuffer(input)
+      const { buffer: result } = sanitizeBuffer(input, [])
       expect(result.metricsViewState?.metrics?.[0].color).toBe(
         DEFAULT_METRIC_COLOR,
       )
@@ -1841,7 +1969,7 @@ describe("sanitizeBuffer", () => {
           ],
         },
       }
-      const result = sanitizeBuffer(input)
+      const { buffer: result } = sanitizeBuffer(input, [])
       expect(result.metricsViewState?.metrics?.[0].color).toBe(
         DEFAULT_METRIC_COLOR,
       )
@@ -1863,7 +1991,7 @@ describe("sanitizeBuffer", () => {
           ],
         },
       }
-      const result = sanitizeBuffer(input)
+      const { buffer: result } = sanitizeBuffer(input, [])
       expect(result.metricsViewState?.metrics?.[0].color).toBe(
         DEFAULT_METRIC_COLOR,
       )
@@ -1885,7 +2013,7 @@ describe("sanitizeBuffer", () => {
           ],
         },
       }
-      const result = sanitizeBuffer(input)
+      const { buffer: result } = sanitizeBuffer(input, [])
       expect(result.metricsViewState?.metrics?.[0].color).toBe(
         DEFAULT_METRIC_COLOR,
       )
@@ -1910,7 +2038,7 @@ describe("sanitizeBuffer", () => {
           ],
         },
       }
-      const result = sanitizeBuffer(input)
+      const { buffer: result } = sanitizeBuffer(input, [])
       expect(result.metricsViewState?.metrics?.[0].tableId).toBe(123)
     })
 
@@ -1929,7 +2057,7 @@ describe("sanitizeBuffer", () => {
           ],
         },
       }
-      const result = sanitizeBuffer(input)
+      const { buffer: result } = sanitizeBuffer(input, [])
       expect(result.metricsViewState?.metrics?.[0].removed).toBe(false)
     })
 
@@ -1950,7 +2078,7 @@ describe("sanitizeBuffer", () => {
           ],
         },
       }
-      const result = sanitizeBuffer(input)
+      const { buffer: result } = sanitizeBuffer(input, [])
       expect(
         (result.metricsViewState?.metrics?.[0] as Record<string, unknown>)
           .extraField,
@@ -2008,7 +2136,7 @@ describe("deduplication", () => {
       }
 
       // When the same notebook is exported and imported again
-      const imported = sanitizeBuffer(
+      const imported = importBuffer(
         JSON.parse(JSON.stringify({ ...stored, position: 0 })) as Record<
           string,
           unknown
@@ -2122,7 +2250,7 @@ describe("deduplication", () => {
         })
 
         // When it is imported
-        const imported = sanitizeBuffer(file("stream"))
+        const imported = importBuffer(file("stream"))
         const cell = imported.notebookViewState?.cells[0]
 
         // Then Flash survives as a rule, with inferred or saved identity intact
@@ -2209,7 +2337,7 @@ describe("deduplication", () => {
       const stored = { ...structuredClone(exported), id: 1 }
 
       // When comparing the saved tab with the sanitized import
-      const imported = sanitizeBuffer(exported)
+      const imported = importBuffer(exported)
       const key = createBufferContentKey(stored)
 
       // Then the keys match, the saved colors survive, and different settings
@@ -2312,7 +2440,7 @@ describe("deduplication", () => {
       }
 
       // When it is exported and imported
-      const view = sanitizeBuffer(
+      const view = importBuffer(
         JSON.parse(JSON.stringify(input)) as Record<string, unknown>,
       ).notebookViewState!
 
@@ -2423,5 +2551,238 @@ describe("deduplication", () => {
         }),
       )
     })
+  })
+})
+
+describe("notebook variable round trip", () => {
+  it("keeps a global Textbox used only by a click, not the column or a SQL-local name", () => {
+    // Given
+    const venue = {
+      name: "Venue",
+      kind: "text" as const,
+      value: "'LSE'",
+      valueAuthored: true as const,
+    }
+    const click = { variable: "venue", column: "market" }
+    const cell = {
+      id: "a",
+      position: 0,
+      value: "DECLARE @local := 'NYSE' SELECT @local AS market",
+      interactions: { click },
+    }
+
+    // When
+    const notebookViewState = inlineReferencedGlobals({ cells: [cell] }, [
+      venue,
+      ...expressions({ market: "1", local: "2" }),
+    ])
+    const view = importBuffer({ notebookViewState }).notebookViewState!
+
+    // Then
+    expect(view.cells[0].interactions?.click).toEqual(click)
+    expect(view.settings?.variables).toEqual([venue])
+  })
+
+  it("keeps future choices and the inputs of a selection no longer offered, but binds only the selection", () => {
+    // Given
+    const globals = expressions({
+      base: "7",
+      rate: "@base",
+      future: "3",
+      fallback: "0",
+      unused: "9",
+    })
+    const choice = {
+      ...createListVariable("choice"),
+      source: { type: "custom" as const, entries: "@future AS @unused" },
+      all: { mode: "custom" as const, value: "@fallback" },
+      selected: [{ value: "@Rate", label: "@unused" }],
+    }
+    const cell = { id: "a", position: 0, value: "SELECT @choice" }
+
+    // When
+    const notebookViewState = inlineReferencedGlobals(
+      { cells: [cell], settings: { variables: [choice] } },
+      globals,
+    )
+    const { settings } = importBuffer({ notebookViewState }).notebookViewState!
+    const parameter = variablesParameterFor(
+      cell.value,
+      buildDeclareEntries(settings!),
+    )
+
+    // Then
+    expect(settings?.variables?.map(({ name }) => name)).toEqual([
+      "base",
+      "rate",
+      "future",
+      "fallback",
+      "choice",
+    ])
+    expect(parameter?.text).toBe(
+      "@base := 7\n, @rate := @base\n, @future := 3\n, @fallback := 0\n, @choice := @Rate",
+    )
+  })
+})
+
+describe("importNotebookVariables", () => {
+  const venue = { name: "venue", kind: "text", value: "'LSE'" }
+  const side = { name: "side", kind: "text", value: "'BUY'" }
+  const pair = { name: "pair", kind: "expression", value: "'EURUSD'" }
+
+  it("reuses a console global with the same name and kind and keeps the rest as notebook variables", () => {
+    // Given
+    const globals = [
+      { name: "venue", kind: "text" as const, value: "'NYSE'" },
+      { name: "side", kind: "expression" as const, value: "'SELL'" },
+    ]
+
+    // When
+    const result = importNotebookVariables(
+      { globals: [venue, side], variables: [pair] },
+      globals,
+    )
+
+    // Then
+    expect(result.variables.map((v) => v.name)).toEqual(["side", "pair"])
+    expect(result.reusedGlobals).toEqual(["venue"])
+    expect(result.localizedGlobals).toEqual(["side"])
+    expect(result.dropped).toEqual([])
+  })
+
+  it("reuses a console global whose name differs only by case", () => {
+    // Given
+    const globals = [{ name: "venue", kind: "text" as const, value: "'NYSE'" }]
+
+    // When
+    const result = importNotebookVariables(
+      { globals: [{ ...venue, name: "Venue" }], variables: [pair] },
+      globals,
+    )
+
+    // Then
+    expect(result.variables.map((v) => v.name)).toEqual(["pair"])
+    expect(result.reusedGlobals).toEqual(["Venue"])
+    expect(result.localizedGlobals).toEqual([])
+  })
+
+  it("keeps the notebook's own variable of a name, and says when a global has it too", () => {
+    // Given a file whose notebook has its own @venue beside the global one
+    const own = { ...venue, value: "'XPAR'" }
+    const file = { globals: [venue, side], variables: [own] }
+
+    // When it is imported where neither global exists, then there is one
+    // @venue, the one its cells read
+    const alone = importNotebookVariables(file, [])
+    expect(alone.variables).toEqual([side, own])
+    expect(alone.localizedGlobals).toEqual(["side"])
+    expect(alone.sharedNames).toEqual([])
+
+    // And where one does, the import names it
+    const beside = importNotebookVariables(file, [
+      { name: "Venue", kind: "expression", value: "'NYSE'" },
+    ])
+    expect(beside.variables).toEqual([side, own])
+    expect(beside.sharedNames).toEqual(["venue"])
+  })
+
+  it.each([
+    ...TYPE_OPTIONS.map(({ value, label }) => {
+      const derived = normalizeVariable(
+        withVariableType(expressions({ derived: "@BASE + 1" })[0], value),
+      )!
+      if (derived.kind === "list")
+        derived.source = { type: "query", query: "SELECT @base" }
+      return { label, derived }
+    }),
+    {
+      label: "an unselected option",
+      derived: {
+        ...createListVariable("derived"),
+        source: { type: "custom" as const, entries: "1, @base AS other" },
+        selected: [{ value: "1", label: "One" }],
+      },
+    },
+  ])("refuses to discard an earlier global input of $label", ({ derived }) => {
+    // Given a global that reads @base before the notebook shadows it
+    const globals = expressions({ base: "1" })
+    const local = expressions({ Base: "2", after: "@base" })
+    const notebookViewState = inlineReferencedGlobals(
+      {
+        cells: [{ id: "a", position: 0, value: "SELECT @derived" }],
+        settings: { variables: local },
+      },
+      [...globals, derived],
+    )
+
+    // When the recipient has no matching global, the import must not write a broken notebook
+    expect(() => importBuffer({ notebookViewState })).toThrow(
+      "@derived needs global @base",
+    )
+
+    // Then a matching global still allows import, and later reads see the local
+    expect(
+      sanitizeBuffer({ notebookViewState }, globals).buffer.notebookViewState
+        ?.settings?.variables,
+    ).toEqual([derived, ...local])
+  })
+
+  it.each([
+    ["no variable list", {}],
+    // The Variables dialog stores one, also when it only changes globals.
+    ["an empty variable list", { variables: [] }],
+  ])("recognizes a notebook with %s that only uses globals", (_, settings) => {
+    // Given a notebook without variables, whose export carries a global
+    const stored = {
+      label: "Trades",
+      value: "",
+      position: 0,
+      notebookViewState: {
+        cells: [{ id: "a", position: 0, value: "select @venue" }],
+        settings,
+      },
+    }
+    const globals = [{ name: "venue", kind: "text" as const, value: "'LSE'" }]
+    const exported = {
+      ...stored,
+      notebookViewState: {
+        ...stored.notebookViewState,
+        settings: { globals },
+      },
+    }
+
+    // When it is imported again where that global exists
+    const { buffer } = sanitizeBuffer(exported, globals)
+
+    // Then it is recognized as the same notebook
+    expect(createBufferContentKey(buffer)).toEqual(
+      createBufferContentKey(sanitizeBuffer(stored, globals).buffer),
+    )
+  })
+
+  it("reports the entries it cannot read", () => {
+    // When
+    const result = importNotebookVariables(
+      {
+        globals: [{ name: "bad", kind: "list", source: { type: "query" } }],
+        variables: [pair, { kind: "text" }, 42],
+      },
+      [],
+    )
+
+    // Then
+    expect(result.variables.map((v) => v.name)).toEqual(["pair"])
+    expect(result.dropped).toEqual(["bad", "unnamed", "unnamed"])
+  })
+
+  it("still reads an older file that inlined globals into the notebook variables", () => {
+    // When
+    const result = importNotebookVariables({ variables: [venue, pair] }, [
+      { name: "venue", kind: "text" as const, value: "'NYSE'" },
+    ])
+
+    // Then
+    expect(result.variables.map((v) => v.name)).toEqual(["venue", "pair"])
+    expect(result.reusedGlobals).toEqual([])
   })
 })

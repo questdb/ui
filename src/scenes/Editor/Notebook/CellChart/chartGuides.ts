@@ -1,3 +1,8 @@
+import {
+  copyVolumePaneXAxisName,
+  volumePaneXAxisName,
+  X_GUIDES_ID,
+} from "./volumePane"
 import { columnIndexesOf } from "../../../../utils/questdb/columnBindings"
 import { paletteColor } from "../../../../theme/chartPalette"
 import { queryLabel } from "../queryPreview"
@@ -110,6 +115,8 @@ export function guideAxes(
     const measures = horizontal ? dim === "xAxis" : dim === "yAxis"
     for (const [index, axis] of (Array.isArray(raw) ? raw : [raw]).entries()) {
       if (!axis || axis.show === false || (index > 0 && !measures)) continue
+      // The volume pane's axis is not an axis a guide can name.
+      if ("gridIndex" in axis && axis.gridIndex) continue
       const timeCoordinate = timeCoordinates.get(axis)
       const kind =
         timeCoordinate || axis.type === "time"
@@ -131,10 +138,13 @@ export function guideAxes(
           : index
             ? "Right Y"
             : "Y"
+      const label =
+        axis.name ||
+        (dim === "xAxis" && !measures ? volumePaneXAxisName(axis) : undefined)
       axes.push({
         id: measures ? (index ? "right" : "left") : "x",
         kind,
-        name: [side, axis.name].filter(Boolean).join(" · "),
+        name: [side, label].filter(Boolean).join(" · "),
         dim,
         index,
         ...(timeCoordinate && { timeCoordinate }),
@@ -451,7 +461,7 @@ export function applyChartGuides(
     }
     if (lines.length || areas.length)
       series.push({
-        id: `chart-references-${axis.id === "x" ? "x" : index}`,
+        id: axis.id === "x" ? X_GUIDES_ID : `chart-references-${index}`,
         type: "line",
         data: [],
         silent: true,
@@ -472,23 +482,24 @@ export function applyChartGuides(
     if (slots.length) series.push(categoryBandSeries(axis, slots))
     if (axis.kind === "category" || lo > hi) continue
     const old = out[dim]
-    const update = (a: object) => ({
-      ...a,
-      dataMin:
-        "dataMin" in a && typeof a.dataMin === "number"
-          ? Math.min(a.dataMin, lo)
-          : lo,
-      dataMax:
-        "dataMax" in a && typeof a.dataMax === "number"
-          ? Math.max(a.dataMax, hi)
-          : hi,
-      ...(generatedLimits && axis.minimum !== undefined
-        ? { min: Math.min(lo, axis.minimum) }
-        : {}),
-      ...(generatedLimits && axis.maximum !== undefined
-        ? { max: Math.max(hi, axis.maximum) }
-        : {}),
-    })
+    const update = (a: object) =>
+      copyVolumePaneXAxisName(a, {
+        ...a,
+        dataMin:
+          "dataMin" in a && typeof a.dataMin === "number"
+            ? Math.min(a.dataMin, lo)
+            : lo,
+        dataMax:
+          "dataMax" in a && typeof a.dataMax === "number"
+            ? Math.max(a.dataMax, hi)
+            : hi,
+        ...(generatedLimits && axis.minimum !== undefined
+          ? { min: Math.min(lo, axis.minimum) }
+          : {}),
+        ...(generatedLimits && axis.maximum !== undefined
+          ? { max: Math.max(hi, axis.maximum) }
+          : {}),
+      })
     Object.assign(out, {
       [dim]: Array.isArray(old)
         ? old.map((a, i) => (i === index ? update(a) : a))

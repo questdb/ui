@@ -7,6 +7,8 @@ import {
   toTransferResult,
 } from "./notebookTransfer"
 import { MAX_NOTEBOOK_CELLS } from "../../store/notebook"
+import { savedVariablesParameter } from "../../scenes/Editor/Notebook/declareUtils"
+import { normalizeSnapshotResultQuery } from "../../scenes/Editor/Notebook/statementIdentity"
 import { toChartResult } from "../../scenes/Editor/Notebook/DrawCanvas/drawCanvasUtils"
 import { getQueriesFromText } from "../../scenes/Editor/Monaco/utils"
 import {
@@ -85,6 +87,39 @@ describe("notebook transfer", () => {
     expect(cell.result?.results[0]).toBe(result)
     expect(cell.result?.timestamp).toBe(123)
     expect(cell.mode).toBeUndefined()
+  })
+
+  it("records transferred editor results as bound without variables across hydration", () => {
+    // Given DQL results from SQL Editor, including commented, empty and whitespace queries
+    const cases = [
+      {
+        rawQuery: "SELECT * FROM trades_view",
+        expectedQuery: "SELECT * FROM trades_view",
+      },
+      {
+        rawQuery: "-- default view\nSELECT * FROM trades_view;",
+        expectedQuery: "SELECT * FROM trades_view",
+      },
+      { rawQuery: "   ", expectedQuery: "   " },
+      { rawQuery: "", expectedQuery: "" },
+    ]
+
+    for (const { rawQuery, expectedQuery } of cases) {
+      // When converted for transfer and normalized during snapshot hydration
+      const transferred = toTransferResult(raw(rawQuery), 123)
+      const hydrated = normalizeSnapshotResultQuery(transferred)
+
+      // Then effectiveQuery matches query so exports do not fall back to workspace globals
+      expect(transferred.query).toBe(expectedQuery)
+      expect(transferred.effectiveQuery).toBe(expectedQuery)
+      expect(hydrated).toBe(transferred)
+      expect(
+        savedVariablesParameter(
+          hydrated.query,
+          hydrated.type === "dql" ? hydrated.effectiveQuery : undefined,
+        ),
+      ).toBe("")
+    }
   })
 
   it("marks a first-page editor result truncated, so drawing it refetches the full frame", () => {

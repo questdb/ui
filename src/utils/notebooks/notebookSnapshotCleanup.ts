@@ -1,5 +1,4 @@
 import type { NotebookTransitionResult } from "./notebookController"
-import { NotebookToolError } from "./notebookToolError"
 
 type SnapshotDrops = Pick<
   NotebookTransitionResult<unknown>,
@@ -26,12 +25,4 @@ export const dropSnapshotsAfterPersist = (
       for (const cellId of cellIds) void drop(cellId)
     },
     () => undefined,
-  )
-
-export const persistFailure = (error: unknown): NotebookToolError =>
-  new NotebookToolError(
-    "persist_failed",
-    `The change is applied in the open notebook but was not saved: ${
-      error instanceof Error ? error.message : String(error)
-    }`,
   )

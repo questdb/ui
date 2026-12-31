@@ -1,5 +1,7 @@
 // @vitest-environment jsdom
 import { renderComponent } from "../../../../test/component"
+import { expressions } from "../../../../test/variables"
+import { withCreatedVariables } from "../variables/variableSelection"
 import React, { useState } from "react"
 import { fireEvent, screen } from "@testing-library/react"
 import userEvent from "@testing-library/user-event"
@@ -9,18 +11,19 @@ import {
   interactionErrors,
   newVariablesInUse,
   serverInteractionErrors,
-  withNewVariables,
   type InteractionsDraft,
 } from "./InteractionsEditor"
 
-const variables = [{ name: "symbol", value: "'BTC'" }]
+const variables = expressions({ symbol: "'BTC'" })
 
 let latest: InteractionsDraft = { created: {} }
 
 const Editor = ({
   initial = { created: {} },
+  declared = variables,
 }: {
   initial?: InteractionsDraft
+  declared?: typeof variables
 }) => {
   const [draft, setDraft] = useState(initial)
   latest = draft
@@ -28,7 +31,7 @@ const Editor = ({
     <InteractionsEditor
       draft={draft}
       onChange={setDraft}
-      variables={variables}
+      variables={declared}
       columns={[{ name: "ts" }, { name: "symbol" }]}
       clickTarget="item"
       errors={interactionErrors(draft, variables)}
@@ -84,6 +87,32 @@ describe("interactions editor", () => {
     ).toHaveTextContent("@symbol")
   })
 
+  it("offers a name once, with the value that cells read", async () => {
+    // Given a @symbol of the notebook next to a shared one
+    const own = expressions({ side: "'BUY'", symbol: "'SOL'" })
+    const shared = expressions({ Symbol: "'XRP'", venue: "'NYSE'" })
+    const initial = {
+      created: {},
+      interactions: { click: { variable: "symbol" } },
+    }
+    renderComponent(<Editor initial={initial} declared={[...own, ...shared]} />)
+
+    // When the user opens the list of variables
+    await userEvent.click(screen.getByRole("button", { name: /^Variable:/ }))
+
+    // Then it has the one of the notebook, and it is the picked one
+    const options = screen.getAllByRole("menuitemradio")
+    expect(options.map(({ textContent }) => textContent)).toEqual([
+      "@side'BUY'",
+      "@symbol'SOL'",
+      "@venue'NYSE'",
+      "New variable…",
+    ])
+    expect(screen.getByRole("menuitemradio", { checked: true })).toBe(
+      options[1],
+    )
+  })
+
   it("creates a variable for the click and discards the draft when turned off", async () => {
     // Given a chart with one available interaction
     renderComponent(<Editor />)
@@ -131,6 +160,15 @@ describe("interactions editor", () => {
     })
   })
 
+  it("refuses a variable the time range declares", () => {
+    expect(
+      interactionErrors(
+        { interactions: { click: { variable: "TimeFrom" } }, created: {} },
+        variables,
+      ),
+    ).toEqual({ click: "@TimeFrom is declared by the time range." })
+  })
+
   it("shows a variable a click creates on first use", () => {
     // Given / When
     renderComponent(
@@ -152,14 +190,15 @@ describe("interactions editor", () => {
   it("adds new variables without replacing existing ones or each other", () => {
     // Given / When / Then
     expect(
-      withNewVariables(variables, [
+      withCreatedVariables(variables, expressions({ desk: "'rates'" }), [
         { name: "symbol", value: "'ETH'" },
+        { name: "Desk", value: "'fx'" },
         { name: "t0", value: "now()" },
         { name: "t0", value: "now() - 1" },
       ]),
     ).toEqual([
       ...variables,
-      { name: "t0", value: "now()", valueAuthored: true },
+      { name: "t0", kind: "expression", value: "now()", valueAuthored: true },
     ])
     expect(
       interactionErrors(
@@ -186,27 +225,32 @@ describe("interactions editor", () => {
       ),
     ).toEqual({ click: "@Symbol already exists: pick it from the list." })
     expect(
-      withNewVariables(variables, [{ name: "SYMBOL", value: "'ETH'" }]),
+      withCreatedVariables(variables, [], [{ name: "SYMBOL", value: "'ETH'" }]),
     ).toEqual(variables)
   })
 
-  it("reports the server's error on the slot whose variable fails", async () => {
-    // Given a new variable the server rejects
+  it("checks a new variable with only what it reads, and reports the error on its slot", async () => {
+    // Given a new variable the server rejects, and one it does not read
+    const entries = [
+      ...variables,
+      ...expressions({ limit: "(SELECT max(x) FROM dropped)" }),
+    ]
     const draft: InteractionsDraft = {
       interactions: { click: { variable: "bad" } },
-      created: { click: { name: "bad", value: "nope(" } },
+      created: { click: { name: "bad", value: "nope(@symbol)" } },
     }
     const queries: string[] = []
 
     // When
-    const errors = await serverInteractionErrors(draft, variables, (query) => {
+    const errors = await serverInteractionErrors(draft, entries, (query) => {
       queries.push(query)
-      return Promise.resolve({ error: "unbalanced (" })
+      return Promise.resolve({ error: "unknown function: nope" })
     })
 
-    // Then it checked the variable after the notebook's and named the slot
-    expect(queries[0]).toContain("@symbol := 'BTC'")
-    expect(queries[0]).toContain("@bad := nope(")
-    expect(errors).toEqual({ click: "unbalanced (" })
+    // Then
+    expect(queries).toEqual([
+      "DECLARE\n  @symbol := 'BTC',\n  @bad := nope(@symbol)\nSELECT 1",
+    ])
+    expect(errors).toEqual({ click: "unknown function: nope" })
   })
 })

@@ -3,10 +3,10 @@ import type { Client } from "./questdb/client"
 import type { ColumnDefinition, Timings } from "./questdb/types"
 import {
   effectiveQueryOf,
-  mapVariablesError,
-  renderVariablesParameter,
+  explainError,
+  variablesParameterFor,
 } from "../scenes/Editor/Notebook/declareUtils"
-import type { NotebookVariable } from "../store/notebook"
+import type { DeclareEntry, NotebookVariable } from "../store/notebook"
 import {
   sessionFailureOf,
   type SessionFailure,
@@ -24,6 +24,8 @@ export type QueryExecResult = SessionFailure & {
   timestamp?: number
   timings?: Timings
   error?: string
+  // The server gave no answer about the query.
+  connectionError?: true
   notice?: string
 }
 
@@ -35,13 +37,17 @@ export type QueryExecResult = SessionFailure & {
 export const executeSingleRaw = async (
   quest: Client,
   sql: string,
-  globals: NotebookVariable[] | undefined,
+  entries: DeclareEntry[] | undefined,
   signal?: AbortSignal,
   limit: number = RESULT_DISPLAY_LIMIT,
-  options: { background?: boolean } = {},
+  options: {
+    background?: boolean
+    definedVariables?: readonly NotebookVariable[]
+  } = {},
 ): Promise<QueryExecResult> => {
   let cleanup: (() => void) | undefined
-  const variables = renderVariablesParameter(globals)
+  const variables = variablesParameterFor(sql, entries)
+  const effectiveQuery = effectiveQueryOf(sql, variables)
   try {
     if (signal?.aborted) {
       return {
@@ -53,7 +59,6 @@ export const executeSingleRaw = async (
         error: "Query aborted before execution.",
       }
     }
-    const effectiveQuery = effectiveQueryOf(sql, variables)
     const { promise, queryId } = quest.queryRaw(sql, {
       limit: `0,${limit}`,
       cancellable: true,
@@ -112,18 +117,23 @@ export const executeSingleRaw = async (
     return {
       type: "error",
       query: sql,
+      ...(!signal?.aborted &&
+        err?.requestNotSent !== true && { effectiveQuery }),
       columns: [],
       dataset: [],
       count: 0,
-      // an error in the variables names the variable
-      error:
-        err?.errorSource === "variables"
-          ? mapVariablesError(variables, {
-              error: message,
-              position: typeof err.position === "number" ? err.position : -1,
-              errorSource: "variables",
-            }).error
-          : message,
+      error: explainError(
+        sql,
+        entries,
+        variables,
+        {
+          error: message,
+          position: typeof err?.position === "number" ? err.position : -1,
+          ...(err?.errorSource === "variables" && { errorSource: "variables" }),
+        },
+        options.definedVariables,
+      ).error,
+      ...(err?.connectionError === true && { connectionError: true }),
       ...sessionFailureOf(e),
     }
   } finally {

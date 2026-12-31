@@ -137,6 +137,7 @@
     "@types/topojson-client": "^3.1.5",
     "@vitejs/plugin-react": "^5.1.0",
     "@vitest/coverage-v8": "1.6.1",
+    "ajv": "^8.17.1",
     "babel-plugin-styled-components": "^2.0.7",
     "bundlewatch": "^0.3.3",
     "cross-env": "7.0.2",

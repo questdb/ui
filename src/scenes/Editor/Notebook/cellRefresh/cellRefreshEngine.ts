@@ -1,7 +1,5 @@
-import type {
-  ExecuteSingle,
-  QueryExecResult,
-} from "../../../../hooks/useQueryExecution"
+import type { CapturedExecution } from "../variables/captureExecution"
+import type { QueryExecResult } from "../../../../hooks/useQueryExecution"
 import { runAdaptivePollLoop } from "../../../../hooks/useAdaptivePoll"
 import { runFixedIntervalPollLoop } from "../../../../utils/runFixedIntervalPollLoop"
 import { sleep } from "../../../../utils/sleep"
@@ -12,10 +10,7 @@ import type {
   NotebookCell,
   SingleQueryResult,
 } from "../../../../store/notebook"
-import type {
-  Timings,
-  ValidateQueryResult,
-} from "../../../../utils/questdb/types"
+import type { Timings } from "../../../../utils/questdb/types"
 import {
   classifyStatements,
   type ClassifiedStatement,
@@ -90,11 +85,9 @@ export type CellFetchState = {
   queriesKey: string
   fetching: boolean
   settledKey: string | null
+  // While an edited cell awaits reclassification the UI keeps showing the last
+  // known class; the fresh barrier classification stays the enforcement gate.
   classifyBlock: CellClassifyBlock | null
-  // The queriesKey the last completed classification described. While an
-  // edited cell awaits reclassification the UI keeps showing the last known
-  // class; the fresh barrier classification stays the enforcement gate.
-  classifiedKey: string | null
   // Per-statement refresh channel. Grid slots report their own in-flight and
   // failure state here (old rows stay visible); chart entries re-derive
   // slotErrors from their settled frame so both views feed one
@@ -121,13 +114,16 @@ export type CellFetchState = {
 const REFRESH_READ = { background: true }
 
 export type CellRefreshDeps = {
-  // Called once per round: every statement of the round is sent with the
-  // variables read when it starts.
-  executorForRun: () => ExecuteSingle
-  validateWithGlobals: (
+  // Called once per round: the variables the SQL uses are read once they
+  // settle, and validation and every statement of the round are sent with them.
+  captureExecution: (
+    cellId: string,
     sql: string,
     signal?: AbortSignal,
-  ) => Promise<ValidateQueryResult>
+    onCapture?: (bindingFor: (statement: string) => string) => void,
+  ) => Promise<CapturedExecution>
+  // Checks the values again that the SQL uses and whose check got no answer.
+  recheckValues?: (sql: string, options: { isByUser: boolean }) => void
   setCellResult: (cellId: string, result: CellResult | undefined) => void
   getCellResult: (cellId: string) => CellResult | null | undefined
   onUnchangedGridResult?: (
@@ -135,8 +131,14 @@ export type CellRefreshDeps = {
     key: StatementKey,
     result: DqlQueryResult,
   ) => void
-  // The variable values a statement reads now, and a result was read with.
-  statementBinding?: (sql: string) => string | undefined
+  // The variable values a cell's statement reads now, and a result was read
+  // with. A statement has no binding while a value that it names can change.
+  statementBinding?: (cellId: string, sql: string) => string | undefined
+  // Its binding until then, if it is known what the values were.
+  lastKnownBinding?: (cellId: string, sql: string) => string | undefined
+  // What it reads as the user or an agent set it, known also in the meantime,
+  // but not before the definitions and the stored values of lists are read.
+  statementInputs?: (cellId: string, sql: string) => string | undefined
   resultBinding?: (result: SingleQueryResult) => string | undefined
   isDrawCell: (cellId: string) => boolean
   isCellRunning: (cellId: string) => boolean
@@ -165,7 +167,6 @@ const initialFetchState = (queries: string[]): CellFetchState => ({
   fetching: false,
   settledKey: null,
   classifyBlock: null,
-  classifiedKey: null,
   slotFetching: new Set(),
   manualGridRefresh: false,
   slotErrors: new Map(),
@@ -248,9 +249,14 @@ const errorMessage = (cause: unknown): string => {
 const isNotExecuted = (result: QueryExecResult): boolean =>
   result.type === "error" && result.requestNotSent === true
 
-const errorExecResult = (query: string, cause: unknown): QueryExecResult => ({
+const errorExecResult = (
+  query: string,
+  cause: unknown,
+  effectiveQuery?: string,
+): QueryExecResult => ({
   type: "error",
   query,
+  ...(effectiveQuery !== undefined && { effectiveQuery }),
   columns: [],
   dataset: [],
   count: 0,
@@ -345,17 +351,26 @@ const sameStateValue = (a: unknown, b: unknown): boolean => {
 }
 
 // A statement slot's rows are current when read with the variable values the
-// statement reads now (`desired`). A slot holds a target the user stopped it
-// at (Stop, or Apply in the Variables popover) or a read for it failed at:
-// neither is read again until the target moves or the user asks.
+// statement reads now. `desired` is the last target whose values were all known,
+// and `inputs` what was set for it. While other inputs are set and their values
+// are still to come, these inputs are the target: a round starts, and waits. For
+// a slot that is first seen in the meantime, the target is `lastKnown`, if any.
+// A slot that the user stopped, or whose read failed, is on hold until the user
+// asks for it or the statement reads something else: other inputs are set, or its
+// target is another one. If that was not known yet, it is the first one to come.
 type SlotTarget = {
   desired?: string
-  stoppedAt?: string
-  failedAt?: string
+  lastKnown?: string
+  inputs?: string
+  hold?: { inputs?: string; target?: string }
 }
 
-const holdsTarget = (slot: SlotTarget): boolean =>
-  slot.stoppedAt === slot.desired || slot.failedAt === slot.desired
+type RoundExecution = {
+  outcome: NotebookExecutionOutcome
+  // When the variables of the round had their values. The wait for them says
+  // nothing about how often its statements can be read.
+  startedAt?: number
+}
 
 type Entry = {
   kind: CellEntryKind
@@ -366,8 +381,9 @@ type Entry = {
   visible: boolean
   pendingManualRefresh: boolean
   manualRefreshInFlight: boolean
-  // The target each slot of the in-flight round reads.
-  roundTargets: Map<StatementKey, string>
+  // Only slots this round intends to read. Their targets can be unknown
+  // until the round captures the declarations for validation and execution.
+  roundTargets: Map<StatementKey, string | undefined>
   // A grid round swapped rows in that are not on disk yet.
   unsavedCommit: boolean
   // A zero-survivor collapse dropped the display but kept the disk snapshot;
@@ -384,6 +400,7 @@ type Entry = {
   sqlDebounce: ReturnType<typeof setTimeout> | null
   pendingSql: string | null
   inFlight: AbortController | null
+  execution: RoundExecution
   slotAborts: Map<StatementKey, AbortController>
   classifyAbort: AbortController | null
   poll: AbortController | null
@@ -395,6 +412,25 @@ type Entry = {
   lastClearedSqlHash: string | null
   pendingSnapshot: { results: SingleQueryResult[]; durationMs: number } | null
   snapshotTimer: ReturnType<typeof setTimeout> | null
+}
+
+// Until then a round has sent nothing, and it reads whatever values come.
+const hasValues = ({ inFlight, execution }: Entry): boolean =>
+  inFlight !== null && execution.startedAt !== undefined
+
+// The check of a cell says that it writes, and before that the result of one of
+// its statements does. One that was deleted during its run leaves a result.
+const hasWrite = ({ state }: Entry, frame: CellResult | null | undefined) =>
+  state.classifyBlock?.kind === "write" ||
+  (frame &&
+    reconcileCellResultForStatements(frame, state.queries)?.results.some(
+      ({ type }) => type === "ddl" || type === "dml",
+    ))
+
+// What a round marks before the check: a statement without rows can be a write.
+const marks = ({ roundTargets }: Entry, frame?: CellResult | null) => {
+  const rows = resultsByKey(frame)
+  return [...roundTargets.keys()].filter((key) => rows.get(key)?.type === "dql")
 }
 
 export class CellRefreshEngine {
@@ -417,7 +453,7 @@ export class CellRefreshEngine {
   // Per cell, so a Stop outlives an entry that appears or changes kind.
   private targets = new Map<string, Map<StatementKey, SlotTarget>>()
   // Rows that do not say what they were read with (an error, an old result)
-  // count as read with their slot's target when the engine first saw them.
+  // count as read for what was set when the engine first saw them.
   private assumedBindings = new WeakMap<SingleQueryResult, string | undefined>()
   private stopOnSessionEnd: (() => void) | null = null
 
@@ -561,7 +597,8 @@ export class CellRefreshEngine {
   // Cancel acts per statement. After the barrier it aborts that slot's
   // execution; before the barrier it drops the execution intent only — the
   // validation still completes, so the barrier settles with every class known
-  // and one DDL/DML statement still blocks the cell.
+  // and one DDL/DML statement still blocks the cell. A round that waits for its
+  // values with nothing left to read ends.
   // Stops a chart's in-flight round. The marker lets a chart with no data
   // settle on a cancelled state instead of spinning; the next round clears it.
   // The stop counts as the round's end, so a poll restarted by a reveal waits
@@ -569,7 +606,7 @@ export class CellRefreshEngine {
   cancelChartFetch(cellId: string) {
     const entry = this.entries.get(cellId)
     if (!entry || entry.kind !== "chart" || !entry.inFlight) return
-    this.holdStopped(entry, [...entry.roundTargets.keys()])
+    this.holdStopped(cellId, entry.state.queries)
     this.abortRound(entry)
     entry.manualRefreshInFlight = false
     entry.lastFetchedAt = Date.now()
@@ -581,11 +618,14 @@ export class CellRefreshEngine {
     if (!entry || entry.kind !== "grid") return
     if (!entry.inFlight) return
     entry.slotAborts.get(statementKey)?.abort()
-    this.holdStopped(entry, [statementKey])
+    if (entry.roundTargets.delete(statementKey))
+      this.holdStopped(cellId, entry.state.queries, statementKey)
     const cancelledSlots = new Set(entry.state.cancelledSlots)
     cancelledSlots.add(statementKey)
     this.setState(entry, { cancelledSlots })
-    entry.slotAborts.get(statementKey)?.abort()
+    this.endSlotFetching(entry, statementKey)
+    if (entry.roundTargets.size === 0 && !hasValues(entry))
+      entry.inFlight.abort()
   }
 
   refreshAll(): { refreshed: number; skippedWrites: number } {
@@ -606,21 +646,16 @@ export class CellRefreshEngine {
       }
       // A repeat click must not abort the fetch the previous click started; a
       // background poll fetch queried pre-click state, so supersede it.
-      if (entry.inFlight && entry.manualRefreshInFlight) continue
+      if (hasValues(entry) && entry.manualRefreshInFlight) continue
       this.forceRefresh(entry)
     }
     return { refreshed, skippedWrites }
   }
 
   // The variables changed: visible cells re-read the rows read with other
-  // values; with `hold` (Apply in the Variables popover) rows on screen stay.
-  variablesChanged(hold = false) {
-    for (const entry of this.entries.values()) {
-      const frame = this.getDeps().getCellResult(entry.cellId)
-      const held = hold && frame != null
-      this.noteTargets(entry.cellId, entry.state.queries, frame, held)
-      this.reconcile(entry)
-    }
+  // values.
+  variablesChanged() {
+    for (const entry of this.entries.values()) this.reconcile(entry)
   }
 
   // A selection repeated the current value: the matching cells drop their
@@ -629,7 +664,13 @@ export class CellRefreshEngine {
     for (const entry of this.entries.values()) {
       if (!match(entry.cellId, entry.pendingSql ?? entry.sql)) continue
       this.releaseHolds(entry.cellId)
-      this.reconcile(entry)
+      const hadFailedClassify = entry.state.classifyBlock?.kind === "failed"
+      if (hadFailedClassify)
+        this.clearFailedClassify(
+          entry,
+          this.getDeps().getCellResult(entry.cellId),
+        )
+      this.reconcile(entry, hadFailedClassify)
     }
   }
 
@@ -643,23 +684,24 @@ export class CellRefreshEngine {
       entry.state.settledKey !== entry.state.queriesKey
     )
       this.setState(entry, { fetchCancelled: true })
-    this.noteTargets(cellId, queries, this.getDeps().getCellResult(cellId))
-    for (const slot of this.targets.get(cellId)?.values() ?? [])
-      slot.stoppedAt = slot.desired
+    this.holdStopped(cellId, queries)
   }
 
-  private holdStopped(entry: Entry, keys: StatementKey[]) {
-    for (const key of keys) {
-      const target = entry.roundTargets.get(key)
-      if (!entry.roundTargets.delete(key)) continue
-      const slot = this.slotTarget(entry.cellId, key)
-      slot.stoppedAt = slot.desired ?? target
-    }
+  private holdStopped(cellId: string, queries: string[], only?: StatementKey) {
+    const { getCellResult, statementBinding, statementInputs } = this.getDeps()
+    this.noteTargets(cellId, queries, getCellResult(cellId))
+    statementKeysFor(queries).forEach((key, index) => {
+      if (only !== undefined && key !== only) return
+      this.slotTarget(cellId, key).hold = {
+        inputs: statementInputs?.(cellId, queries[index]),
+        target: statementBinding?.(cellId, queries[index]),
+      }
+    })
   }
 
   private releaseHolds(cellId: string) {
     for (const slot of this.targets.get(cellId)?.values() ?? [])
-      slot.stoppedAt = slot.failedAt = undefined
+      slot.hold = undefined
   }
 
   private slotTarget(cellId: string, key: StatementKey): SlotTarget {
@@ -681,85 +723,166 @@ export class CellRefreshEngine {
   private observedBinding(
     result: SingleQueryResult | undefined,
     slot: SlotTarget,
-    desired = slot.desired,
+    assumed = slot.desired,
   ): string | undefined {
     if (result?.type !== "dql" && result?.type !== "error") return undefined
     if (result.type === "error" && result.stoppedByUser) return undefined
-    const read = this.resultBinding(result)
-    if (read !== undefined) return read
-    if (this.assumedBindings.get(result) === undefined)
-      this.assumedBindings.set(result, slot.desired ?? desired)
-    return this.assumedBindings.get(result)
+    const read = this.resultBinding(result) ?? slot.desired ?? assumed
+    this.assumedBindings.set(result, read)
+    return read
   }
 
-  // Moves each slot to the current target, releasing (or, with `hold`,
-  // renewing) the holds of a slot whose target moved.
+  private clearFailedClassify(
+    entry: Entry,
+    frame: CellResult | null | undefined,
+  ) {
+    if (entry.state.classifyBlock?.kind !== "failed") return
+    const unframedChart =
+      entry.kind === "chart" &&
+      !coversEditorStatements(frame, entry.state.queries)
+    this.setState(entry, {
+      classifyBlock: null,
+      ...(unframedChart ? { settledKey: null } : {}),
+    })
+  }
+
+  // Moves each slot to the current target, ends the hold of anything else, and
+  // returns the targets that are not on hold. What a grid's refresh failed with
+  // ends with the hold, on disk too. A released grid has an empty hold until its
+  // rows are back: that fits no value, so both end then.
   private noteTargets(
     cellId: string,
     queries: string[],
     frame: CellResult | null | undefined,
-    hold = false,
-  ) {
+  ): Map<StatementKey, string> {
+    const deps = this.getDeps()
     const results = resultsByKey(frame)
+    const targets = new Map<StatementKey, string>()
+    const entry = this.entries.get(cellId)
+    const errors = entry?.state.slotErrors
+    let bindingsChanged = false
     statementKeysFor(queries).forEach((key, index) => {
-      const desired = this.getDeps().statementBinding?.(queries[index])
+      const sql = queries[index]
+      const desired = deps.statementBinding?.(cellId, sql)
+      const inputs = deps.statementInputs?.(cellId, sql)
       const slot = this.slotTarget(cellId, key)
-      this.observedBinding(results.get(key), slot, desired)
-      const moved = slot.desired !== undefined && slot.desired !== desired
-      slot.desired = desired
-      if (!moved) return
-      slot.stoppedAt = hold ? desired : undefined
-      slot.failedAt = undefined
+      const prevDesired = slot.desired
+      const prevInputs = slot.inputs
+      slot.lastKnown ??= deps.lastKnownBinding?.(cellId, sql)
+      slot.inputs ??= inputs
+      const assumed = slot.inputs === inputs ? desired : slot.inputs
+      this.observedBinding(results.get(key), slot, desired && assumed)
+      const { hold } = slot
+      let holdReleased = false
+      if (hold) {
+        hold.target ??= desired
+        if (
+          hold.inputs !== inputs ||
+          hold.target !== (desired ?? hold.target)
+        ) {
+          const isGrid = entry?.kind === "grid"
+          if (isGrid) this.clearSlotError(entry, key)
+          slot.hold = frame || !isGrid ? undefined : {}
+          holdReleased = true
+        }
+      }
+      if (desired !== undefined) Object.assign(slot, { desired, inputs })
+      if (
+        holdReleased ||
+        (!slot.hold &&
+          ((prevInputs !== undefined && prevInputs !== inputs) ||
+            (prevDesired !== undefined &&
+              desired !== undefined &&
+              prevDesired !== desired)))
+      )
+        bindingsChanged = true
+      const known = slot.desired ?? slot.lastKnown
+      const target = slot.inputs === inputs ? known : inputs
+      if (!slot.hold && target !== undefined) targets.set(key, target)
     })
+    if (entry && bindingsChanged) this.clearFailedClassify(entry, frame)
+    if (entry && entry.state.slotErrors !== errors)
+      this.persistGridFrame(entry, true)
+    return targets
   }
 
   // A visible cell the foreground does not own re-reads stale results by
   // statement identity unless the slot holds its target. Grids can carry
   // executed results across edits. Charts reconcile a complete frame.
-  // A round reading an older target is superseded; one reading current
-  // targets ends first, and its end reconciles again.
-  private reconcile(entry: Entry) {
+  // A round for an older target is superseded, and the next one also reads what
+  // a refresh or a tick asked it for. One that still waits for its values, seen
+  // or not, reads these too. Any other ends first, and its end reconciles again.
+  private reconcile(entry: Entry, failedClassifyCleared = false) {
     const { cellId } = entry
-    const { queries, queriesKey, classifyBlock } = entry.state
+    const { queries, queriesKey } = entry.state
     const frame = this.getDeps().getCellResult(cellId)
-    this.noteTargets(cellId, queries, frame)
+    const hadFailedClassify = entry.state.classifyBlock?.kind === "failed"
+    const targets = this.noteTargets(cellId, queries, frame)
+    const retryClassify =
+      failedClassifyCleared ||
+      (hadFailedClassify && entry.state.classifyBlock === null)
+    const isWaiting = entry.inFlight !== null && !hasValues(entry)
+    const isEdited =
+      entry.pendingSql !== null &&
+      joinQueriesKey(getQueriesFromText(entry.pendingSql)) !== queriesKey
     if (
-      !entry.visible ||
-      this.documentHidden ||
-      (entry.pendingSql !== null &&
-        joinQueriesKey(getQueriesFromText(entry.pendingSql)) !== queriesKey) ||
+      (!isWaiting && (!entry.visible || this.documentHidden || isEdited)) ||
       this.foregroundOwnsCell(cellId) ||
-      (entry.kind === "grid" && classifyBlock?.kind === "write")
+      (entry.kind === "grid" && hasWrite(entry, frame))
     )
       return
-    const keys = statementKeysFor(queries)
-    const slots = keys.map((key) => this.slotTarget(cellId, key))
     if (entry.kind === "chart" && !coversEditorStatements(frame, queries)) {
-      // A chart stopped before it drew anything draws for new values.
-      const moved = slots.some((slot) => !holdsTarget(slot))
-      if (entry.state.fetchCancelled && !entry.inFlight && moved)
+      const needsSettle =
+        entry.ensureAttempted &&
+        entry.resultLoadUnsubscribe === null &&
+        entry.state.settledKey !== queriesKey &&
+        entry.state.classifyBlock === null &&
+        !entry.deferInitialDraw
+      // A chart stopped or blocked on a failed classify before drawing draws for new values.
+      if (
+        (entry.state.fetchCancelled || retryClassify || needsSettle) &&
+        !entry.inFlight &&
+        targets.size > 0
+      )
         void this.fetchOnce(entry, "settle")
       return
     }
-    const reading = (index: number) => entry.roundTargets.get(keys[index])
-    const outdated = slots.some(
-      (slot, i) =>
-        !holdsTarget(slot) && (reading(i) ?? slot.desired) !== slot.desired,
+    const outdated = [...targets].some(
+      ([key, target]) => (entry.roundTargets.get(key) ?? target) !== target,
     )
+    const results = resultsByKey(frame)
+    const readWith = (key: StatementKey) =>
+      this.observedBinding(results.get(key), this.slotTarget(cellId, key))
+    const stale = new Map<StatementKey, string | undefined>()
     if (outdated) {
+      // A pick by itself only reads rows that were read with another value, and
+      // none that are on hold.
+      for (const [key, target] of entry.roundTargets)
+        if (
+          target === undefined ||
+          this.slotTarget(cellId, key).hold ||
+          (readWith(key) ?? target) === target
+        )
+          stale.set(key, undefined)
       this.abortRound(entry)
       entry.manualRefreshInFlight = false
     }
-    const results = resultsByKey(frame)
-    const stale = new Set<StatementKey>()
-    slots.forEach((slot, i) => {
-      if (slot.desired === undefined || holdsTarget(slot)) return
-      if (reading(i) === slot.desired) return
-      const read = this.observedBinding(results.get(keys[i]), slot)
-      if (read !== undefined && read !== slot.desired) stale.add(keys[i])
+    targets.forEach((target, key) => {
+      if (stale.has(key) || entry.roundTargets.get(key) === target) return
+      const read = readWith(key)
+      if (read !== undefined && read !== target) stale.set(key, target)
     })
-    if (stale.size === 0 || entry.inFlight || entry.manualRefreshInFlight)
+    if (stale.size === 0) return
+    if (entry.inFlight && !hasValues(entry)) {
+      entry.roundTargets = new Map([...stale, ...entry.roundTargets])
+      entry.manualRefreshInFlight = true
+      this.setState(entry, {
+        slotFetching: new Set(marks(entry, frame)),
+        manualGridRefresh: true,
+      })
       return
+    }
+    if (entry.inFlight || entry.manualRefreshInFlight) return
     entry.manualRefreshInFlight = true
     void this.fetchOnce(entry, "reconcile", stale)
   }
@@ -848,9 +971,7 @@ export class CellRefreshEngine {
       const targets = this.targets.get(entry.cellId)
       const heldStatements =
         entry.kind === "chart" && !entry.state.fetching && targets
-          ? [...targets].flatMap(([key, { desired, stoppedAt }]) =>
-              desired !== undefined && stoppedAt === desired ? [key] : [],
-            )
+          ? [...targets].flatMap(([key, { hold }]) => (hold ? [key] : []))
           : []
       out.set(entry.cellId, {
         refreshing: entry.state.fetching,
@@ -1023,6 +1144,7 @@ export class CellRefreshEngine {
       sqlDebounce: null,
       pendingSql: null,
       inFlight: null,
+      execution: { outcome: "not_started" },
       slotAborts: new Map(),
       classifyAbort: null,
       poll: null,
@@ -1068,6 +1190,7 @@ export class CellRefreshEngine {
       const sql = entry.pendingSql
       entry.pendingSql = null
       if (sql != null && sql !== entry.sql) this.applySql(entry, sql)
+      else if (sql === entry.sql) this.settleUnchangedSql(entry)
     }, SQL_DEBOUNCE_MS)
   }
 
@@ -1176,6 +1299,18 @@ export class CellRefreshEngine {
     if (entry.kind === "grid") this.ensureClassified(entry)
   }
 
+  private settleUnchangedSql(entry: Entry) {
+    if (
+      entry.kind === "chart" &&
+      entry.visible &&
+      !this.documentHidden &&
+      entry.state.settledKey !== entry.state.queriesKey &&
+      entry.state.classifyBlock === null
+    )
+      this.ensureData(entry)
+    this.reconcile(entry)
+  }
+
   // One render for the whole pass: the statement list and the frame it
   // reconciles into land together, so no consumer sees them disagree.
   private applySql(entry: Entry, sql: string) {
@@ -1183,7 +1318,7 @@ export class CellRefreshEngine {
     // revoke a running read of that same statement set.
     if (joinQueriesKey(getQueriesFromText(sql)) === entry.state.queriesKey) {
       entry.sql = sql
-      this.reconcile(entry)
+      this.settleUnchangedSql(entry)
       return
     }
     this.applySqlState(entry, sql)
@@ -1434,12 +1569,22 @@ export class CellRefreshEngine {
   private async fetchOnce(
     entry: Entry,
     reason: FetchReason,
-    only?: ReadonlySet<StatementKey>,
+    only?: Entry["roundTargets"],
   ): Promise<number | void> {
     const manual = reason === "manual" || reason === "reconcile"
     // A poll tick must not abort the round a refresh click started — skip it;
-    // the loop resumes on its own schedule once the manual round settles.
-    if (!manual && entry.inFlight && entry.manualRefreshInFlight) return
+    // the loop resumes on its own schedule once the manual round settles. A
+    // round that still waits for its values reads what the tick would.
+    if (!manual && entry.inFlight && entry.manualRefreshInFlight) {
+      if (!hasValues(entry))
+        for (const key of statementKeysFor(entry.state.queries))
+          entry.roundTargets.set(key, undefined)
+      return
+    }
+    // A value that is checked again has no target yet, so this comes before the
+    // round notes its targets.
+    const isByUser = reason === "manual"
+    this.getDeps().recheckValues?.(entry.sql, { isByUser })
     // Supersede any in-flight round up front, so a slow earlier response can't
     // land after the query changed — including when it's cleared to empty.
     this.abortRound(entry)
@@ -1468,10 +1613,8 @@ export class CellRefreshEngine {
     }
     // A grid refresh re-runs an existing frame; with nothing on screen there
     // is nothing to refresh — the first frame always comes from the run path.
-    if (
-      entry.kind === "grid" &&
-      this.getDeps().getCellResult(entry.cellId) == null
-    ) {
+    const frame = this.getDeps().getCellResult(entry.cellId)
+    if (entry.kind === "grid" && frame == null) {
       // A snapshot still loading reconciles, and redeems a click, once loaded.
       const userAsked = manual || entry.manualRefreshInFlight
       entry.manualRefreshInFlight = false
@@ -1484,35 +1627,45 @@ export class CellRefreshEngine {
     }
     const ac = new AbortController()
     entry.inFlight = ac
-    statementKeysFor(queries).forEach((key, index) => {
-      const desired = this.getDeps().statementBinding?.(queries[index])
-      if (desired !== undefined && (!only || only.has(key)))
-        entry.roundTargets.set(key, desired)
-    })
+    entry.roundTargets =
+      only ??
+      new Map(
+        statementKeysFor(queries).map((key, index) => [
+          key,
+          this.getDeps().statementBinding?.(entry.cellId, queries[index]),
+        ]),
+      )
+    const userAsked = manual || entry.manualRefreshInFlight
     this.setState(entry, {
       fetching: true,
+      slotFetching: new Set(hasWrite(entry, frame) ? [] : marks(entry, frame)),
+      manualGridRefresh: userAsked,
       cancelledSlots: new Set(),
       fetchCancelled: false,
     })
     const start = performance.now()
-    const userAsked = manual || entry.manualRefreshInFlight
     const initial = !this.initialExecutions.has(entry.cellId)
     this.initialExecutions.add(entry.cellId)
     const session = authSessionState.capture()
-    const execution: { outcome: NotebookExecutionOutcome } = {
-      outcome: "not_started",
-    }
+    const execution: RoundExecution = { outcome: "not_started" }
+    entry.execution = execution
     try {
       if (entry.kind === "grid")
-        await this.runGridRound(entry, ac, userAsked, execution, only)
-      else await this.runChartFetch(entry, ac, reason, execution, only)
-      return performance.now() - start
+        await this.runGridRound(entry, ac, userAsked, execution)
+      else await this.runChartFetch(entry, ac, reason, execution)
+      const { startedAt } = execution
+      return startedAt === undefined ? 0 : performance.now() - startedAt
     } catch (error) {
       execution.outcome = "error"
       throw error
     } finally {
-      // Report manual actions and the first fetch, never recurring poll ticks.
-      if ((userAsked || initial) && session.isCurrent())
+      // Report manual actions and the first fetch, never recurring poll ticks. A
+      // pick counts once its values are there.
+      const isReported =
+        reason === "reconcile"
+          ? execution.startedAt !== undefined
+          : userAsked || initial
+      if (isReported && session.isCurrent())
         trackNotebookExecution({
           notebookId: this.bufferId,
           cellId: entry.cellId,
@@ -1528,13 +1681,35 @@ export class CellRefreshEngine {
   // for the write gate and slot exclusion. Validation requests are ROUND-owned
   // (a slot cancel never aborts them — the barrier needs every class);
   // execution requests are SLOT-owned.
+  // The round's variables are captured once, so validation and every
+  // statement of the round see the same values.
+  private captureForRound(
+    entry: Entry,
+    round: AbortController,
+  ): Promise<CapturedExecution> {
+    return this.getDeps().captureExecution(
+      entry.cellId,
+      entry.sql,
+      round.signal,
+      (bindingFor) => {
+        if (entry.inFlight !== round) return
+        const { queries } = entry.state
+        statementKeysFor(queries).forEach((key, index) => {
+          if (entry.roundTargets.has(key))
+            entry.roundTargets.set(key, bindingFor(queries[index]))
+        })
+      },
+    )
+  }
+
   private classifyForRound(
     entry: Entry,
     round: AbortController,
+    captured: CapturedExecution,
   ): Promise<ClassifiedStatement[]> {
     return classifyStatements(entry.sql, (sql) =>
       this.limitRequest(
-        () => this.getDeps().validateWithGlobals(sql, round.signal),
+        () => captured.validateWithGlobals(sql, round.signal),
         round.signal,
       ),
     )
@@ -1544,11 +1719,9 @@ export class CellRefreshEngine {
     entry: Entry,
     ac: AbortController,
     reason: FetchReason,
-    execution: { outcome: NotebookExecutionOutcome },
-    only?: ReadonlySet<StatementKey>,
+    execution: RoundExecution,
   ) {
     const deps = this.getDeps()
-    const executeSingle = deps.executorForRun()
     const { queries, queriesKey } = entry.state
     try {
       // Runtime backstop: a user typing DDL into an already-draw cell would
@@ -1556,9 +1729,12 @@ export class CellRefreshEngine {
       // validation is never executed — re-validating it every tick means an
       // INSERT whose missing table appears later classifies as a write and
       // gets blocked, instead of silently running.
+      let captured: CapturedExecution
       let classified: ClassifiedStatement[]
       try {
-        classified = await this.classifyForRound(entry, ac)
+        captured = await this.captureForRound(entry, ac)
+        execution.startedAt = performance.now()
+        classified = await this.classifyForRound(entry, ac, captured)
       } catch (e) {
         if (ac.signal.aborted) return
         execution.outcome = "validation_failed"
@@ -1579,7 +1755,6 @@ export class CellRefreshEngine {
             kind: "write",
             queryType: offender.queryType ?? "write",
           },
-          classifiedKey: queriesKey,
           settledKey: queriesKey,
         })
         // The cell now holds a write — drop any stale rows the grid would show.
@@ -1587,7 +1762,7 @@ export class CellRefreshEngine {
         this.clearCellData(entry)
         return
       }
-      this.setState(entry, { classifyBlock: null, classifiedKey: queriesKey })
+      this.setState(entry, { classifyBlock: null })
       // A settle keeps the current chartable rows of unchanged statements, a
       // reconcile every statement it does not re-read; others read them all.
       const carried =
@@ -1597,9 +1772,10 @@ export class CellRefreshEngine {
       const carriedResults = statementKeysFor(queries).map((key, index) => {
         const previous = carried.get(key)
         if (!previous) return undefined
-        if (reason === "reconcile") return only?.has(key) ? undefined : previous
+        if (reason === "reconcile")
+          return entry.roundTargets.has(key) ? undefined : previous
         // A SQL edit can supersede a variable refresh before its frame lands.
-        const desired = deps.statementBinding?.(queries[index])
+        const desired = deps.statementBinding?.(entry.cellId, queries[index])
         const read = deps.resultBinding?.(previous)
         return isChartableResult(previous) &&
           (desired === undefined || read === undefined || read === desired)
@@ -1612,14 +1788,24 @@ export class CellRefreshEngine {
           const stmt = classified[index]
           if (stmt?.klass === "ERROR")
             return Promise.resolve(
-              errorExecResult(q, stmt.error ?? "Invalid statement"),
+              errorExecResult(
+                q,
+                stmt.error ?? "Invalid statement",
+                captured.effectiveQueryFor?.(q),
+              ),
             )
           const previous = carriedResults[index]
           if (previous) return Promise.resolve(toExecResult(previous))
           return this.limitRequest(
-            () => executeSingle(q, ac.signal, NOTEBOOK_ROW_CAP, REFRESH_READ),
+            () =>
+              captured.executeSingle(
+                q,
+                ac.signal,
+                NOTEBOOK_ROW_CAP,
+                REFRESH_READ,
+              ),
             ac.signal,
-          ).catch((e) => errorExecResult(q, e))
+          ).catch((e) => errorExecResult(q, e, captured.effectiveQueryFor?.(q)))
         }),
       )
       const fetchDurationMs = Date.now() - fetchStartedAt
@@ -1733,16 +1919,17 @@ export class CellRefreshEngine {
     entry: Entry,
     round: AbortController,
     manual: boolean,
-    execution: { outcome: NotebookExecutionOutcome },
-    only?: ReadonlySet<StatementKey>,
+    execution: RoundExecution,
   ) {
     const deps = this.getDeps()
-    const executeSingle = deps.executorForRun()
     const { queries, queriesKey } = entry.state
     try {
+      let captured: CapturedExecution
       let classified: ClassifiedStatement[]
       try {
-        classified = await this.classifyForRound(entry, round)
+        captured = await this.captureForRound(entry, round)
+        execution.startedAt = performance.now()
+        classified = await this.classifyForRound(entry, round, captured)
       } catch (e) {
         if (round.signal.aborted) return
         execution.outcome = "validation_failed"
@@ -1751,6 +1938,8 @@ export class CellRefreshEngine {
           classifyBlock: { kind: "failed", message },
           settledKey: queriesKey,
         })
+        for (const key of entry.roundTargets.keys())
+          this.setSlotError(entry, key, message)
         return
       }
       if (round.signal.aborted) return
@@ -1763,7 +1952,6 @@ export class CellRefreshEngine {
             kind: "write",
             queryType: offender.queryType ?? "write",
           },
-          classifiedKey: queriesKey,
           settledKey: queriesKey,
         })
         this.updatePoll(entry)
@@ -1771,35 +1959,51 @@ export class CellRefreshEngine {
       }
       const slotKeys = statementKeysFor(queries)
       execution.outcome = "success"
-      const invalidSlots: Array<{ key: StatementKey; message: string }> = []
+      const invalidSlots: Array<{
+        key: StatementKey
+        index: number
+        message: string
+      }> = []
       const launchSlots: Array<{ key: StatementKey; index: number }> = []
       slotKeys.forEach((key, index) => {
-        if (only && !only.has(key)) return
-        if (entry.state.cancelledSlots.has(key)) return
+        if (!entry.roundTargets.has(key)) return
         const stmt = classified[index]
         if (stmt?.klass === "ERROR") {
-          invalidSlots.push({ key, message: stmt.error ?? "Invalid statement" })
+          invalidSlots.push({
+            key,
+            index,
+            message: stmt.error ?? "Invalid statement",
+          })
         } else {
           launchSlots.push({ key, index })
         }
       })
       const launchPatch: Partial<CellFetchState> = {
-        manualGridRefresh: manual,
+        slotFetching: new Set(launchSlots.map(({ key }) => key)),
         classifyBlock: null,
-        classifiedKey: queriesKey,
       }
+      let errorFrameChanged = false
       if (invalidSlots.length > 0) {
         execution.outcome = "error"
         const slotErrors = new Map(entry.state.slotErrors)
-        invalidSlots.forEach(({ key, message }) =>
-          slotErrors.set(key, message.trim()),
-        )
+        invalidSlots.forEach(({ key, index, message }) => {
+          const trimmed = message.trim()
+          slotErrors.set(key, trimmed)
+          if (
+            this.replaceErrorSlot(
+              entry,
+              key,
+              errorExecResult(
+                queries[index],
+                trimmed,
+                captured.effectiveQueryFor?.(queries[index]),
+              ),
+              trimmed,
+            )
+          )
+            errorFrameChanged = true
+        })
         launchPatch.slotErrors = slotErrors
-      }
-      if (launchSlots.length > 0) {
-        const slotFetching = new Set(entry.state.slotFetching)
-        launchSlots.forEach(({ key }) => slotFetching.add(key))
-        launchPatch.slotFetching = slotFetching
       }
       this.setState(entry, launchPatch)
       const notExecutedSlots = new Set<StatementKey>()
@@ -1811,7 +2015,7 @@ export class CellRefreshEngine {
           try {
             const exec = await this.limitRequest(
               () =>
-                executeSingle(
+                captured.executeSingle(
                   queries[index],
                   slotAbort.signal,
                   NOTEBOOK_ROW_CAP,
@@ -1828,7 +2032,10 @@ export class CellRefreshEngine {
             }
             if (exec.type === "error") {
               execution.outcome = "error"
-              this.setSlotError(entry, key, exec.error ?? "Query failed")
+              const message = (exec.error ?? "Query failed").trim()
+              if (this.replaceErrorSlot(entry, key, exec, message))
+                errorFrameChanged = true
+              this.setSlotError(entry, key, message)
             } else {
               // Keep an equivalent frame unless it was fetched with a
               // different variable binding. Restore uses the saved binding,
@@ -1847,16 +2054,29 @@ export class CellRefreshEngine {
           } catch (e) {
             if (slotAbort.signal.aborted || round.signal.aborted) return
             execution.outcome = "error"
-            this.setSlotError(entry, key, errorMessage(e))
+            const message = errorMessage(e).trim()
+            if (
+              this.replaceErrorSlot(
+                entry,
+                key,
+                errorExecResult(
+                  queries[index],
+                  message,
+                  captured.effectiveQueryFor?.(queries[index]),
+                ),
+                message,
+              )
+            )
+              errorFrameChanged = true
+            this.setSlotError(entry, key, message)
           } finally {
             // A superseded round's late settle must not clobber the slot the
             // replacement round registered under the same key.
             if (entry.slotAborts.get(key) === slotAbort) {
               entry.slotAborts.delete(key)
-              if (entry.state.slotFetching.has(key))
-                this.setSlotFetching(entry, key, false)
+              this.endSlotFetching(entry, key)
               if (!slotAbort.signal.aborted && !round.signal.aborted)
-                this.settleTarget(entry, key)
+                this.settleTarget(entry, key, queries[index])
             }
           }
         }),
@@ -1866,7 +2086,8 @@ export class CellRefreshEngine {
       if (entry.state.cancelledSlots.size > 0) execution.outcome = "cancelled"
       this.setState(entry, { settledKey: queriesKey })
       // A round that could not execute a statement changes nothing on disk.
-      if (notExecutedSlots.size === 0) this.persistGridFrame(entry, manual)
+      if (notExecutedSlots.size === 0)
+        this.persistGridFrame(entry, manual || errorFrameChanged)
     } finally {
       this.finishRound(entry, round)
     }
@@ -1886,20 +2107,41 @@ export class CellRefreshEngine {
       slotFetching: new Set(),
       manualGridRefresh: false,
     })
-    for (const key of [...entry.roundTargets.keys()])
-      this.settleTarget(entry, key)
+    for (const [i, key] of statementKeysFor(entry.state.queries).entries())
+      this.settleTarget(entry, key, entry.state.queries[i])
     this.reconcile(entry)
   }
 
   // A slot's read ended: a target it did not land is held as failed.
-  private settleTarget(entry: Entry, key: StatementKey) {
+  private settleTarget(entry: Entry, key: StatementKey, sql: string) {
     const target = entry.roundTargets.get(key)
-    if (target === undefined) return
     entry.roundTargets.delete(key)
+    if (target === undefined) return
     const slot = this.slotTarget(entry.cellId, key)
     const result = this.currentSlotResult(entry.cellId, key)
-    if (this.observedBinding(result, slot, target) !== target)
-      slot.failedAt = target
+    if (this.observedBinding(result, slot, target) === target) return
+    const { statementInputs } = this.getDeps()
+    slot.hold = { inputs: statementInputs?.(entry.cellId, sql), target }
+  }
+
+  // A slot showing rows keeps them behind a refresh error; one already showing
+  // an error replaces it so stale messages and bindings do not survive.
+  private replaceErrorSlot(
+    entry: Entry,
+    key: StatementKey,
+    exec: QueryExecResult,
+    message: string,
+  ): boolean {
+    const previous = this.currentSlotResult(entry.cellId, key)
+    if (previous?.type !== "error") return false
+    if (previous.error === message && !this.bindingChanged(previous, exec))
+      return false
+    this.commitSlotResult(entry, key, {
+      ...exec,
+      type: "error",
+      error: message,
+    })
+    return true
   }
 
   // An unchanged poll advances the verification time without replacing the
@@ -1909,14 +2151,17 @@ export class CellRefreshEngine {
     next: QueryExecResult,
   ): boolean {
     if (
-      previous?.type !== "dql" ||
-      next.type !== "dql" ||
+      (previous?.type !== "dql" && previous?.type !== "error") ||
+      previous.type !== next.type ||
       next.effectiveQuery === undefined ||
       previous.effectiveQuery === next.effectiveQuery
     )
       return false
     const binding = this.getDeps().resultBinding
-    return !binding || binding(previous) !== binding({ ...next, type: "dql" })
+    return (
+      !binding ||
+      binding(previous) !== binding(singleResultFromExec(next, previous.query))
+    )
   }
 
   private currentSlotResult(
@@ -2050,10 +2295,9 @@ export class CellRefreshEngine {
     this.setState(entry, patch)
   }
 
-  private setSlotFetching(entry: Entry, key: StatementKey, fetching: boolean) {
+  private endSlotFetching(entry: Entry, key: StatementKey) {
     const slotFetching = new Set(entry.state.slotFetching)
-    if (fetching) slotFetching.add(key)
-    else slotFetching.delete(key)
+    slotFetching.delete(key)
     this.setState(entry, { slotFetching })
   }
 
@@ -2091,20 +2335,21 @@ export class CellRefreshEngine {
     }
     const ac = new AbortController()
     entry.classifyAbort = ac
-    const classifiedKey = entry.state.queriesKey
-    void classifyStatements(entry.sql, (sql) =>
-      this.limitRequest(
-        () => this.getDeps().validateWithGlobals(sql, ac.signal),
+    // The class of a statement that was checked before is known at once. Only
+    // the check of another one waits for its values.
+    void classifyStatements(entry.sql, async (sql) => {
+      const captured = await this.captureForRound(entry, ac)
+      return this.limitRequest(
+        () => captured.validateWithGlobals(sql, ac.signal),
         ac.signal,
-      ),
-    ).then(
+      )
+    }).then(
       (classified) => {
         if (ac.signal.aborted || entry.classifyAbort !== ac) return
         entry.classifyAbort = null
         if (this.entries.get(entry.cellId) !== entry) return
         const offender = classified.find((s) => s.klass === "DDL_DML")
         this.setState(entry, {
-          classifiedKey,
           classifyBlock: offender
             ? { kind: "write", queryType: offender.queryType ?? "write" }
             : null,

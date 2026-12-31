@@ -310,6 +310,7 @@ export const TabsPanel = ({ open }: Props) => {
                   $hideFocusRing={hideSortFocusRing}
                   onBlur={() => setHideSortFocusRing(false)}
                   label={sortLabel}
+                  labelFontSize="1.2rem"
                   aria-label={`Sort open tabs: ${sortLabel}`}
                   title={sortLabel}
                   dataHook="tabs-panel-sort"

@@ -1,6 +1,6 @@
 import React, { useState } from "react"
 import { createPortal } from "react-dom"
-import { ClockIcon } from "@phosphor-icons/react"
+import { InfoIcon } from "@phosphor-icons/react"
 import styled from "styled-components"
 import { IconButton } from "../../../../components/IconButton"
 import { Tooltip } from "../../../../components/Tooltip"
@@ -35,7 +35,7 @@ const FreshnessClock = ({ date }: { date: Date }) => {
             setOpen(true)
           }}
         >
-          <ClockIcon aria-hidden="true" size={14} />
+          <InfoIcon aria-hidden="true" size={14} />
         </ClockButton>
       </Tooltip>
     </time>

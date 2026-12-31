@@ -74,6 +74,8 @@ export type QueryChart = {
     low: string
     close: string
   }
+  // type "candlestick": bars in a pane of their own under the candles.
+  volume?: string
   // type "heatmap": cells of x × y, coloured by value.
   heatmap?: HeatmapColumns
   colorScale?: HighlightHue

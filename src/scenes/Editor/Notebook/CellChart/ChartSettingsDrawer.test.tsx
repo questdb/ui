@@ -12,7 +12,12 @@ import { DrawSettingsDrawer } from "./DrawSettingsDrawer"
 import { draftOf } from "./drawSettings"
 import { buildEchartsOption } from "./buildEchartsOption"
 import { inferChartConfig } from "./inferChartConfig"
-import { CHART_TYPES, type ChartConfig, type QueryChart } from "./chartTypes"
+import {
+  CHART_TYPES,
+  TYPE_LABELS,
+  type ChartConfig,
+  type QueryChart,
+} from "./chartTypes"
 
 const textFallback = [
   { name: "bucket", type: "BOOLEAN" },
@@ -37,9 +42,8 @@ const setup = (
       [{ type: "dql", query: sql, columns, dataset: rows, count: rows.length }],
       saved,
     )
-  const { effectiveConfig: config, tabs } = resolve(
-    selected && { xColumn: "bucket", queries: [selected] },
-  )
+  const saved = selected && { xColumn: "bucket", queries: [selected] }
+  const { effectiveConfig: config, tabs } = resolve(saved)
   vi.stubGlobal("matchMedia", () => ({ matches: true }))
   const onSave = vi.fn<[ChartConfig], void>()
   const onSaveBlocked = vi.fn()
@@ -56,7 +60,7 @@ const setup = (
           open={open}
           appearInPlace
           effective={config}
-          saved={{ chartConfig: config }}
+          saved={{ chartConfig: saved ?? config }}
           statements={[]}
           tabs={tabs}
           onSave={({ chartConfig }) => onSave(chartConfig)}
@@ -77,9 +81,10 @@ const setup = (
   openSettings()
   const settings = () =>
     within(screen.getByRole("dialog", { name: "Chart settings" }))
-  const button = (name: string) => settings().getByRole("button", { name })
+  const button = (name: string | RegExp) =>
+    settings().getByRole("button", { name })
   const save = () => user.click(button("Save"))
-  const choose = async (field: string, option: string) => {
+  const choose = async (field: string | RegExp, option: string) => {
     await user.click(button(field))
     await user.click(screen.getByRole("menuitemradio", { name: option }))
   }
@@ -157,9 +162,129 @@ it("fits a numeric step area's X-axis to the data only when opted in", async () 
   expect(plotOption().xAxis).toMatchObject({ min: "dataMin", max: "dataMax" })
 })
 
+const TYPE = /^Chart type:/
+const SERIES = /^Series:/
+const toLine: [RegExp, string] = [TYPE, "Line"]
+const toBand: [RegExp, string] = [TYPE, TYPE_LABELS.band]
+const band = { lower: "low", upper: "high" }
+
+// Each query is saved with the name BTC: what the series are called after the
+// change, and the name left in the settings.
+it.each<
+  [
+    string,
+    Omit<QueryChart, "yColumns" | "name"> & { yColumns?: string[] },
+    [RegExp, string][],
+    string[],
+    string?,
+  ]
+>([
+  // The four types with a name field
+  ["a band to a line", { type: "band", band }, [toLine], ["close"]],
+  [
+    "a range to a line",
+    { type: "rangeBar", range: { start: "low", end: "high" } },
+    [toLine],
+    ["close"],
+  ],
+  [
+    "candles to a line",
+    {
+      type: "candlestick",
+      ohlc: { open: "first", high: "high", low: "low", close: "close" },
+    },
+    [toLine],
+    ["close"],
+  ],
+  [
+    "a box plot to a line",
+    {
+      type: "boxplot",
+      box: { min: "low", q1: "first", median: "mid", q3: "close", max: "high" },
+    },
+    [toLine],
+    ["close"],
+  ],
+  [
+    "a band to a line and back",
+    { type: "band", band },
+    [toLine, toBand],
+    ["low – high", "close"],
+  ],
+  [
+    "a guessed band to a pie to a line",
+    { type: "band", yColumns: [] },
+    [[TYPE, "Pie"], [/^Value column:/, "close"], toLine],
+    ["close"],
+  ],
+  ["an area to a line", { type: "area" }, [toLine], ["close"]],
+  // Other columns of the same type
+  [
+    "a guessed band to another edge",
+    { type: "band" },
+    [[/^Upper edge column:/, "first"]],
+    ["low – first", "close"],
+  ],
+  // No other column for what has the name
+  [
+    "a band to the same edge and another line inside",
+    { type: "band", band },
+    [
+      [/^Upper edge column:/, "high"],
+      [SERIES, "mid"],
+    ],
+    ["BTC", "close", "mid"],
+    "BTC",
+  ],
+  [
+    "candles without columns to their first ones",
+    { type: "candlestick" },
+    [
+      [/^Open column/, "first"],
+      [/^High column/, "high"],
+      [/^Low column/, "low"],
+      [/^Close column/, "close"],
+    ],
+    ["BTC"],
+    "BTC",
+  ],
+])(
+  "names the series after a change from %s",
+  async (_, query, picks, labels, name) => {
+    // Given a query called BTC, saved as that type
+    const { user, button, choose, save, plotted, onSave } = setup(
+      [
+        { name: "bucket", type: "TIMESTAMP" },
+        ...["first", "high", "low", "close", "mid"].map((column) => ({
+          name: column,
+          type: "DOUBLE",
+        })),
+      ],
+      [["2026-01-01T00:00:00.000000Z", 2, 5, 1, 4, 3]],
+      { yColumns: ["close"], ...query, name: "BTC" },
+    )
+
+    // When the user makes the change and saves
+    for (const [field, option] of picks) {
+      if (field === SERIES) {
+        await user.click(button(SERIES))
+        await user.click(screen.getByRole("option", { name: option }))
+        await user.keyboard("{Escape}")
+      } else await choose(field, option)
+    }
+    await save()
+
+    // Then the name labels only the type and the columns it was given to
+    const series = plotted() as { name: string }[]
+    expect(series.map((drawn) => drawn.name)).toEqual(labels)
+    // And no other name is left in the settings
+    expect(onSave.mock.calls[0][0].queries[0]?.name).toBe(name)
+  },
+)
+
 describe("chart settings Series and Pie conversion", () => {
   it("rechecks an inferred Boolean without losing the untouched VARCHAR fallback", async () => {
-    // Given: the inferred Bar in R9-B1 has no numeric-typed columns.
+    // Given: the inferred Bar has no numeric-typed columns.
     const { user, button, save, onSave } = setup(textFallback, [
       [true, "10", true],
       [false, "90", false],

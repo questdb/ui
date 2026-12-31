@@ -1,5 +1,4 @@
 import type { RunDenialCode } from "../../../utils/tools/permissions"
-import { normalizeVariables } from "./declareUtils"
 import isEqual from "lodash.isequal"
 import { NOTEBOOK_FORMAT_VERSION } from "../../../store/notebookFormat"
 import type { ColumnFormats } from "../../../utils/formats/columnFormat"
@@ -25,6 +24,7 @@ import type {
   NotebookMode,
   NotebookSettings,
   NotebookVariable,
+  TimeRange,
   NotebookViewState,
   SingleQueryResult,
 } from "../../../store/notebook"
@@ -53,6 +53,7 @@ import {
   RUN_TIMED_OUT,
   type RunCancellation,
 } from "./runCancellation"
+import { normalizeVariables } from "./variables/normalizeVariables"
 import {
   derivePositionalFrame,
   deriveStatementFrame,
@@ -190,6 +191,7 @@ export type CellToolbarTier = "compact" | "standard" | "expanded"
 
 export const CELL_TOOLBAR_STANDARD_MIN = 480
 export const CELL_TOOLBAR_EXPANDED_MIN = 720
+export const PREVIEW_CELL_TIME_TEXT_MIN = 320
 
 export const cellToolbarTier = (
   width: number,
@@ -200,6 +202,11 @@ export const cellToolbarTier = (
     : width >= CELL_TOOLBAR_STANDARD_MIN
       ? "standard"
       : "compact"
+
+export const isPreviewCellTimeCompact = (
+  width: number,
+  isMaximized: boolean,
+): boolean => !isMaximized && width < PREVIEW_CELL_TIME_TEXT_MIN
 
 export type CellToolbarMenuFlags = {
   showViewTable: boolean
@@ -330,6 +337,14 @@ export const cellToolbarMenuFlags = (params: {
   }
 }
 
+// A cell's text runs as it is written, with the comments and the semicolon
+// around its statement. The result is recorded for the statement alone, and so
+// is what it ran as: the variables it was read with are what comes before it.
+const recordedAs = (effectiveQuery: string, sent: string, query: string) =>
+  effectiveQuery.endsWith(sent)
+    ? effectiveQuery.slice(0, effectiveQuery.length - sent.length) + query
+    : effectiveQuery
+
 export const singleResultFromExec = (
   exec: QueryExecResult,
   query: string,
@@ -340,9 +355,9 @@ export const singleResultFromExec = (
       return {
         type: "dql",
         query,
-        ...(exec.effectiveQuery !== undefined
-          ? { effectiveQuery: exec.effectiveQuery }
-          : {}),
+        ...(exec.effectiveQuery !== undefined && {
+          effectiveQuery: recordedAs(exec.effectiveQuery, exec.query, query),
+        }),
         columns: exec.columns,
         dataset: exec.dataset,
         count: exec.count,
@@ -366,6 +381,9 @@ export const singleResultFromExec = (
             : timedOut
               ? RUN_TIMED_OUT
               : (exec.error ?? "Unknown error"),
+          exec.effectiveQuery !== undefined
+            ? recordedAs(exec.effectiveQuery, exec.query, query)
+            : undefined,
         ),
         ...sessionFailureOf(exec),
       }
@@ -378,9 +396,11 @@ export const singleResultFromExec = (
 export const errorResult = (
   query: string,
   error: string,
+  effectiveQuery?: string,
 ): ErrorQueryResult => ({
   type: "error",
   query,
+  ...(effectiveQuery !== undefined && { effectiveQuery }),
   error,
   fetchedAt: Date.now(),
 })
@@ -432,6 +452,7 @@ const UNVERIFIABLE_ERROR_MARKERS = [
   CANCELLED_BY_USER,
   RUN_TIMED_OUT,
   "An error occurred, please try again",
+  "the server gave no answer",
   "Failed to read response",
   "Invalid JSON response from the server",
   "QuestDB is not reachable",
@@ -948,6 +969,8 @@ type ApplyCellRequest = {
   type?: CellType | null
   mode?: CellMode | null
   autoRefresh?: AutoRefresh | null
+  timeRange?: TimeRange | null
+  timeShift?: string | null
   editorHeight?: number | "auto" | null
   resultHeight?: number | "auto" | null
   view?: AgentCellView | null
@@ -963,6 +986,7 @@ type ApplyRequest = {
   autoRefreshDefault?: AutoRefresh | null
   maximizedCellId?: string | null
   variables?: NotebookVariable[] | null
+  timeRange?: TimeRange | null
   chartSync?: ChartSync | null
   cells: ApplyCellRequest[]
 }
@@ -1063,6 +1087,7 @@ export const cloneNotebookViewState = (
 const normalizeQueryChart = (q: QueryChart): QueryChart => {
   const next: QueryChart = { type: q.type, yColumns: q.yColumns ?? [] }
   if (q.ohlc) next.ohlc = q.ohlc
+  if (q.volume) next.volume = q.volume
   if (q.partitionByColumn) next.partitionByColumn = q.partitionByColumn
   if (q.axis) next.axis = q.axis
   if (q.enabled === false) next.enabled = false
@@ -1347,6 +1372,14 @@ export const buildAppliedCells = (
       req.autoRefresh != null && resolvedType !== "markdown"
         ? req.autoRefresh
         : undefined
+    const timeRange =
+      req.timeRange != null && resolvedType !== "markdown"
+        ? req.timeRange
+        : undefined
+    const timeShift =
+      req.timeShift != null && resolvedType !== "markdown"
+        ? req.timeShift
+        : undefined
 
     if (req.grid) {
       const gridError = cellGridBoundsError(req.grid)
@@ -1405,6 +1438,10 @@ export const buildAppliedCells = (
       else delete next.interactions
       if (autoRefresh !== undefined) next.autoRefresh = autoRefresh
       else delete next.autoRefresh
+      if (timeRange !== undefined) next.timeRange = timeRange
+      else delete next.timeRange
+      if (timeShift !== undefined) next.timeShift = timeShift
+      else delete next.timeShift
       if (req.view === "editor" && cellHasRunOutcome(existing)) {
         next = discardCellResult(next)
         if (!resultsCleared.includes(existing.id)) {
@@ -1449,6 +1486,8 @@ export const buildAppliedCells = (
     if (req.formats) created.formats = req.formats
     if (req.interactions) created.interactions = req.interactions
     if (autoRefresh !== undefined) created.autoRefresh = autoRefresh
+    if (timeRange !== undefined) created.timeRange = timeRange
+    if (timeShift !== undefined) created.timeShift = timeShift
     // Draw cells are double-view from creation (chart visible immediately),
     // so seed bottomHeight with the chart default. Run cells stay single-
     // view (no bottomHeight) until the user runs them.
@@ -1574,6 +1613,12 @@ export const buildAppliedNotebookState = (
   }
   if (request.variables !== undefined) {
     nextSettings = { ...nextSettings, variables: request.variables ?? [] }
+  }
+  if (request.timeRange !== undefined) {
+    const { timeRange: _timeRange, ...withoutTimeRange } = nextSettings
+    nextSettings = request.timeRange
+      ? { ...withoutTimeRange, timeRange: request.timeRange }
+      : withoutTimeRange
   }
   if (request.chartSync !== undefined && request.chartSync !== null) {
     nextSettings = { ...nextSettings, chartSync: request.chartSync }

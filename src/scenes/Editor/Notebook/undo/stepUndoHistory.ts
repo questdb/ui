@@ -1,5 +1,5 @@
-import isEqual from "lodash.isequal"
 import type { NotebookCell } from "../../../../store/notebook"
+import { sameCellContent } from "../cellContent"
 import type { CellPlacement } from "../notebookUtils"
 import type { Arrangement } from "./cellArrangement"
 import {
@@ -11,51 +11,13 @@ import {
   type UndoEntry,
 } from "./notebookUndoHistory"
 
-// What each cell field holds: what the user wrote into the cell ("content"),
-// or what the notebook keeps about it: its place, runs, sizes and view
-// ("state"). Every field is listed, so a new one has to say which it is.
-const CELL_FIELD_KINDS: Record<keyof NotebookCell, "content" | "state"> = {
-  id: "state",
-  position: "state",
-  value: "content",
-  name: "content",
-  type: "content",
-  editorViewState: "state",
-  result: "state",
-  topHeight: "state",
-  bottomHeight: "state",
-  topResized: "state",
-  bottomResized: "state",
-  // The notebook sets and clears these itself: the result pane's reserved
-  // space, and a transferred chart's wait for its first frame.
-  reserveResultPane: "state",
-  deferInitialDraw: "state",
-  spotlightEditorRatio: "state",
-  mode: "content",
-  chartConfig: "content",
-  highlightConfig: "content",
-  autoRefresh: "content",
-  formats: "content",
-  interactions: "content",
-  paneView: "state",
-  lastRunStatus: "state",
-  lastRunError: "state",
-}
-
-const CELL_CONTENT_FIELDS = (
-  Object.keys(CELL_FIELD_KINDS) as (keyof NotebookCell)[]
-).filter((field) => CELL_FIELD_KINDS[field] === "content")
-
 // Undo of an add moves the cells to the redo stack, which the next recorded
 // change drops for good. So it never takes a cell whose content the user
 // changed since the add, e.g. by typing SQL into it.
 const changedSinceAdded = (entry: CellListEntry, cells: NotebookCell[]) =>
   entry.placements.some(({ cell: added }) => {
     const live = cells.find((cell) => cell.id === added.id)
-    return (
-      live !== undefined &&
-      CELL_CONTENT_FIELDS.some((field) => !isEqual(live[field], added[field]))
-    )
+    return live !== undefined && !sameCellContent(live, added)
   })
 
 // What an undo or redo did, so the UI can select and announce it. The UI

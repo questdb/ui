@@ -7,16 +7,21 @@ import React from "react"
 import { act, fireEvent, waitFor } from "@testing-library/react"
 import { beforeEach, describe, expect, it, vi } from "vitest"
 import { renderComponent } from "../../../test/component"
-import type { NotebookCell, SingleQueryResult } from "../../../store/notebook"
+import type {
+  NotebookCell,
+  NotebookViewState,
+  SingleQueryResult,
+} from "../../../store/notebook"
 import type { NotebookResultSnapshot } from "../../../store/notebookResults"
 import { useCellResultHydrationEngine } from "./resultHydration/CellResultHydrationContext"
 import { useCellVirtualizationEngine } from "./cellVirtualization/CellVirtualizationContext"
+import type { StoreDocumentOptions } from "./useNotebookPersistence"
 import {
   NotebookProvider,
   useNotebookActions,
-  useNotebookState,
   type NotebookActions,
 } from "./NotebookProvider"
+import { useNotebookState } from "../../../test/notebookState"
 import { saveNotebookColumnLayout } from "./notebookColumnLayoutStore"
 import {
   __resetNotebookUndoHistoryForTests,
@@ -76,6 +81,16 @@ vi.mock("./useNotebookPersistence", () => ({
     persistImmediately: () =>
       storage.persisted === undefined ? Promise.resolve() : storage.persisted,
     persistDebounced: () => undefined,
+    setVariableSettingsReader: () => undefined,
+    storeDocument: async (
+      build: () => NotebookViewState,
+      { onAccepted }: StoreDocumentOptions,
+    ) => {
+      build()
+      onAccepted?.()
+      await storage.persisted
+      return { kind: "stored" }
+    },
   }),
 }))
 vi.mock("./notebookColumnLayoutStore", async (importActual) => ({
@@ -228,12 +243,12 @@ describe("NotebookProvider undo order across pending writes", () => {
     // When an agent edit commits before that write completes, and then
     // both writes complete
     const { response: agentEdit } = await startAgentMove("a")
-    const afterAgentEdit = probe.cellIds
     releaseWrites()
     await act(async () => {
       await userSave
       expect((await agentEdit).is_error).toBeFalsy()
     })
+    const afterAgentEdit = probe.cellIds
 
     // Then Undo has nothing to step back over the agent's edit
     let step: ReturnType<NotebookActions["undo"]> | undefined
@@ -666,7 +681,9 @@ describe("NotebookProvider undo wiring", () => {
         )
         await Promise.resolve()
       })
-      expect(probe.cellIds?.slice(0, 3)).toEqual(["b", "a", "c"])
+      await waitFor(() =>
+        expect(probe.cellIds?.slice(0, 3)).toEqual(["b", "a", "c"]),
+      )
       expect(peekUndoEntry(BUFFER_ID)).toBeUndefined()
       act(() => probe.edits?.deleteCell("b", "shortcut"))
       const userEntry = peekUndoEntry(BUFFER_ID)

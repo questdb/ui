@@ -1,17 +1,18 @@
 // @vitest-environment jsdom
+import type { EChartsOption } from "echarts"
 import { expect, it, vi } from "vitest"
+import { darkTheme } from "../../../../theme"
 import {
   buildEchartsOption,
   withZoomDensity,
 } from "../CellChart/buildEchartsOption"
 import { echarts } from "../CellChart/echartsSetup"
+import { fitVolumePane } from "../CellChart/volumePane"
 import { resolveDraw, toChartResult } from "../DrawCanvas/drawCanvasUtils"
 import { joinChartSync, setChartSync } from "./chartSync"
 
-it("syncs a peer’s pointer without showing its tooltip in crosshair-only mode", () => {
-  vi.useFakeTimers()
-  // jsdom has no Canvas2D; this stubs only drawing and text measurement.
-  const context = vi
+const stubCanvasContext = () =>
+  vi
     .spyOn(HTMLCanvasElement.prototype, "getContext")
     .mockImplementation(function (this: HTMLCanvasElement) {
       return new Proxy(
@@ -22,6 +23,20 @@ it("syncs a peer’s pointer without showing its tooltip in crosshair-only mode"
         },
       ) as unknown as CanvasRenderingContext2D
     } as unknown as typeof HTMLCanvasElement.prototype.getContext)
+
+const visibleTooltips = (host: HTMLElement) =>
+  Array.from(host.querySelectorAll("div")).filter(
+    (el) =>
+      !!el.textContent &&
+      el.style.display === "block" &&
+      el.style.visibility !== "hidden" &&
+      el.style.opacity !== "0",
+  )
+
+it("syncs a peer’s pointer without showing its tooltip in crosshair-only mode", () => {
+  vi.useFakeTimers()
+  // jsdom has no Canvas2D; this stubs only drawing and text measurement.
+  const context = stubCanvasContext()
   const mounted: Array<{
     instance: ReturnType<typeof echarts.init>
     host: HTMLElement
@@ -103,34 +118,27 @@ it("syncs a peer’s pointer without showing its tooltip in crosshair-only mode"
       )
       vi.advanceTimersByTime(800)
     }
-    const visible = (host: HTMLElement) => {
-      return Array.from(host.querySelectorAll("div")).filter(
-        (el) =>
-          !!el.textContent &&
-          el.style.display === "block" &&
-          el.style.visibility !== "hidden" &&
-          el.style.opacity !== "0",
-      )
-    }
     setChartSync(42, { crosshair: "off", zoom: false })
     hover()
     expect(observedAxes.at(-1)).toMatchObject({
       axesInfo: [{ axisDim: "x", axisIndex: 0, value: Date.parse(time) }],
     })
-    expect(visible(source.host)[0]?.textContent).toContain("source_metric")
+    expect(visibleTooltips(source.host)[0]?.textContent).toContain(
+      "source_metric",
+    )
     expect(peerMoves).toHaveLength(0)
-    expect(visible(peer.host)).toHaveLength(0)
+    expect(visibleTooltips(peer.host)).toHaveLength(0)
 
     setChartSync(42, { crosshair: "line", zoom: false })
     hover()
     expect(peerMoves.at(-1)).toMatchObject({
       axesInfo: [{ axisDim: "x", axisIndex: 0, value: Date.parse(time) }],
     })
-    expect(visible(peer.host)).toHaveLength(0)
+    expect(visibleTooltips(peer.host)).toHaveLength(0)
 
     setChartSync(42, { crosshair: "tooltip", zoom: false })
     hover()
-    expect(visible(peer.host)[0]?.textContent).toContain("peer_metric")
+    expect(visibleTooltips(peer.host)[0]?.textContent).toContain("peer_metric")
   } finally {
     for (const leave of leaves) leave()
     setChartSync(42, undefined)
@@ -142,3 +150,240 @@ it("syncs a peer’s pointer without showing its tooltip in crosshair-only mode"
     vi.useRealTimers()
   }
 })
+
+const T0 = Date.parse("2026-01-01T00:00:00.000Z")
+const minuteIso = (minute: number) =>
+  new Date(T0 + minute * 60_000).toISOString()
+
+const ohlcvOptionAt = (height: number): EChartsOption => {
+  const query = "select ts, open, high, low, close, volume from bars"
+  const dataset = Array.from({ length: 10 }, (_, i) => [
+    minuteIso(i),
+    10 + i,
+    12 + i,
+    9 + i,
+    11 + i,
+    500 + i * 10,
+  ])
+  const settled = toChartResult(
+    {
+      activeResultIndex: 0,
+      timestamp: 1,
+      results: [
+        {
+          type: "dql",
+          query,
+          columns: [
+            { name: "ts", type: "TIMESTAMP" },
+            ...["open", "high", "low", "close", "volume"].map((name) => ({
+              name,
+              type: "DOUBLE",
+            })),
+          ],
+          dataset,
+          count: dataset.length,
+          timestamp: 0,
+        },
+      ],
+    },
+    [query],
+  )
+  if (settled.kind !== "settled") throw new Error(settled.kind)
+  const { chart, renderQueries } = resolveDraw(
+    [query],
+    settled.results,
+    undefined,
+  )
+  return withZoomDensity(
+    fitVolumePane(
+      buildEchartsOption(chart, renderQueries, {
+        notebook: true,
+        colors: darkTheme.color,
+        preciseTimePointer: true,
+      }),
+      { width: 640, height },
+    ),
+    { wheel: true, slider: true },
+  )
+}
+
+const percentageMultiGridOption = (): EChartsOption => {
+  const points = (base: number) =>
+    Array.from({ length: 10 }, (_, i) => [minuteIso(i), base + i])
+  return {
+    tooltip: { trigger: "axis" },
+    axisPointer: { link: [{ xAxisIndex: "all" }] },
+    grid: [
+      { left: 60, right: 40, top: "5%", height: "35%" },
+      { left: 60, right: 40, top: "55%", height: "35%" },
+    ],
+    xAxis: [
+      { type: "time", gridIndex: 0 },
+      { type: "time", gridIndex: 1 },
+    ],
+    yAxis: [
+      { type: "value", gridIndex: 0 },
+      { type: "value", gridIndex: 1 },
+    ],
+    series: [
+      {
+        name: "top_series",
+        type: "line",
+        xAxisIndex: 0,
+        yAxisIndex: 0,
+        data: points(100),
+      },
+      {
+        name: "bottom_series",
+        type: "line",
+        xAxisIndex: 1,
+        yAxisIndex: 1,
+        data: points(200),
+      },
+    ],
+  }
+}
+
+it.each([
+  {
+    name: "candlestick+volume at 318px (canvas midpoint in inter-pane gap)",
+    height: 318,
+    peerOption: () => ohlcvOptionAt(318),
+    expectedAxes: [
+      { axisDim: "x", axisIndex: 0 },
+      { axisDim: "y", axisIndex: 0 },
+      { axisDim: "x", axisIndex: 1 },
+    ],
+    expectedTooltip: ["open", "volume"],
+  },
+  {
+    name: "candlestick+volume at 300px (canvas midpoint in volume pane)",
+    height: 300,
+    peerOption: () => ohlcvOptionAt(300),
+    expectedAxes: [
+      { axisDim: "x", axisIndex: 0 },
+      { axisDim: "y", axisIndex: 0 },
+      { axisDim: "x", axisIndex: 1 },
+    ],
+    expectedTooltip: ["open", "volume"],
+  },
+  {
+    name: "multi-grid percentage chart (canvas midpoint between grids)",
+    height: 300,
+    peerOption: percentageMultiGridOption,
+    expectedAxes: [
+      { axisDim: "x", axisIndex: 0 },
+      { axisDim: "x", axisIndex: 1 },
+    ],
+    expectedTooltip: ["top_series", "bottom_series"],
+  },
+])(
+  "targets the primary grid midpoint when syncing $name",
+  ({ height, peerOption, expectedAxes, expectedTooltip }) => {
+    vi.useFakeTimers()
+    const context = stubCanvasContext()
+    const mounted: Array<{
+      instance: ReturnType<typeof echarts.init>
+      host: HTMLElement
+    }> = []
+    const leaves: Array<() => void> = []
+    const hoverMs = T0 + 4 * 60_000
+    const mount = (option: EChartsOption, h: number) => {
+      const host = document.createElement("div")
+      document.body.append(host)
+      const instance = echarts.init(host, undefined, {
+        renderer: "canvas",
+        width: 640,
+        height: h,
+      })
+      mounted.push({ instance, host })
+      instance.setOption({ ...option, animation: false })
+      leaves.push(joinChartSync(43, instance))
+      return { instance, host }
+    }
+    try {
+      // Given a source time chart and a peer whose primary grid does not span height/2
+      const source = mount(
+        {
+          tooltip: { trigger: "axis" },
+          grid: { left: 60, right: 40, top: 40, bottom: 60 },
+          xAxis: { type: "time" },
+          yAxis: { type: "value" },
+          series: [
+            {
+              name: "source_metric",
+              type: "line",
+              data: Array.from({ length: 10 }, (_, i) => [
+                minuteIso(i),
+                50 + i,
+              ]),
+            },
+          ],
+        },
+        300,
+      )
+      const peer = mount(peerOption(), height)
+      const peerMoves: Array<{
+        axesInfo?: Array<{
+          axisDim?: string
+          axisIndex?: number
+          value?: unknown
+        }>
+      }> = []
+      peer.instance.on("updateAxisPointer", (event) => {
+        peerMoves.push(event as (typeof peerMoves)[number])
+      })
+      const target = source.host.querySelector("canvas")!
+      const x = source.instance.convertToPixel({ xAxisIndex: 0 }, hoverMs)
+      const hover = () => {
+        target.dispatchEvent(
+          new MouseEvent("mousemove", {
+            bubbles: true,
+            clientX: x,
+            clientY: 120,
+          }),
+        )
+        vi.advanceTimersByTime(800)
+      }
+
+      // When hovering the source in crosshair-only mode
+      setChartSync(43, { crosshair: "line", zoom: false })
+      hover()
+
+      // Then the peer syncs its primary grid and linked panes without showing a tooltip
+      const observedAxes = (peerMoves.at(-1)?.axesInfo ?? []).map(
+        ({ axisDim, axisIndex, value }) => ({
+          axisDim,
+          axisIndex,
+          ...(axisDim === "x" ? { value } : {}),
+        }),
+      )
+      for (const axis of expectedAxes) {
+        expect(observedAxes).toContainEqual(
+          axis.axisDim === "x" ? { ...axis, value: hoverMs } : axis,
+        )
+      }
+      expect(observedAxes).toHaveLength(expectedAxes.length)
+      expect(visibleTooltips(peer.host)).toHaveLength(0)
+
+      // When hovering the source in shared-tooltip mode
+      setChartSync(43, { crosshair: "tooltip", zoom: false })
+      hover()
+
+      // Then the peer displays its synced tooltip
+      const tooltipText = visibleTooltips(peer.host)[0]?.textContent ?? ""
+      for (const label of expectedTooltip) {
+        expect(tooltipText).toContain(label)
+      }
+    } finally {
+      for (const leave of leaves) leave()
+      setChartSync(43, undefined)
+      for (const { instance, host } of mounted) {
+        instance.dispose()
+        host.remove()
+      }
+      context.mockRestore()
+      vi.useRealTimers()
+    }
+  },
+)

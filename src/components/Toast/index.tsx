@@ -118,6 +118,29 @@ const toast = {
 
 export { toast }
 
+const OPEN_OVERLAY_SELECTOR = [
+  '[role="dialog"][data-state="open"]',
+  '[role="alertdialog"][data-state="open"]',
+  '[role="menu"][data-state="open"]',
+  '[role="listbox"][data-state="open"]',
+  '[data-radix-popper-content-wrapper] > [data-state="open"]',
+  '[aria-modal="true"]:not([data-state="closed"]):not([hidden])',
+].join(", ")
+
+const hasOpenOverlay = (doc: Document) =>
+  doc.querySelector(OPEN_OVERLAY_SELECTOR) !== null
+
+// Dialogs, drawers, menus and popovers close on a press or focus outside them
+// that reaches the document. A press on a toast stops here, and keeps focus
+// where it is only while an overlay is open so toast text stays selectable.
+const keepPointerDown = (event: React.PointerEvent) => event.stopPropagation()
+const keepMouseDown = (event: React.MouseEvent) => {
+  event.stopPropagation()
+  if (hasOpenOverlay(event.currentTarget.ownerDocument)) {
+    event.preventDefault()
+  }
+}
+
 export const ToastContainer = (props?: ToastContainerProps) => {
   const theme = useTheme()
   const mergedProps: ToastContainerProps = {
@@ -139,5 +162,13 @@ export const ToastContainer = (props?: ToastContainerProps) => {
     ...props,
   }
 
-  return <RTToastContainer {...mergedProps} />
+  return (
+    <div
+      role="presentation"
+      onPointerDown={keepPointerDown}
+      onMouseDown={keepMouseDown}
+    >
+      <RTToastContainer {...mergedProps} />
+    </div>
+  )
 }

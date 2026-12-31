@@ -52,7 +52,7 @@ vi.mock("../../../../components/ResultGrid", async (importOriginal) => {
 vi.mock("../NotebookProvider", async (importOriginal) => ({
   ...(await importOriginal<typeof import("../NotebookProvider")>()),
   useNotebookMode: () => notebook.mode,
-  useNotebookState: () => ({ batchRun: null }),
+  useNotebookCellsState: () => ({ batchRun: null }),
   useNotebookActions: () =>
     new Proxy({}, { get: () => () => undefined }) as never,
   useNotebookBufferId: () => 1,

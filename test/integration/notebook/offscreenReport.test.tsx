@@ -5,6 +5,8 @@ import { expect, it, vi } from "vitest"
 import { renderWithRedux } from "../../../src/test/renderWithRedux"
 import { Button } from "../../../src/components/Button"
 import { db } from "../../../src/store/db"
+import { bufferStore } from "../../../src/store/buffers"
+import type { NotebookViewState } from "../../../src/store/notebook"
 import { Type } from "../../../src/utils/questdb/types"
 import { QuestContext } from "../../../src/providers/QuestProvider"
 import { QueryExecutionManager } from "../../../src/utils/questdb"
@@ -12,8 +14,8 @@ import { dispatchTool } from "../../../src/utils/tools/dispatch"
 import {
   NotebookProvider,
   useNotebookActions,
-  useNotebookState,
 } from "../../../src/scenes/Editor/Notebook/NotebookProvider"
+import { useNotebookState } from "../../../src/test/notebookState"
 import { CellBottomContent } from "../../../src/scenes/Editor/Notebook/cells/CellBottomContent"
 import { useCellRefresh } from "../../../src/scenes/Editor/Notebook/cellRefresh/CellRefreshContext"
 import {
@@ -22,10 +24,12 @@ import {
 } from "../../../src/scenes/Editor/Notebook/cellVirtualization/CellVirtualizationContext"
 import { getRenderReport } from "../../../src/scenes/Editor/Notebook/renderReports"
 import { getController } from "../../../src/utils/notebooks/notebookController"
+import { seedNotebookBuffer } from "./support/seedNotebookBuffer"
+import { expressions } from "../../../src/test/variables"
 
 vi.mock("../../../src/providers/EditorProvider", () => ({
   useEditor: () => ({
-    updateBuffer: () => Promise.resolve(),
+    updateBuffer: bufferStore.update,
     takeNotebookBatch: () => undefined,
   }),
 }))
@@ -63,7 +67,7 @@ const cellId = "stat"
 const Viewport = () => {
   const [visible, setVisible] = useState(false)
   const { cells } = useNotebookState()
-  const { setVariableValues, updateSettings } = useNotebookActions()
+  const { setVariableValues, applyVariables } = useNotebookActions()
   const refresh = useCellRefresh()!
   const virtualization = useCellVirtualizationEngine()!
   const contentMode = useCellContentMode(cellId)
@@ -79,7 +83,12 @@ const Viewport = () => {
       <Button onClick={() => setVariableValues({ cutoff: "3" })}>Filter</Button>
       <Button
         onClick={() =>
-          updateSettings({ variables: [{ name: "cutoff", value: "3" }] })
+          void applyVariables(
+            expressions({ cutoff: "3" }),
+            [],
+            new AbortController().signal,
+            noop,
+          )
         }
       >
         Apply variables
@@ -101,12 +110,36 @@ const Viewport = () => {
   )
 }
 
-it.each(["SQL", "binding", "held binding"])(
+it.each(["SQL", "binding", "applied binding"])(
   "reports the right Stat frame after a %s edit",
   async (edit) => {
     // Given a drawn two-row Stat outside the viewport
     await db.open()
     const bufferId = edit === "SQL" ? 8021 : edit === "binding" ? 8022 : 8023
+    // A variable change is written to the stored notebook before it applies.
+    const variables = expressions({ cutoff: "0" })
+    const initialState: NotebookViewState = {
+      cells: [
+        {
+          id: cellId,
+          position: 0,
+          value: startSql,
+          mode: "draw",
+          chartConfig: {
+            xColumn: null,
+            queries: [],
+            visual: { type: "stat", columns: { value: "value" } },
+          },
+        },
+      ],
+      settings: { variables },
+    }
+    await seedNotebookBuffer(bufferId, initialState)
+    const cutoffIs3 = () =>
+      waitFor(async () => {
+        const view = await getController(bufferId)?.readView()
+        expect(view?.settings?.variables?.[0]).toMatchObject({ value: "3" })
+      })
     const columns = [{ name: "value", type: "INT" }]
     const validateQuery = (query: string) =>
       Promise.resolve({ query, columns, timestamp: 0 })
@@ -133,25 +166,7 @@ it.each(["SQL", "binding", "held binding"])(
     } as unknown as React.ContextType<typeof QuestContext>
     renderWithRedux(
       <QuestContext.Provider value={context}>
-        <NotebookProvider
-          bufferId={bufferId}
-          initialState={{
-            cells: [
-              {
-                id: cellId,
-                position: 0,
-                value: startSql,
-                mode: "draw",
-                chartConfig: {
-                  xColumn: null,
-                  queries: [],
-                  visual: { type: "stat", columns: { value: "value" } },
-                },
-              },
-            ],
-            settings: { variables: [{ name: "cutoff", value: "0" }] },
-          }}
-        >
+        <NotebookProvider bufferId={bufferId} initialState={initialState}>
           <Viewport />
         </NotebookProvider>
       </QuestContext.Provider>,
@@ -170,18 +185,27 @@ it.each(["SQL", "binding", "held binding"])(
       () => expect(getRenderReport(bufferId, cellId)?.drawn.tiles).toBe(2),
       { timeout: 4000 },
     )
-    if (edit === "held binding") {
-      // When Variables Apply changes the binding and keeps the drawn rows
+    if (edit === "applied binding") {
+      // When Apply in the Variables dialog changes the binding
       const queryCount = queryRaw.mock.calls.length
       fireEvent.click(screen.getByRole("button", { name: "Apply variables" }))
+      await cutoffIs3()
+      await waitFor(() =>
+        expect(getRenderReport(bufferId, cellId)?.drawn.tiles).toBe(1),
+      )
 
-      // Then both tools identify the same held frame without a new read
+      // Then the cell on screen is read once, and both tools report its frame
       for (const tool of ["get_cell", "get_cell_image"]) {
-        expect(JSON.parse((await call(tool)).content)).toMatchObject({
-          render_report: { status: "drawn", stale: true, drawn: { tiles: 2 } },
+        const { render_report } = JSON.parse((await call(tool)).content) as {
+          render_report: object
+        }
+        expect(render_report).toMatchObject({
+          status: "drawn",
+          drawn: { tiles: 1 },
         })
+        expect(render_report).not.toHaveProperty("stale")
       }
-      expect(queryRaw).toHaveBeenCalledTimes(queryCount)
+      expect(queryRaw).toHaveBeenCalledTimes(queryCount + 1)
       return
     }
     fireEvent.click(screen.getByRole("button", { name: "Hide cell" }))
@@ -215,7 +239,10 @@ it.each(["SQL", "binding", "held binding"])(
         const update = await call("update_cell", { value: nextSql, run: false })
         expect(update.is_error).toBeFalsy()
       })
-    else fireEvent.click(screen.getByRole("button", { name: "Filter" }))
+    else {
+      fireEvent.click(screen.getByRole("button", { name: "Filter" }))
+      await cutoffIs3()
+    }
     const queryCount = queryRaw.mock.calls.length
     expect(JSON.parse((await call("get_cell")).content)).toMatchObject({
       render_report: { status: "waiting", drawn: {} },
@@ -234,11 +261,10 @@ it.each(["SQL", "binding", "held binding"])(
       render_report: { status: "drawn", drawn: { type: "stat", tiles: 1 } },
     })
     expect(reveal).toHaveBeenCalledOnce()
-    expect(queryRaw).toHaveBeenLastCalledWith(
-      edit === "SQL" ? nextSql : startSql,
-      expect.objectContaining({
-        variables: edit === "SQL" ? "@cutoff := 0" : "@cutoff := 3",
-      }),
+    const [sent, options] = queryRaw.mock.lastCall!
+    expect(sent).toBe(edit === "SQL" ? nextSql : startSql)
+    expect(options.variables).toBe(
+      edit === "SQL" ? "@cutoff := 0" : "@cutoff := 3",
     )
     await act(async () => {
       expect(
@@ -252,6 +278,93 @@ it.each(["SQL", "binding", "held binding"])(
     expect(table).not.toHaveProperty("render_report")
   },
 )
+
+it("reports why a chart is not drawn, also when its list has loaded after that", async () => {
+  // Given a chart on screen that would write, and a list that still loads
+  await db.open()
+  const bufferId = 8024
+  const listQuery = "select symbol from symbols"
+  const initialState: NotebookViewState = {
+    cells: [
+      {
+        id: cellId,
+        position: 0,
+        value:
+          "insert into copies select * from trades where symbol in @symbols",
+        mode: "draw",
+      },
+    ],
+    settings: {
+      variables: [
+        {
+          name: "symbols",
+          kind: "list",
+          source: { type: "query", query: listQuery },
+          sort: "none",
+          multi: true,
+          includeAll: true,
+          all: { mode: "list" },
+          selected: "all",
+        },
+      ],
+    },
+  }
+  await seedNotebookBuffer(bufferId, initialState)
+  const columns = [{ name: "symbol", type: "SYMBOL" }]
+  const validateQuery = (query: string) =>
+    Promise.resolve(
+      query.includes("insert")
+        ? { queryType: "INSERT" }
+        : { query, columns, timestamp: -1 },
+    )
+  let loadList: () => void = noop
+  const loaded = new Promise<void>((resolve) => (loadList = resolve))
+  const queryRaw = vi.fn((_sql: string) => ({
+    queryId: "read",
+    promise: loaded.then(() => ({
+      type: Type.DQL,
+      columns,
+      dataset: [["A"], ["B"]],
+      count: 2,
+    })),
+  }))
+  const context = {
+    questExecution: new QueryExecutionManager(),
+    quest: { queryRaw, validateQuery, abort: noop },
+  } as unknown as React.ContextType<typeof QuestContext>
+  renderWithRedux(
+    <QuestContext.Provider value={context}>
+      <NotebookProvider bufferId={bufferId} initialState={initialState}>
+        <Viewport />
+      </NotebookProvider>
+    </QuestContext.Provider>,
+  )
+  fireEvent.click(screen.getByRole("button", { name: "Show cell" }))
+  await waitFor(() => expect(queryRaw).toHaveBeenCalledOnce())
+  await waitFor(() => expect(getRenderReport(bufferId, cellId)).toBeDefined())
+
+  // When the list has its values, and the pane says why it draws nothing
+  await act(async () => {
+    loadList()
+    await loaded
+  })
+  const reason =
+    "Cannot draw a write query ('INSERT'). Switch to Run mode to execute this SQL."
+  expect(await screen.findByText(reason)).toBeVisible()
+
+  // Then an agent is told the same
+  const { content } = await dispatchTool(
+    "get_cell",
+    { buffer_id: bufferId, cell_id: cellId },
+    {} as Parameters<typeof dispatchTool>[2],
+    noop,
+    { grantSchemaAccess: true, read: true, write: false },
+    validateQuery as Parameters<typeof dispatchTool>[5],
+  )
+  expect(JSON.parse(content)).toMatchObject({
+    render_report: { status: "blocked", problems: [{ message: reason }] },
+  })
+})
 
 it("keeps inspection waiting for the renderer and reports a chart code download failure", async () => {
   // Given a settled Line query and a chart renderer whose module is still downloading.

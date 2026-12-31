@@ -14,12 +14,7 @@ import UplotReact from "uplot-react"
 import { IconWithTooltip, Loader, Text, Box, Button } from "../../../components"
 import { createUplotOptions, UplotOptions } from "./createUplotOptions"
 import type { DateRange, Widget } from "./types"
-import {
-  durationTokenToDate,
-  getSamplingRateForPeriod,
-  getXAxisFormat,
-  hasData,
-} from "./utils"
+import { getXAxisFormat, hasData, resolveMetricRange } from "./utils"
 import { editorCardHeaderStyles } from "../sharedStyles"
 
 const Root = styled(Box).attrs({
@@ -170,8 +165,9 @@ export const Graph = ({
 
   const { isTableMetric, mapYValue, chartTitle } = widgetConfig
 
-  const startTime = new Date(durationTokenToDate(dateFrom)).getTime()
-  const endTime = new Date(durationTokenToDate(dateTo)).getTime()
+  const { from, to, sampleBySeconds } = resolveMetricRange(dateFrom, dateTo)
+  const startTime = new Date(from).getTime()
+  const endTime = new Date(to).getTime()
 
   const [delayedLoading, setDelayedLoading] = useState(loading)
   const [uplotOptions, setUplotOptions] = useState<UplotOptions | undefined>(
@@ -190,9 +186,6 @@ export const Graph = ({
       }),
     [],
   )
-
-  const from = durationTokenToDate(dateFrom)
-  const to = durationTokenToDate(dateTo)
 
   useEffect(() => {
     setUplotOptions(
@@ -266,7 +259,7 @@ export const Graph = ({
               }
               tooltip={widgetConfig.getDescription({
                 lastValue,
-                sampleBySeconds: getSamplingRateForPeriod(from, to),
+                sampleBySeconds,
               })}
               placement="bottom"
             />

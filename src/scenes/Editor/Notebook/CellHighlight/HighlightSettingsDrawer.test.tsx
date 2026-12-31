@@ -84,7 +84,7 @@ const Fixture = ({
           samples={{ v: 12 }}
           focus={focus}
           defaultIdentity={defaultIdentity}
-          variables={[{ name: "sym", value: "'BTC'" }]}
+          variables={[{ name: "sym", kind: "expression", value: "'BTC'" }]}
           duplicateCountOf={() => 0}
           onSave={onSave}
           onCancel={() => setOpen(false)}

@@ -2,6 +2,7 @@ import { visualDraw } from "../visuals/visualOutcome"
 import { describe, it, expect } from "vitest"
 import type { EChartsOption } from "echarts"
 import type { ChartConfig, ChartReference } from "./chartTypes"
+import { buildEchartsOption } from "./buildEchartsOption"
 import { guideAxes, resolveGuide, applyChartGuides } from "./chartGuides"
 import { guideTime, parseReference } from "./chartReferences"
 import { resolveDraw } from "../DrawCanvas/drawCanvasUtils"
@@ -314,5 +315,143 @@ describe("chart guides", () => {
     expect(
       draw([result(0), result(1)], firstGuide).outcome.drawn,
     ).toMatchObject({ series: 1, points: 1 })
+  })
+
+  it("keeps the X column name on volume-paned candlesticks without affecting Y or non-volume multi-grid axes", () => {
+    // Given temporal and numeric candlesticks with volume (plus a right-Y overlay), a non-volume multi-grid chart, and a horizontal dual-axis chart
+    const timeOhlcv = {
+      type: "dql" as const,
+      statementIndex: 0,
+      query: "SELECT ts, open, high, low, close, volume FROM bars",
+      columns: [
+        { name: "ts", type: "TIMESTAMP" },
+        { name: "open", type: "DOUBLE" },
+        { name: "high", type: "DOUBLE" },
+        { name: "low", type: "DOUBLE" },
+        { name: "close", type: "DOUBLE" },
+        { name: "volume", type: "DOUBLE" },
+      ],
+      dataset: [["2026-01-01T00:00:00Z", 10, 12, 9, 11, 500]],
+      count: 1,
+    }
+    const overlay = {
+      type: "dql" as const,
+      statementIndex: 1,
+      query: "SELECT ts, spread FROM bars",
+      columns: [
+        { name: "ts", type: "TIMESTAMP" },
+        { name: "spread", type: "DOUBLE" },
+      ],
+      dataset: [["2026-01-01T00:00:00Z", 1.5]],
+      count: 1,
+    }
+    const timeRes = resolveDraw(
+      [timeOhlcv.query, overlay.query],
+      [timeOhlcv, overlay],
+      {
+        xColumn: "ts",
+        queries: [null, { type: "line", yColumns: ["spread"], axis: "right" }],
+        references: [
+          {
+            type: "line",
+            axis: "x",
+            kind: "time",
+            value: "2026-01-01T00:00:00Z",
+          },
+        ],
+      },
+    )
+    const timeOption = buildEchartsOption(
+      timeRes.chart,
+      timeRes.renderQueries,
+      { notebook: true, colors: lightColors },
+    )
+
+    const numericOhlcv = {
+      ...timeOhlcv,
+      query: "SELECT bucket, open, high, low, close, volume FROM bars",
+      columns: [
+        { name: "bucket", type: "LONG" },
+        ...timeOhlcv.columns.slice(1),
+      ],
+      dataset: [[1, 10, 12, 9, 11, 500]],
+    }
+    const numericRes = resolveDraw([numericOhlcv.query], [numericOhlcv], {
+      xColumn: "bucket",
+      queries: [
+        {
+          type: "candlestick",
+          yColumns: ["open", "high", "low", "close"],
+          ohlc: {
+            open: "open",
+            high: "high",
+            low: "low",
+            close: "close",
+          },
+          volume: "volume",
+        },
+      ],
+    })
+    const numericOption = buildEchartsOption(
+      numericRes.chart,
+      numericRes.renderQueries,
+      { notebook: true, colors: lightColors },
+    )
+
+    const multiGrid: EChartsOption = {
+      grid: [
+        { top: 10, height: 100 },
+        { top: 130, height: 100 },
+      ],
+      xAxis: [
+        { type: "time", gridIndex: 0 },
+        { type: "time", name: "other_x", gridIndex: 1 },
+      ],
+      yAxis: [
+        { type: "value", gridIndex: 0 },
+        { type: "value", name: "other_y", gridIndex: 1 },
+      ],
+      series: [],
+    }
+    const horizontalDual: EChartsOption = {
+      xAxis: [
+        { type: "value", name: "" },
+        { type: "value", name: "TopSeries" },
+      ],
+      yAxis: { type: "category", data: ["A"] },
+      series: [],
+    }
+
+    // When extracting guide axes
+    const timeAxes = guideAxes(timeOption)
+    const numericAxes = guideAxes(numericOption)
+    const multiGridAxes = guideAxes(multiGrid)
+    const horizontalAxes = guideAxes(horizontalDual, true)
+
+    // Then volume-paned candlesticks preserve X · <xColumn>, while Y-axes, non-volume multi-grid, and horizontal dual axes stay unchanged
+    expect(timeAxes.map(({ id, kind, name }) => ({ id, kind, name }))).toEqual([
+      { id: "x", kind: "time", name: "X · ts" },
+      { id: "left", kind: "number", name: "Y" },
+      { id: "right", kind: "number", name: "Right Y · spread" },
+    ])
+    expect(
+      numericAxes.map(({ id, kind, name }) => ({ id, kind, name })),
+    ).toEqual([
+      { id: "x", kind: "number", name: "X · bucket" },
+      { id: "left", kind: "number", name: "Y" },
+    ])
+    expect(
+      multiGridAxes.map(({ id, kind, name }) => ({ id, kind, name })),
+    ).toEqual([
+      { id: "x", kind: "time", name: "X" },
+      { id: "left", kind: "number", name: "Y" },
+    ])
+    expect(
+      horizontalAxes.map(({ id, kind, name }) => ({ id, kind, name })),
+    ).toEqual([
+      { id: "left", kind: "number", name: "Bottom" },
+      { id: "right", kind: "number", name: "Top · TopSeries" },
+      { id: "x", kind: "category", name: "Y" },
+    ])
   })
 })

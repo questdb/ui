@@ -4,10 +4,11 @@ import { Client } from "./client"
 import { stringifyWithBigInts } from "./serialize"
 import { Type } from "./types"
 import { authSessionState } from "../../modules/OAuth2/authSessionState"
+import { AuthRefreshUnavailableError } from "../../modules/OAuth2/session"
 import { eventBus } from "../../modules/EventBus"
 import { EventType } from "../../modules/EventBus/types"
 import type { AuthPayload } from "../../modules/OAuth2/types"
-import type { QueryRawResult, TableKind } from "./types"
+import type { ErrorResult, QueryRawResult, TableKind } from "./types"
 
 const response = (body: Record<string, unknown>): Response =>
   ({
@@ -198,6 +199,124 @@ describe("Client queryRaw HTTP errors", () => {
     expect(withVariables.searchParams.get("variables")).toBe(variables)
     expect(withoutVariables.searchParams.has("variables")).toBe(false)
   })
+
+  const symbols = (count: number) =>
+    `(${Array.from({ length: count }, (_, i) => `'S-${100_000 + i}'`).join(", ")})`
+  const TOO_LONG =
+    "The request is probably too long: the server gave no answer. Shorten the SQL or select fewer values."
+
+  it.each([
+    {
+      what: "two short lists",
+      sql: query,
+      variables: `@a := ${symbols(100)}\n, @b := ${symbols(100)}`,
+      told: "An error occurred, please try again",
+      announced: 1,
+    },
+    {
+      what: "two long lists",
+      sql: query,
+      variables: `@a := ${symbols(1000)}\n, @b := ${symbols(1000)}`,
+      told: TOO_LONG,
+      announced: 0,
+    },
+    {
+      what: "a long statement",
+      sql: `SELECT * FROM t WHERE sym IN ${symbols(2000)}`,
+      variables: undefined,
+      told: TOO_LONG,
+      announced: 0,
+    },
+  ])(
+    "tells a dropped request with $what from a lost connection",
+    async ({ sql, variables, told, announced }) => {
+      // Given a server that gives no answer
+      const lost = new TypeError("Failed to fetch")
+      vi.stubGlobal("fetch", vi.fn().mockRejectedValue(lost))
+      const onLost = vi.fn()
+      eventBus.subscribe(EventType.MSG_CONNECTION_ERROR, onLost)
+
+      // When the statement runs, and is checked
+      const client = new Client()
+      const run = client.queryRaw(sql, { variables })
+      await expect(run).rejects.toMatchObject({ error: told })
+      eventBus.unsubscribe(EventType.MSG_CONNECTION_ERROR, onLost)
+      const check = client.validateQuery(sql, undefined, variables)
+
+      // Then only the request that the server takes says that it is away
+      expect(onLost).toHaveBeenCalledTimes(announced)
+      await expect(check).rejects.toThrow(announced ? lost.message : told)
+    },
+  )
+
+  // A list reads its query again after such an error, but not after a refusal.
+  it("marks an answer that breaks off as a lost connection", async () => {
+    // Given a server that goes away after the start of its answer
+    const body = new ReadableStream({
+      start: (stream) => {
+        stream.enqueue(new TextEncoder().encode('{"query":'))
+        stream.error(new TypeError("network error"))
+      },
+    })
+    vi.stubGlobal("fetch", vi.fn().mockResolvedValue(new Response(body)))
+
+    // When
+    const result = new Client().queryRaw(query)
+
+    // Then
+    await expect(result).rejects.toMatchObject({
+      error: "Failed to read response: TypeError: network error",
+      connectionError: true,
+    })
+  })
+
+  const page = "<html>Busy</html>"
+  const denied = "Access denied [SELECT on t]"
+  it.each<[string, () => Promise<Response> | Response, boolean]>([
+    [
+      "a login that cannot be renewed",
+      () => Promise.reject(new AuthRefreshUnavailableError()),
+      true,
+    ],
+    ["status 401", () => new Response("", { status: 401 }), true],
+    ["status 429", () => new Response("", { status: 429 }), true],
+    ["a page with status 200", () => new Response(page), true],
+    ["a page with status 400", () => new Response(page, { status: 400 }), true],
+    [
+      "a text with status 403",
+      () => new Response(denied, { status: 403 }),
+      true,
+    ],
+    [
+      "a JSON error with status 200",
+      () => Response.json({ error: "timeout" }),
+      false,
+    ],
+    [
+      "a JSON error with status 400",
+      () => Response.json({ error: "bad query" }, { status: 400 }),
+      false,
+    ],
+    [
+      "a JSON error with status 403",
+      () => Response.json({ error: denied }, { status: 403 }),
+      false,
+    ],
+  ])(
+    "tells for %s if a list reads its query again",
+    async (_, answer, isLost) => {
+      vi.stubGlobal(
+        "fetch",
+        vi.fn(async () => answer()),
+      )
+
+      const isMarked = new Client()
+        .queryRaw(query)
+        .catch((error: ErrorResult) => error.connectionError === true)
+
+      await expect(isMarked).resolves.toBe(isLost)
+    },
+  )
 
   it("keeps other fields of an HTTP 400 error body", async () => {
     vi.stubGlobal(

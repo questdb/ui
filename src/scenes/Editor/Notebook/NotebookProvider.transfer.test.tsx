@@ -3,11 +3,8 @@ import React from "react"
 import { act, waitFor } from "@testing-library/react"
 import { afterEach, describe, expect, it, vi } from "vitest"
 import { renderComponent } from "../../../test/component"
-import {
-  NotebookProvider,
-  useNotebookActions,
-  useNotebookState,
-} from "./NotebookProvider"
+import { NotebookProvider, useNotebookActions } from "./NotebookProvider"
+import { useNotebookState } from "../../../test/notebookState"
 import { useCellResultHydrationEngine } from "./resultHydration/CellResultHydrationContext"
 // NotebookProvider adds its script run summary to the query log.
 import { Provider } from "react-redux"
@@ -46,6 +43,7 @@ vi.mock("./useNotebookPersistence", () => ({
     persistCells: vi.fn(),
     persistImmediately: () => Promise.resolve(),
     persistDebounced: vi.fn(),
+    setVariableSettingsReader: vi.fn(),
   }),
 }))
 // The transfer's disk writes have not landed: both reads are held open.

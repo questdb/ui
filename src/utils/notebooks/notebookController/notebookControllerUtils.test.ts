@@ -55,6 +55,7 @@ const makeController = (
 ): NotebookController => ({
   bufferId,
   kind: "live",
+  waitForVariableOptions: () => Promise.resolve([]),
   mutate: (transition) =>
     Promise.resolve(
       transition({

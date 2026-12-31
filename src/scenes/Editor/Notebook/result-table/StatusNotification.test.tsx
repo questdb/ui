@@ -243,4 +243,43 @@ describe("StatusNotification during a refresh round", () => {
       container.querySelector('[data-hook="success-notification"]'),
     ).not.toBeNull()
   })
+
+  it("shows a replaced error result directly without a Refresh failed prefix while keeping it for rows", () => {
+    // Given an error slot whose refreshError matches its replaced error result
+    const errorSlot = slotOf({
+      result: {
+        type: "error",
+        query: "select @derivedFilter",
+        error: "tried to use undeclared variable `@derivedFilter`",
+      },
+      refreshError: "tried to use undeclared variable `@derivedFilter`",
+    })
+    const rowsWithErrorSlot = slotOf({
+      result: rowsResult,
+      refreshError: "tried to use undeclared variable `@derivedFilter`",
+    })
+
+    // When both render
+    const { container, rerender } = renderComponent(
+      <StatusNotification slot={errorSlot} />,
+    )
+
+    // Then the error slot displays the error message directly
+    expect(container.textContent).toContain(
+      "tried to use undeclared variable `@derivedFilter`",
+    )
+    expect(container.textContent).not.toContain("Refresh failed:")
+    expect(screen.getByRole("alert")).toHaveTextContent(
+      "Query failed: tried to use undeclared variable `@derivedFilter`",
+    )
+
+    // And a slot with retained DQL rows keeps the Refresh failed prefix
+    rerender(<StatusNotification slot={rowsWithErrorSlot} />)
+    expect(container.textContent).toContain(
+      "Refresh failed: tried to use undeclared variable `@derivedFilter`",
+    )
+    expect(screen.getByRole("alert")).toHaveTextContent(
+      "Refresh failed: tried to use undeclared variable `@derivedFilter`",
+    )
+  })
 })

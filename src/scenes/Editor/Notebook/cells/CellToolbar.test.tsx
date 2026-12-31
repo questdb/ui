@@ -1,7 +1,7 @@
 // @vitest-environment jsdom
 import "../../../../test/fakeBroadcastChannel"
 import React from "react"
-import { act, screen } from "@testing-library/react"
+import { act, screen, within } from "@testing-library/react"
 import userEvent from "@testing-library/user-event"
 import { beforeEach, describe, expect, it, vi } from "vitest"
 import { renderComponent } from "../../../../test/component"
@@ -88,15 +88,21 @@ type ToolbarState = {
   toolbarTier: CellToolbarTier
   cellIndex: number
   totalCells: number
+  isMaximized?: boolean
   chartZoomed?: boolean
+  onOpenTimeRange?: () => void
 }
 
-const renderToolbar = ({ cell: toolbarCell, ...state }: ToolbarState) =>
+const renderToolbar = ({
+  cell: toolbarCell,
+  isMaximized = false,
+  ...state
+}: ToolbarState) =>
   renderComponent(
     <CellToolbar
       cellId={toolbarCell.id}
       cell={toolbarCell}
-      isMaximized={false}
+      isMaximized={isMaximized}
       {...state}
     />,
   )
@@ -233,6 +239,29 @@ describe("CellToolbar menu", () => {
     // with a divider only between two groups, or the toolbar shows no ⋮
     expect(shown).toEqual(entries)
   })
+
+  it("tells the time of a cell too narrow to show it in the header", async () => {
+    // Given a narrow cell with a range and a shift of its own
+    renderToolbar({
+      cell: {
+        ...cell("a"),
+        timeRange: { from: "now-6h", to: "now" },
+        timeShift: "-1d",
+      },
+      layoutMode: "grid",
+      toolbarTier: "compact",
+      cellIndex: 0,
+      totalCells: 1,
+      onOpenTimeRange: vi.fn(),
+    })
+
+    // When the user opens its ⋮ menu
+    await userEvent.click(screen.getByRole("button", { name: "More actions" }))
+
+    // Then the item that edits the time says what it is
+    const item = screen.getByRole("menuitem", { name: /^Cell time range/ })
+    expect(within(item).getByText("Last 6 hours, -1d")).toBeVisible()
+  })
 })
 
 describe("CellToolbar Copy button", () => {
@@ -256,5 +285,83 @@ describe("CellToolbar Copy button", () => {
     expect(screen.queryByRole("button", { name: "Copy cell" }) !== null).toBe(
       shown,
     )
+  })
+})
+
+describe("CellToolbar time range button", () => {
+  it("opens the cell time range dialog from a maximized SQL cell without its own time", async () => {
+    // Given a maximized SQL cell with no cell time range or shift
+    const onOpenTimeRange = vi.fn()
+    renderToolbar({
+      cell: cell("a"),
+      layoutMode: "list",
+      toolbarTier: "expanded",
+      cellIndex: 0,
+      totalCells: 1,
+      isMaximized: true,
+      onOpenTimeRange,
+    })
+
+    // When the user clicks the inline Cell time range button
+    const button = screen.getByRole("button", { name: "Cell time range" })
+    expect(button).toHaveAttribute("data-hook", "cell-time-range-button")
+    await userEvent.click(button)
+
+    // Then the dialog callback is invoked
+    expect(onOpenTimeRange).toHaveBeenCalledTimes(1)
+  })
+
+  it.each<[string, NotebookCell, boolean]>([
+    [
+      "a cell time range",
+      { ...cell("a"), timeRange: { from: "now-6h", to: "now" } },
+      false,
+    ],
+    ["a cell time shift", { ...cell("a"), timeShift: "-1d" }, false],
+    ["an archived preview", cell("a"), true],
+  ])(
+    "omits the inline button for a maximized SQL cell with %s",
+    (_, toolbarCell, preview) => {
+      // Given a maximized SQL cell in that state
+      notebook.preview = preview
+
+      // When the toolbar renders
+      renderToolbar({
+        cell: toolbarCell,
+        layoutMode: "list",
+        toolbarTier: "expanded",
+        cellIndex: 0,
+        totalCells: 1,
+        isMaximized: true,
+        onOpenTimeRange: vi.fn(),
+      })
+
+      // Then no duplicate inline Cell time range button is rendered
+      expect(
+        screen.queryByRole("button", { name: "Cell time range" }),
+      ).toBeNull()
+    },
+  )
+
+  it("keeps Cell time range inside More actions when the cell is not maximized", async () => {
+    // Given a non-maximized SQL cell with no cell time range or shift
+    renderToolbar({
+      cell: cell("a"),
+      layoutMode: "list",
+      toolbarTier: "expanded",
+      cellIndex: 0,
+      totalCells: 1,
+      isMaximized: false,
+      onOpenTimeRange: vi.fn(),
+    })
+
+    // When the user checks the toolbar and opens More actions
+    expect(screen.queryByRole("button", { name: "Cell time range" })).toBeNull()
+    await userEvent.click(screen.getByRole("button", { name: "More actions" }))
+
+    // Then Cell time range stays in the overflow menu
+    expect(
+      screen.getByRole("menuitem", { name: "Cell time range" }),
+    ).toBeVisible()
   })
 })

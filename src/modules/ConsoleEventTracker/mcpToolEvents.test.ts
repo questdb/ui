@@ -30,6 +30,9 @@ const textResult = (text: string, isError = true) => ({
 describe("mcpToolCallEvent", () => {
   it("maps known tool names to their enum member", () => {
     expect(mcpToolCallEvent("add_cell")).toBe(ConsoleEvent.MCP_ADD_CELL)
+    expect(mcpToolCallEvent("set_cell_time_range")).toBe(
+      ConsoleEvent.MCP_SET_CELL_TIME_RANGE,
+    )
     expect(mcpToolCallEvent("apply_notebook_state")).toBe(
       ConsoleEvent.MCP_APPLY_NOTEBOOK_STATE,
     )
@@ -158,6 +161,27 @@ describe("classifyToolResult", () => {
       ),
     ).toEqual({ outcome: "denied", reasonCode: "invalid_buffer_id" })
   })
+
+  it.each([
+    ["state_stale", "stale"],
+    ["state_not_fetched", "not_fetched"],
+  ] as const)(
+    "classifies JSON %s denials as %s, including with an appended digest block",
+    (error_code, reasonCode) => {
+      // Given a JSON freshness-gate error with a trailing digest block
+      const payload = JSON.stringify({ error_code, message: "retry" })
+      const digest =
+        "\n\n<since_last_check>\n  active_buffer: { id: 3 }\n</since_last_check>"
+
+      // When classified as an error and as a non-error
+      const denied = classifyToolResult(textResult(`${payload}${digest}`))
+      const ok = classifyToolResult(textResult(payload, false))
+
+      // Then only the error is a freshness denial
+      expect(denied).toEqual({ outcome: "denied", reasonCode })
+      expect(ok).toEqual({ outcome: "ok" })
+    },
+  )
 
   it("never treats a stale JSON tool error as a gate denial", () => {
     const result = textResult(

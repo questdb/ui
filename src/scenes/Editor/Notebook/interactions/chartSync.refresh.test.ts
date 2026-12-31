@@ -5,7 +5,7 @@ import {
   withZoomDensity,
 } from "../CellChart/buildEchartsOption"
 import { echarts } from "../CellChart/echartsSetup"
-import { primaryXControls } from "../CellChart/liveZoom"
+import { primaryXControls, zoomControls } from "../CellChart/liveZoom"
 import {
   bindChartZoom,
   type ChartZoomBinding,
@@ -24,11 +24,24 @@ const MIN = 60_000
 const T0 = Date.parse("2026-01-01T00:00:00.000Z")
 const iso = (m: number) => new Date(T0 + m * MIN).toISOString()
 
+const CANDLES = "open, high, low, close, volume"
+const PRICES: Record<string, number> = {
+  open: 20,
+  high: 30,
+  low: 10,
+  close: 25,
+}
+
 // The option DrawCanvas hands ChartRenderer for `select ts, <metric>`.
 const optionFor = (metric: string, fromMin: number, toMin: number) => {
   const query = `select ts, ${metric} from metrics`
+  const names = metric.split(", ")
   const dataset: unknown[][] = []
-  for (let m = fromMin; m <= toMin; m++) dataset.push([iso(m), m % 7])
+  for (let m = fromMin; m <= toMin; m++)
+    dataset.push([
+      iso(m),
+      ...names.map((name) => (PRICES[name] ?? 0) + (m % 7)),
+    ])
   const options = toChartResult(
     {
       activeResultIndex: 0,
@@ -39,7 +52,7 @@ const optionFor = (metric: string, fromMin: number, toMin: number) => {
           query,
           columns: [
             { name: "ts", type: "TIMESTAMP" },
-            { name: metric, type: "DOUBLE" },
+            ...names.map((name) => ({ name, type: "DOUBLE" })),
           ],
           dataset,
           count: dataset.length,
@@ -246,3 +259,53 @@ it("keeps an unlinked zoom on its times while the data grows", () => {
   chart.refresh(0, 120)
   expect(xRange(chart.instance)).toEqual([iso(0), iso(120)])
 })
+
+it.each([
+  ["the candles", 0],
+  ["the volume bars", 1],
+] as const)(
+  "keeps a zoom dragged over %s on both panes, linked charts and a refresh",
+  (_, pane) => {
+    vi.useFakeTimers()
+    stubCanvas()
+    setChartSync(9, { crosshair: "off", zoom: true })
+    // Given candles over volume bars, linked with a time chart
+    const candles = mount(CANDLES, 0, 60)
+    const peer = mount("cpu", 0, 60)
+    const window = [iso(15), iso(30)]
+    const panes = () =>
+      [0, 1].map((index) =>
+        zoomControls(candles.instance)
+          .find((control) => control.getAxisModel("x", index))
+          ?.getValueRange("x", index)
+          ?.map((at) => new Date(at).toISOString()),
+      )
+
+    // When the user drags over one pane (the toolbox moves that pane's axis)
+    const drag = zoomControls(candles.instance).find(
+      (control) =>
+        (control as unknown as { type: string }).type === "dataZoom.select" &&
+        control.getAxisModel("x", pane),
+    )!
+    candles.instance.dispatchAction({
+      type: "dataZoom",
+      batch: [
+        {
+          dataZoomId: drag.id,
+          startValue: Date.parse(window[0]),
+          endValue: Date.parse(window[1]),
+        },
+      ],
+    })
+
+    // Then both panes and the linked chart show the dragged times
+    expect(panes()).toEqual([window, window])
+    expect(xRange(peer.instance)).toEqual(window)
+
+    // And they still do when new rows arrive
+    candles.refresh(0, 90)
+    peer.refresh(0, 90)
+    expect(panes()).toEqual([window, window])
+    expect(xRange(peer.instance)).toEqual(window)
+  },
+)

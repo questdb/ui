@@ -3,10 +3,10 @@ import { describe, expect, it } from "vitest"
 import { echarts } from "./echartsSetup"
 import { zoomControls } from "./liveZoom"
 import {
-  controlKeyOf,
+  controlKeysOf,
   withViewState,
   zoomAxesOf,
-  zoomKeyOf,
+  zoomKeysOf,
   type ZoomState,
 } from "./zoomWindow"
 
@@ -82,12 +82,7 @@ describe("zoom keys", () => {
       })
       try {
         chart.setOption(option)
-        const entries = Array.isArray(option.dataZoom)
-          ? (option.dataZoom as Record<string, unknown>[])
-          : [option.dataZoom as Record<string, unknown>]
-        expect(entries.map((entry) => zoomKeyOf(option, entry))).toEqual(
-          zoomControls(chart).map(controlKeyOf),
-        )
+        expect(zoomKeysOf(option)).toEqual(controlKeysOf(zoomControls(chart)))
       } finally {
         chart.dispose()
       }

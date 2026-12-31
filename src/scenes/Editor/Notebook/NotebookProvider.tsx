@@ -1,3 +1,7 @@
+import {
+  useNotebookVariableUpdates,
+  type OtherNotebooksChange,
+} from "./variables/useNotebookVariableUpdates"
 import { authSessionState } from "../../../modules/OAuth2/authSessionState"
 import React, {
   createContext,
@@ -11,6 +15,7 @@ import React, {
 } from "react"
 import { useDispatch } from "react-redux"
 import { toast } from "../../../components/Toast"
+import type { StoreOutcome } from "../../../store/storeChange"
 import { Text } from "../../../components"
 import { actions as storeActions } from "../../../store"
 import { NotificationType } from "../../../store/Query/types"
@@ -27,16 +32,25 @@ import { QuestContext } from "../../../providers/QuestProvider"
 import type {
   CellPaneView,
   CellResult,
+  DeclareEntry,
   NotebookCell,
   NotebookMode,
   NotebookVariable,
+  TimeRange,
   NotebookViewState,
   NotebookSettings,
   CellMode,
   CellType,
 } from "../../../store/notebook"
+import {
+  aboveNotebook,
+  captureExecution,
+  freezeValues,
+  type FrozenValues,
+} from "./variables/captureExecution"
+import type { VariableErrors, VariableStep } from "./variables/prepareVariables"
+import type { CellTime, NotebookDeclarations } from "./variables/cellTime"
 import type { HighlightConfig } from "../../../components/ResultGrid/highlight"
-import { useQueryExecution } from "../../../hooks/useQueryExecution"
 import { useCellsStore, type CellSettingsPatch } from "./useCellsStore"
 import { useCellExecution } from "./useCellExecution"
 import type { DrawGateOutcome } from "./useCellExecution"
@@ -64,6 +78,7 @@ import {
   type PastedCell,
   type ViewParts,
 } from "../../../utils/notebooks/notebookController"
+import { cancelHeadlessCellRuns } from "../../../utils/notebooks/notebookHeadlessRun"
 import {
   type CellPlacement,
   type CellRunOutcome,
@@ -89,7 +104,11 @@ import {
   discardCellResult,
   releaseCellResultPatch,
 } from "./cellSizing"
-import { runCancelReasonOf, type RunCancelReason } from "./runCancellation"
+import {
+  runCancellationOf,
+  runCancelReasonOf,
+  type RunCancelReason,
+} from "./runCancellation"
 import { requestCellRun } from "./requestCellRun"
 import {
   snapshotResultsMatchQueries,
@@ -112,7 +131,6 @@ import { silently } from "../../../utils/notebooks/notebookToolError"
 import {
   dropSnapshotsAfterPersist,
   droppedSnapshotCellIds,
-  persistFailure,
 } from "../../../utils/notebooks/notebookSnapshotCleanup"
 import type { AutoRefresh } from "../../../store/notebook"
 import {
@@ -123,6 +141,7 @@ import {
   pinNotebookSnapshots,
   pruneToRecentNotebooks,
 } from "../../../store/notebookResults"
+import { notebookOptionsOwner } from "../../../store/notebookOptions"
 import {
   flushNotebookColumnSizing,
   listNotebookCellLayoutIds,
@@ -131,19 +150,26 @@ import {
 import { persistCellSnapshot } from "./persistCellSnapshot"
 import { useImportRunsOnOpen } from "./useImportRunsOnOpen"
 import type { QueryKey } from "../../../store/Query/types"
+import { listOptionsState } from "./variables/declareEntries"
 import {
-  affectedVariables,
-  findVariable,
-  normalizeVariables,
-  createBindingKeys,
-  createValidateWithGlobals,
-  usesVariables,
-} from "./declareUtils"
+  findVariableReferences,
+  requiredVariables,
+  variableInputs,
+} from "./variables/references"
+import { useGlobalVariablesActions } from "./variables/globals/GlobalVariablesProvider"
+import {
+  useVariableOptions,
+  type VariableOptionsByName,
+} from "./variables/useVariableOptions"
+import { createBindingKeys } from "./declareUtils"
 import {
   CellRefreshProvider,
   useCellRefreshEngine,
 } from "./cellRefresh/CellRefreshContext"
-import type { CellRefreshEngine } from "./cellRefresh/cellRefreshEngine"
+import type {
+  CellRefreshDeps,
+  CellRefreshEngine,
+} from "./cellRefresh/cellRefreshEngine"
 import {
   CellVirtualizationProvider,
   createVirtualizationEngine,
@@ -151,6 +177,9 @@ import {
 import {
   clearChartZoom,
   clearNotebookChartZooms,
+  resetZoomsOfRange,
+  setChartOwnTime,
+  setChartSync,
 } from "./cellVirtualization/chartZoomStore"
 import { clearChartLegends } from "./cellVirtualization/chartLegendStore"
 import { clearSettingsDrawerSessions } from "./settingsDrawer/settingsDrawerSessions"
@@ -165,13 +194,24 @@ import {
 } from "./resultHydration/cellResultHydration"
 import { CellResultHydrationProvider } from "./resultHydration/CellResultHydrationContext"
 import { resetChartEntryAnimation } from "./CellChart/chartEntryAnimation"
+import {
+  hasCellTime,
+  readsNewTime,
+  sameCellTimes,
+  withCellTime,
+} from "./variables/cellTime"
+import { sameCellTimeSetting } from "./cells/time/cellTimeForm"
+import { asSet, type VariablesAbove } from "./variables/resolveVariables"
+import { sameTimeRange } from "./variables/timeRange"
 import { SharedSqlConfirmationDialog } from "../SharedSqlConfirmationDialog"
 import { type SharedSqlConfirmation, validateSharedSql } from "../sharedSql"
 import { statementRequestLimiter } from "../../../utils/questdb/requestLimiter"
 import { formatScriptRunSummary } from "../QueryResult"
 
-// State and actions live in SEPARATE contexts: action-only consumers never
-// re-render when state changes (the actions value is ref-stable for life).
+// Cell state, variable state and actions live in SEPARATE contexts: a cell
+// edit never re-renders variable-only consumers (pickers, dialog, time range),
+// and action-only consumers never re-render at all (the actions value is
+// ref-stable for life).
 
 type BatchProgress = {
   cellIds: readonly string[]
@@ -184,9 +224,11 @@ type BatchProgress = {
 const BATCH_SUMMARY_DURATION_MS = 3000
 const SQL_EDIT_DIGEST_DEBOUNCE_MS = 500
 
-export type NotebookState = {
+// What is set, by the values it led to. A change asks for it per statement.
+const declaredAsSet = new WeakMap<VariablesAbove, NotebookDeclarations>()
+
+export type NotebookCellsState = {
   cells: NotebookCell[]
-  settings: NotebookSettings
   focusedCellId: string | null
   maximizedCellId: string | null
   notebookMode: NotebookMode
@@ -197,10 +239,48 @@ export type NotebookState = {
   batchSummary: string | null
 }
 
+export type NotebookVariablesState = {
+  settings: NotebookSettings
+  listOptions: VariableOptionsByName
+  variableErrors: VariableErrors
+  waiting?: string[]
+  variablesPending: boolean
+}
+
 export type NotebookActions = {
   getVariables: () => NotebookVariable[] | undefined
+  getDeclareEntries: () => DeclareEntry[]
+  getCellDeclareEntries: (cellId: string) => DeclareEntry[]
+  // Whether a running change can still move a value the SQL reads.
+  hasPendingValues: (sql: string) => boolean
+  whenValuesSettle: (sql: string) => Promise<void>
+  // Calls back after a change that can have moved a value a cell is sent with.
+  // Returns the unsubscribe function.
+  onValuesChanged: (listener: () => void) => () => void
   getSettings: () => NotebookSettings
-  updateSettings: (updates: Partial<NotebookSettings>) => void
+  // Variables and the time range have their own actions, which validate and
+  // queue the change.
+  updateSettings: (
+    updates: Partial<Omit<NotebookSettings, "variables" | "timeRange">>,
+  ) => void
+  setTimeRange: (
+    range: TimeRange | null,
+    signal?: AbortSignal,
+    onStep?: (step: VariableStep) => void,
+  ) => Promise<void>
+  applyVariables: (
+    variables: NotebookVariable[],
+    globals: NotebookVariable[],
+    signal: AbortSignal,
+    onStep: (step: VariableStep) => void,
+    otherNotebooks?: OtherNotebooksChange,
+  ) => Promise<StoreOutcome>
+  // Resolves with whether the change was applied.
+  updateVariable: (
+    name: string,
+    update: (variable: NotebookVariable) => NotebookVariable,
+  ) => Promise<boolean>
+  refreshVariableOptions: (name: string) => void
   addCell: (afterCellId?: string, value?: string, type?: CellType) => string
   deleteCell: (cellId: string) => void
   updateCell: (cellId: string, updates: Partial<NotebookCell>) => void
@@ -243,9 +323,13 @@ export type NotebookActions = {
   setCellRefresh: (cellId: string, value: AutoRefresh | undefined) => void
   resetAutoRefreshOverrides: () => void
   refreshAllCells: () => { refreshed: number; skippedWrites: number }
-  // Sets variables to SQL expressions (adding missing ones) and refreshes the
-  // read cells that use them.
+  // Sets variables to the SQL values a click picked: in the notebook, else in
+  // the globals, else as new notebook variables. Refreshes the read cells that
+  // use them.
   setVariableValues: (values: Record<string, string>) => void
+  // Declares the variables a settings drawer created.
+  declareVariables: (created: DeclareEntry[]) => void
+  setCellTime: (cellId: string, time: CellTime) => void
   setCellPaneView: (cellId: string, view: CellPaneView) => void
   setFocusedCell: (cellId: string | null) => void
   setMaximizedCellId: (cellId: string | null) => void
@@ -261,8 +345,17 @@ type ActionMap = Record<string, (...args: never[]) => unknown>
 
 const NOOP_ACTIONS: NotebookActions = {
   getVariables: () => undefined,
+  getDeclareEntries: () => [],
+  getCellDeclareEntries: () => [],
+  hasPendingValues: () => false,
+  whenValuesSettle: () => Promise.resolve(),
+  onValuesChanged: () => () => undefined,
   getSettings: () => ({}),
   updateSettings: () => undefined,
+  setTimeRange: () => Promise.resolve(),
+  applyVariables: () => Promise.resolve({ kind: "stored" }),
+  updateVariable: () => Promise.resolve(false),
+  refreshVariableOptions: () => undefined,
   addCell: () => "",
   deleteCell: () => undefined,
   updateCell: () => undefined,
@@ -291,6 +384,8 @@ const NOOP_ACTIONS: NotebookActions = {
   resetAutoRefreshOverrides: () => undefined,
   refreshAllCells: () => ({ refreshed: 0, skippedWrites: 0 }),
   setVariableValues: () => undefined,
+  declareVariables: () => undefined,
+  setCellTime: () => undefined,
   setCellPaneView: () => undefined,
   setFocusedCell: () => undefined,
   setMaximizedCellId: () => undefined,
@@ -315,6 +410,7 @@ const NOOP_LIVE_ACTIONS: LiveNotebookActions = {
   readResultStatus: () => "unrequested",
   noteResultMissing: () => undefined,
   flushChartSnapshots: () => Promise.resolve(),
+  settleVariableOptions: () => Promise.resolve([]),
   applyTransition: (run) =>
     Promise.resolve(run({ ...EMPTY_DOCUMENT, cells: [] }).result),
 }
@@ -334,9 +430,8 @@ const createStableActionProxy = <T extends ActionMap, K extends keyof T>(
     ]),
   ) as Pick<T, K>
 
-const EMPTY_STATE: NotebookState = {
+const EMPTY_CELLS_STATE: NotebookCellsState = {
   cells: [],
-  settings: {},
   focusedCellId: null,
   maximizedCellId: null,
   notebookMode: "edit",
@@ -345,6 +440,14 @@ const EMPTY_STATE: NotebookState = {
   firstRunCellIds: new Set(),
   batchRun: null,
   batchSummary: null,
+}
+
+const EMPTY_VARIABLES_STATE: NotebookVariablesState = {
+  settings: {},
+  listOptions: {},
+  variableErrors: {},
+  waiting: [],
+  variablesPending: false,
 }
 
 const createNotebookQueryKey = (
@@ -360,11 +463,15 @@ const createBatchSummaryQueryKey = (bufferId: number): QueryKey =>
 const createNotebookScopeKey = (bufferId: number, cellId: string): string =>
   `notebook:${bufferId}:${cellId}`
 
-const NotebookStateContext = createContext<NotebookState>(EMPTY_STATE)
+const NotebookCellsStateContext =
+  createContext<NotebookCellsState>(EMPTY_CELLS_STATE)
+const NotebookVariablesStateContext = createContext<NotebookVariablesState>(
+  EMPTY_VARIABLES_STATE,
+)
 // The settings alone, for components inside a cell: they must not re-render
-// whenever any cell's text or result changes.
+// whenever any cell's text or result, or a variable's loading state, changes.
 const NotebookSettingsContext = createContext<NotebookSettings>(
-  EMPTY_STATE.settings,
+  EMPTY_VARIABLES_STATE.settings,
 )
 const NotebookActionsContext = createContext<NotebookActions>(NOOP_ACTIONS)
 const NotebookBufferIdContext = createContext<number>(0)
@@ -373,7 +480,9 @@ const NotebookPreviewContext = createContext<boolean>(false)
 // every notebook change.
 const NotebookModeContext = createContext<NotebookMode>("edit")
 
-export const useNotebookState = () => useContext(NotebookStateContext)
+export const useNotebookCellsState = () => useContext(NotebookCellsStateContext)
+export const useNotebookVariablesState = () =>
+  useContext(NotebookVariablesStateContext)
 export const useNotebookSettings = () => useContext(NotebookSettingsContext)
 export const useNotebookActions = () => useContext(NotebookActionsContext)
 export const useNotebookBufferId = () => useContext(NotebookBufferIdContext)
@@ -405,11 +514,13 @@ export const NotebookProvider: React.FC<{
     runImportedNotebookCells,
   } = useEditor()
   const { quest, questExecution } = useContext(QuestContext)
+  const globals = useGlobalVariablesActions()
   const dispatch = useDispatch()
   const batchExecutionRef = useRef<{
     controller: AbortController
     cellIds: ReadonlySet<string>
     activeCellIds: Set<string>
+    values: FrozenValues
   } | null>(null)
   const [batchRun, setBatchRun] = useState<BatchProgress | null>(null)
   const [batchSummary, setBatchSummary] = useState<string | null>(null)
@@ -450,6 +561,55 @@ export const NotebookProvider: React.FC<{
   const notebookRunIdRef = useRef(0)
   const liveActionsRef = useRef<LiveNotebookActions>(NOOP_LIVE_ACTIONS)
 
+  const cellRefreshEngineRef = useRef<CellRefreshEngine | null>(null)
+
+  const valueListenersRef = useRef(new Set<() => void>())
+  const onValuesChanged = useCallback((listener: () => void) => {
+    const listeners = valueListenersRef.current
+    listeners.add(listener)
+    return () => {
+      listeners.delete(listener)
+    }
+  }, [])
+  const noteValuesChanged = useCallback((isLoading = false) => {
+    cellRefreshEngineRef.current?.variablesChanged()
+    // A mark in an editor is checked again once, with all the new values.
+    if (!isLoading) valueListenersRef.current.forEach((listener) => listener())
+  }, [])
+
+  const {
+    listOptions,
+    errors: variableErrors,
+    waiting: waitingVariables,
+    isLoading: variablesPending,
+    apply: applyVariableChanges,
+    live: liveVariables,
+  } = useVariableOptions({
+    quest,
+    owner: notebookOptionsOwner(bufferId),
+    getScope: () => {
+      const above = globals.getAbove()
+      const settings = settingsRef.current
+      return above && { settings, above: aboveNotebook(settings, above) }
+    },
+    onChange: ({ isLoading }) => noteValuesChanged(isLoading),
+  })
+
+  const readDeclarations = useCallback((): NotebookDeclarations => {
+    const { timeRange, variables = [] } = settingsRef.current
+    return {
+      timeRange,
+      globals: globals.getVariables(),
+      globalEntries: globals.getDeclareEntries(),
+      variables,
+      entries: liveVariables.getEntries(),
+    }
+  }, [globals, liveVariables])
+  const getDeclareEntries = useCallback(
+    () => readDeclarations().entries,
+    [readDeclarations],
+  )
+
   // One digest event per cell per typing burst, even if switching to Preview
   // replaces the editor before the burst settles.
   const sqlEditDigestTimersRef = useRef(new Map<string, number>())
@@ -480,11 +640,6 @@ export const NotebookProvider: React.FC<{
     }
   }, [bufferId])
 
-  const getVariables = useCallback(() => settingsRef.current.variables, [])
-  const { executorForRun } = useQueryExecution(getVariables)
-
-  const cellRefreshEngineRef = useRef<CellRefreshEngine | null>(null)
-
   const readDocument = useCallback(
     (): Omit<ViewParts, "cells"> => ({
       settings: settingsRef.current,
@@ -496,12 +651,7 @@ export const NotebookProvider: React.FC<{
     [],
   )
 
-  const {
-    persistCells,
-    persistImmediately,
-    persistDebounced,
-    persistInterruptedRun,
-  } = useNotebookPersistence({
+  const persistence = useNotebookPersistence({
     bufferId,
     updateBuffer,
     readDocument,
@@ -512,6 +662,12 @@ export const NotebookProvider: React.FC<{
         .catch(() => undefined)
     },
   })
+  const {
+    persistCells,
+    persistImmediately,
+    persistDebounced,
+    persistInterruptedRun,
+  } = persistence
 
   // Baselines for "previous result" highlight rules live with the notebook,
   // so a cell remount (maximize, restore) keeps them.
@@ -540,6 +696,143 @@ export const NotebookProvider: React.FC<{
   // The undo toast acts on this provider, so it goes when the notebook does.
   useEffect(() => () => dismissUndoToast(bufferId), [bufferId])
 
+  const getCellDeclareEntries = useCallback(
+    (cellId?: string, declarations = readDeclarations()) =>
+      withCellTime(
+        declarations,
+        cellsRef.current.find((cell) => cell.id === cellId) ?? {},
+      ),
+    [readDeclarations, cellsRef],
+  )
+
+  // Another time range is another picture, as edited SQL is: a chart was zoomed
+  // on the rows of the old one. Every way to set a range, of the notebook or of
+  // a cell, changes this state, so no writer has to reset the zoom itself.
+  const timesRef = useRef({ bufferId, settings, cells: store.cells })
+  useLayoutEffect(() => {
+    const before = timesRef.current
+    const { cells } = store
+    timesRef.current = { bufferId, settings, cells }
+    for (const cell of cells)
+      setChartOwnTime({ bufferId, cellId: cell.id }, hasCellTime(cell))
+    if (before.bufferId === bufferId) {
+      const currentIds = new Set(cells.map(({ id }) => id))
+      for (const { id } of before.cells)
+        if (!currentIds.has(id)) clearChartZoom({ bufferId, cellId: id })
+    }
+    if (
+      before.bufferId !== bufferId ||
+      (sameTimeRange(before.settings.timeRange, settings.timeRange) &&
+        sameCellTimes(before.cells, cells))
+    )
+      return
+    const readsNew = readsNewTime(
+      before,
+      { settings, cells },
+      globals.getVariables(),
+    )
+    const moved = cells.filter(({ id, value }) => readsNew(id, value))
+    if (moved.length > 0)
+      resetZoomsOfRange(
+        bufferId,
+        new Set(moved.map(({ id }) => id)),
+        cells.map(({ id }) => id),
+      )
+  }, [bufferId, globals, settings, store.cells])
+
+  useLayoutEffect(() => {
+    setChartSync(bufferId, settings.chartSync)
+  }, [bufferId, settings.chartSync])
+
+  // The variables the SQL needs, of the globals and the notebook.
+  const requiredNames = useCallback(
+    (sql: string) =>
+      requiredVariables(
+        sql,
+        globals.getVariables(),
+        settingsRef.current.variables ?? [],
+      ),
+    [globals],
+  )
+  // Whether an answer that is still to come can change a value the SQL names.
+  // A slow list that it does not name does not hold it back.
+  const hasPendingValues = useCallback(
+    (sql: string) => !liveVariables.isDecided(findVariableReferences(sql)),
+    [liveVariables],
+  )
+  const whenValuesSettle = useCallback(
+    (sql: string) => liveVariables.whenDecided(findVariableReferences(sql)),
+    [liveVariables],
+  )
+
+  const recheckValues = useCallback<
+    NonNullable<CellRefreshDeps["recheckValues"]>
+  >(
+    (sql, options) => {
+      const { shared, local } = requiredNames(sql)
+      globals.recheck(shared, options)
+      liveVariables.recheck(local, options)
+    },
+    [globals, liveVariables, requiredNames],
+  )
+  // A refresh shows the present values, also when it waited for them.
+  const captureRefresh = useCallback<CellRefreshDeps["captureExecution"]>(
+    (cellId, sql, signal, onCapture) =>
+      captureExecution(
+        quest,
+        () => whenValuesSettle(sql),
+        () => {
+          const entries = getCellDeclareEntries(cellId)
+          onCapture?.((statement) => bindingKeys.current(statement, entries))
+          return entries
+        },
+        signal,
+        () => [
+          ...globals.getVariables(),
+          ...(settingsRef.current.variables ?? []),
+        ],
+      ),
+    [bindingKeys, getCellDeclareEntries, globals, quest, whenValuesSettle],
+  )
+  // What the user or an agent runs is sent the values it was started with. The
+  // cells of a batch start together.
+  const freezeRunValues = useCallback(
+    () =>
+      freezeValues({
+        globals,
+        live: liveVariables,
+        getSettings: () => settingsRef.current,
+        cells: cellsRef.current,
+        onScreen: getCellDeclareEntries,
+      }),
+    [cellsRef, getCellDeclareEntries, globals, liveVariables],
+  )
+  const captureWith = useCallback(
+    (
+      values: FrozenValues,
+      sql: string,
+      cellId?: string,
+      signal?: AbortSignal,
+    ) =>
+      captureExecution(
+        quest,
+        () => values.whenKnown(sql),
+        () => values.getEntries(sql, cellId),
+        signal,
+        () => values.getVariables(sql),
+      ),
+    [quest],
+  )
+  const captureRun = useCallback(
+    (cellId: string, sql: string, signal?: AbortSignal) => {
+      const batch = batchExecutionRef.current
+      const isInBatch = batch?.activeCellIds.has(cellId) ?? false
+      recheckValues(sql, { isByUser: !isInBatch })
+      const values = batch && isInBatch ? batch.values : freezeRunValues()
+      return captureWith(values, sql, cellId, signal)
+    },
+    [captureWith, freezeRunValues, recheckValues],
+  )
   useEffect(() => {
     const unpin = pinNotebookSnapshots(bufferId)
     void pruneToRecentNotebooks()
@@ -649,16 +942,11 @@ export const NotebookProvider: React.FC<{
     }
   }, [bufferId, cellsRef])
 
-  const validateWithGlobals = useMemo(
-    () => createValidateWithGlobals(quest, () => settingsRef.current.variables),
-    [quest],
-  )
-
   const execution = useCellExecution({
+    loadMissingLists: (sql) => loadMissingLists(requiredNames(sql)),
+    captureExecution: captureRun,
     bufferId,
     cellsRef,
-    executorForRun,
-    validateWithGlobals,
     updateCellResult: store.updateCellResult,
     updateCell: store.updateCell,
     updateCells: store.updateCells,
@@ -683,25 +971,14 @@ export const NotebookProvider: React.FC<{
     [bufferId],
   )
 
-  // A selection re-reads the cells that use the variables it changed; any
-  // other change (Apply in the Variables popover, a settings save, an agent)
-  // keeps the rows on screen.
-  const applySettings = useCallback(
-    (updates: Partial<NotebookSettings>, selection = false) => {
-      const previous = settingsRef.current
-      const next = { ...previous, ...updates }
+  const updateSettings = useCallback<NotebookActions["updateSettings"]>(
+    (updates) => {
+      const next = { ...settingsRef.current, ...updates }
       settingsRef.current = next
       setSettingsState(next)
-      if (next.variables !== previous.variables)
-        cellRefreshEngineRef.current?.variablesChanged(!selection)
       void persistImmediately(store.cellsRef.current).catch(warnPersistFailure)
     },
     [persistImmediately, store.cellsRef, warnPersistFailure],
-  )
-
-  const updateSettings = useCallback(
-    (updates: Partial<NotebookSettings>) => applySettings(updates),
-    [applySettings],
   )
 
   const releaseCellExecution = useCallback(
@@ -733,9 +1010,11 @@ export const NotebookProvider: React.FC<{
   const abortCellRun = useCallback(
     (cellId: string, reason: RunCancelReason) => {
       execution.abortCellRun(cellId, reason)
+      // A run that started before the notebook was opened can still be going.
+      cancelHeadlessCellRuns(bufferId, [cellId], reason)
       releaseCellExecution(cellId)
     },
-    [execution, releaseCellExecution],
+    [bufferId, execution, releaseCellExecution],
   )
 
   // A controller invalidation discards the result, unlike a virtualization
@@ -772,7 +1051,7 @@ export const NotebookProvider: React.FC<{
   )
 
   // User changes to the cell list go on the notebook's undo history. Reads
-  // the document after the change, which commitTransition has already synced.
+  // the document after the change, which publishTransition has already synced.
   const recordInsertedCells = useCallback(
     (cellIds: string[]) => {
       if (!writesUndoHistory() || cellIds.length === 0) return
@@ -788,17 +1067,11 @@ export const NotebookProvider: React.FC<{
     [bufferId, writesUndoHistory, store.cellsRef],
   )
 
-  const commitTransition = useCallback(
-    <T,>(
-      run: (parts: ViewParts) => NotebookTransitionResult<T>,
-    ): { result: T; persisted: Promise<void> } => {
+  // Puts a transition on screen. Its caller stores it.
+  const publishTransition = useCallback(
+    (out: NotebookTransitionResult<unknown>) => {
       const cellsBefore = store.cellsRef.current
-      const before = { ...readDocument(), cells: cellsBefore }
-      const out = run(before)
       const { parts } = out
-      if (parts === before) {
-        return { result: out.result, persisted: Promise.resolve() }
-      }
       // The replacement grid reads its initial widths during render, before
       // the old grid's unmount cleanup would commit a pending resize.
       if (parts.notebookMode !== notebookModeRef.current) {
@@ -806,7 +1079,11 @@ export const NotebookProvider: React.FC<{
       }
       // Sync refs so a second transition in the same tick composes on top of
       // this one (cells is kept current by the store's setters).
-      const variablesBefore = settingsRef.current.variables
+      const before = settingsRef.current
+      const variablesChanged = parts.settings.variables !== before.variables
+      const timeChanged =
+        !sameTimeRange(parts.settings.timeRange, before.timeRange) ||
+        !sameCellTimes(cellsBefore, parts.cells)
       settingsRef.current = parts.settings
       maximizedCellIdRef.current = parts.maximizedCellId
       focusedCellIdRef.current = parts.focusedCellId
@@ -823,8 +1100,8 @@ export const NotebookProvider: React.FC<{
       }
       store.hydrateCells(() => parts.cells)
       setSettingsState(parts.settings)
-      if (parts.settings.variables !== variablesBefore)
-        cellRefreshEngineRef.current?.variablesChanged(true)
+      // Fetched list values are adopted later, which notifies the engine again.
+      if (variablesChanged || timeChanged) noteValuesChanged()
       setMaximizedCellIdState(parts.maximizedCellId)
       setFocusedCellState(parts.focusedCellId)
       setNotebookModeState(parts.notebookMode)
@@ -839,7 +1116,6 @@ export const NotebookProvider: React.FC<{
       if (out.undoInsertCellId !== undefined) {
         recordInsertedCells([out.undoInsertCellId])
       }
-      const persisted = persistImmediately(parts.cells, true)
       // The transition reports deleted cells via cleanup, so every delete
       // route (UI or agent) clears pending work here. Supersede a deleted
       // cell's run so a late completion reports deletion, not a cleared result.
@@ -864,8 +1140,26 @@ export const NotebookProvider: React.FC<{
           noteResultMissing(cellId)
         }
       }
-      // Snapshot rows outlive a failed document write: the stored document
-      // still references them, so they go only once the new one is durable.
+    },
+    [
+      store,
+      bufferId,
+      cancelSqlEditDigest,
+      abortCellRun,
+      noteResultMissing,
+      noteValuesChanged,
+      recordInsertedCells,
+      writesUndoHistory,
+    ],
+  )
+
+  // Snapshot rows outlive a failed document write: the stored document still
+  // references them, so they go only once the new one is durable.
+  const dropSnapshotsOf = useCallback(
+    (
+      out: NotebookTransitionResult<unknown>,
+      persisted: Promise<void> = Promise.resolve(),
+    ) => {
       void dropSnapshotsAfterPersist(
         persisted,
         droppedSnapshotCellIds(out),
@@ -874,47 +1168,31 @@ export const NotebookProvider: React.FC<{
           return deleteCellSnapshot(bufferId, cellId)
         },
       )
-      return { result: out.result, persisted }
     },
-    [
-      store,
-      readDocument,
-      persistImmediately,
-      bufferId,
-      cancelSqlEditDigest,
-      abortCellRun,
-      noteResultMissing,
-      recordInsertedCells,
-      writesUndoHistory,
-    ],
+    [bufferId],
   )
 
   // A gesture sees its transition land at once; a failed document write only
   // reaches the console, as with every other gesture-driven persist.
   const applyTransition = useCallback(
     <T,>(run: (parts: ViewParts) => NotebookTransitionResult<T>): T => {
-      const { result, persisted } = commitTransition(run)
+      const before = { ...readDocument(), cells: store.cellsRef.current }
+      const out = run(before)
+      if (out.parts === before) return out.result
+      publishTransition(out)
+      const persisted = persistImmediately(store.cellsRef.current, true)
       persisted.catch(warnPersistFailure)
-      return result
+      dropSnapshotsOf(out, persisted)
+      return out.result
     },
-    [commitTransition, warnPersistFailure],
-  )
-
-  // The controller reports success only once the document is durable, and a
-  // failed write as a typed error the agent can act on.
-  const applyTransitionPersisted = useCallback(
-    <T,>(
-      run: (parts: ViewParts) => NotebookTransitionResult<T>,
-    ): Promise<T> => {
-      const { result, persisted } = commitTransition(run)
-      return persisted.then(
-        () => result,
-        (error) => {
-          throw persistFailure(error)
-        },
-      )
-    },
-    [commitTransition],
+    [
+      dropSnapshotsOf,
+      persistImmediately,
+      publishTransition,
+      readDocument,
+      store.cellsRef,
+      warnPersistFailure,
+    ],
   )
 
   const setMaximizedCellId = useCallback(
@@ -1085,13 +1363,36 @@ export const NotebookProvider: React.FC<{
     cells: store.cells,
     autoRefreshDefault: settings.autoRefreshDefault,
     deps: {
-      executorForRun,
-      validateWithGlobals,
+      captureExecution: captureRefresh,
+      recheckValues,
       setCellResult,
-      statementBinding: (sql) =>
-        bindingKeys.current(sql, settingsRef.current.variables),
+      statementBinding: (cellId, sql) =>
+        hasPendingValues(sql)
+          ? undefined
+          : bindingKeys.current(sql, getCellDeclareEntries(cellId)),
+      lastKnownBinding: (cellId, sql) => {
+        // Only a list keeps its last values. What reads them waits for new ones.
+        const { globals, variables } = readDeclarations()
+        const { shared, local } = requiredNames(sql)
+        const others = [
+          ...globals.filter(({ name }) => shared.has(name.toLowerCase())),
+          ...variables.filter(({ name }) => local.has(name.toLowerCase())),
+        ].flatMap((v) => (variableInputs(v).value ? v.name.toLowerCase() : []))
+        return liveVariables.isDecided(new Set(others))
+          ? bindingKeys.current(sql, getCellDeclareEntries(cellId))
+          : undefined
+      },
+      statementInputs: (cellId, sql) => {
+        const below = liveVariables.getBelow()
+        if (!below) return undefined
+        const declared = declaredAsSet.get(below) ?? asSet(readDeclarations())
+        declaredAsSet.set(below, declared)
+        return bindingKeys.current(sql, getCellDeclareEntries(cellId, declared))
+      },
       resultBinding: (result) =>
-        result.type === "dql" && result.effectiveQuery !== undefined
+        (result.type === "dql" ||
+          (result.type === "error" && !result.stoppedByUser)) &&
+        result.effectiveQuery !== undefined
           ? bindingKeys.of(result.query, result.effectiveQuery)
           : undefined,
       getCellResult: (cellId) =>
@@ -1161,7 +1462,12 @@ export const NotebookProvider: React.FC<{
           gate,
           fromEdit,
         )
-        if (outcome.sessionEndedError) return outcome
+        if (
+          outcome.sessionEndedError ||
+          outcome.notStarted ||
+          outcome.superseded
+        )
+          return outcome
         if (outcome.result) {
           cellRefreshEngineRef.current?.noteCellRan(cellId)
         }
@@ -1275,7 +1581,18 @@ export const NotebookProvider: React.FC<{
                 reject(error)
               })
             },
-            onDismiss: () => finish({ ok: false, superseded: false }, true),
+            onDismiss: () =>
+              finish(
+                {
+                  ok: false,
+                  superseded: false,
+                  ...(signal?.aborted && {
+                    notStarted: true,
+                    cancelled: runCancellationOf(signal),
+                  }),
+                },
+                true,
+              ),
             queryKey,
             scopeKey,
           },
@@ -1285,6 +1602,67 @@ export const NotebookProvider: React.FC<{
       })
     },
     [bufferId, cancelCell, isBatchOwned, questExecution, runCellNow],
+  )
+
+  const refreshStaleCells = useCallback(
+    (match: (sql: string) => boolean) =>
+      cellRefreshEngine.refreshStale((_cellId, sql) => match(sql)),
+    [cellRefreshEngine],
+  )
+
+  const {
+    setTimeRange,
+    applyVariables,
+    updateVariable,
+    setVariableValues,
+    declareVariables,
+    applyAgentTransition,
+    loadMissingLists,
+  } = useNotebookVariableUpdates({
+    bufferId,
+    preview,
+    quest,
+    globals,
+    settingsRef,
+    cellsRef: store.cellsRef,
+    live: liveVariables,
+    readDocument,
+    persistence,
+    setSettingsState,
+    applyVariableChanges,
+    refreshStaleCells,
+    publishTransition,
+    dropSnapshotsOf,
+  })
+
+  // A closed notebook's preview too: the globals take the values of the time
+  // range on screen, or its cells would show another notebook's.
+  useEffect(
+    () =>
+      globals.attachNotebook(bufferId, {
+        getTimeRange: () => settingsRef.current.timeRange,
+        onSharedChanged: () => liveVariables.update(),
+      }),
+    [bufferId, globals, liveVariables],
+  )
+
+  const setCellTime = useCallback(
+    (cellId: string, time: CellTime) => {
+      const current = store.cellsRef.current.find((c) => c.id === cellId)
+      if (!current) return
+      const next: CellTime = {
+        timeRange: time.timeRange,
+        timeShift: time.timeShift,
+      }
+      if (sameCellTimeSetting(current, next)) return
+      const timeChanged =
+        !sameTimeRange(current.timeRange, next.timeRange) ||
+        current.timeShift !== next.timeShift
+      store.updateCell(cellId, next)
+      if (timeChanged) noteValuesChanged()
+      signalUserEdit(bufferId)
+    },
+    [bufferId, noteValuesChanged, store],
   )
 
   const stopBatchRun = () => {
@@ -1445,8 +1823,17 @@ export const NotebookProvider: React.FC<{
   }, [bufferId, store])
 
   liveActionsRef.current = {
-    getVariables,
+    getVariables: () => settingsRef.current.variables,
+    getDeclareEntries,
+    getCellDeclareEntries,
+    hasPendingValues,
+    whenValuesSettle,
+    onValuesChanged,
     updateSettings,
+    setTimeRange,
+    applyVariables,
+    updateVariable,
+    refreshVariableOptions: (name) => liveVariables.refresh(name),
     addCell,
     deleteCell,
     updateCell: store.updateCell,
@@ -1517,41 +1904,9 @@ export const NotebookProvider: React.FC<{
     setCellRefresh: store.setCellRefresh,
     resetAutoRefreshOverrides,
     refreshAllCells: () => cellRefreshEngine.refreshAll(),
-    setVariableValues: (given) => {
-      const current = normalizeVariables(settingsRef.current.variables)
-      // A name that differs only in case is the stored variable.
-      const values = Object.fromEntries(
-        Object.entries(given).map(([name, value]) => [
-          findVariable(current, name)?.name ?? name,
-          value,
-        ]),
-      )
-      const names = Object.keys(values).filter(
-        (name) => current.find((v) => v.name === name)?.value !== values[name],
-      )
-      // A click on what is already selected saves nothing; it re-reads the
-      // cells still showing rows for another value (after Apply in the
-      // Variables popover, or a Stop). A cell already reading keeps its read.
-      const repeated = Object.keys(values).filter(
-        (name) => !names.includes(name),
-      )
-      if (repeated.length > 0) {
-        const used = affectedVariables(repeated, current)
-        cellRefreshEngine.refreshStale((_cellId, sql) =>
-          usesVariables(sql, used),
-        )
-      }
-      if (names.length === 0) return
-      const next = current.map((v) =>
-        names.includes(v.name) ? { name: v.name, value: values[v.name] } : v,
-      )
-      for (const name of names) {
-        if (!current.some((v) => v.name === name))
-          next.push({ name, value: values[name] })
-      }
-      signalUserEdit(bufferId)
-      applySettings({ variables: next }, true)
-    },
+    setVariableValues,
+    declareVariables,
+    setCellTime,
     setCellPaneView,
     setFocusedCell,
     setMaximizedCellId,
@@ -1562,10 +1917,21 @@ export const NotebookProvider: React.FC<{
     getMaximizedCellId: () => maximizedCellIdRef.current,
     readDocument,
     readRefreshState: () => cellRefreshEngine.readRefreshState(),
+    readVariableValues: (name) => {
+      const { listOptions, stale } = liveVariables.state
+      const list = listOptionsState(listOptions, name)
+      return {
+        ...list,
+        stale: list?.status === "error" && stale.includes(name),
+        refreshing: list?.status === "loading" || hasPendingValues(`@${name}`),
+      }
+    },
+    readDeclareEntries: getCellDeclareEntries,
     readResultStatus: (cellId) => resultHydration.statusOf(cellId),
     noteResultMissing,
     flushChartSnapshots: () => cellRefreshEngine.flushPendingSnapshots(),
-    applyTransition: applyTransitionPersisted,
+    settleVariableOptions: () => liveVariables.settle(),
+    applyTransition: applyAgentTransition,
   }
 
   // Takes a batch queued before the notebook mounted, or one queued while it
@@ -1580,10 +1946,15 @@ export const NotebookProvider: React.FC<{
     const { signal } = controller
     const mountEpoch = getMountEpoch(bufferId)
     const cellIds = plan.cells.map(({ id }) => id)
+    // Before its values are taken, as for a run of one cell.
+    recheckValues(plan.cells.map(({ sql }) => sql).join("\n"), {
+      isByUser: true,
+    })
     const batch: NonNullable<typeof batchExecutionRef.current> = {
       controller,
       cellIds: new Set(cellIds),
       activeCellIds: new Set(),
+      values: freezeRunValues(),
     }
     batchExecutionRef.current = batch
     setBatchSummary(null)
@@ -1641,14 +2012,26 @@ export const NotebookProvider: React.FC<{
           const validationController = new AbortController()
           const abortValidation = () => validationController.abort()
           signal.addEventListener("abort", abortValidation, { once: true })
-          const validation = await validateSharedSql(
-            plan.cells.map(({ sql }) => sql),
-            (sql) =>
-              statementRequestLimiter(
-                () => quest.validateQuery(sql, validationController.signal),
-                validationController.signal,
-              ),
+          const validation = await captureWith(
+            batch.values,
+            plan.cells.map(({ sql }) => sql).join("\n"),
+            undefined,
+            validationController.signal,
           )
+            .then((captured) =>
+              validateSharedSql(
+                plan.cells.map(({ sql }) => sql),
+                (sql) =>
+                  statementRequestLimiter(
+                    () =>
+                      captured.validateWithGlobals(
+                        sql,
+                        validationController.signal,
+                      ),
+                    validationController.signal,
+                  ),
+              ),
+            )
             .catch(() => null)
             .finally(() => {
               signal.removeEventListener("abort", abortValidation)
@@ -1813,11 +2196,13 @@ export const NotebookProvider: React.FC<{
     }
   }, [
     bufferId,
+    captureWith,
     cellsRef,
     dispatch,
+    freezeRunValues,
     persistInterruptedRun,
     preview,
-    quest,
+    recheckValues,
     setTabsDisabled,
     takeNotebookBatch,
     notebookBatchQueued,
@@ -1833,10 +2218,9 @@ export const NotebookProvider: React.FC<{
     return () => window.clearTimeout(timeout)
   }, [batchSummary])
 
-  const stateValue = useMemo<NotebookState>(
+  const cellsStateValue = useMemo<NotebookCellsState>(
     () => ({
       cells: store.cells,
-      settings,
       focusedCellId,
       maximizedCellId,
       notebookMode,
@@ -1848,7 +2232,6 @@ export const NotebookProvider: React.FC<{
     }),
     [
       store.cells,
-      settings,
       focusedCellId,
       maximizedCellId,
       notebookMode,
@@ -1858,6 +2241,17 @@ export const NotebookProvider: React.FC<{
       batchRun,
       batchSummary,
     ],
+  )
+
+  const variablesStateValue = useMemo<NotebookVariablesState>(
+    () => ({
+      settings,
+      listOptions,
+      variableErrors,
+      waiting: waitingVariables,
+      variablesPending,
+    }),
+    [settings, listOptions, variableErrors, waitingVariables, variablesPending],
   )
 
   const actionsValue = useMemo<NotebookActions>(
@@ -1890,28 +2284,32 @@ export const NotebookProvider: React.FC<{
     <NotebookBufferIdContext.Provider value={bufferId}>
       <NotebookPreviewContext.Provider value={preview}>
         <NotebookActionsContext.Provider value={actionsValue}>
-          <NotebookStateContext.Provider value={stateValue}>
-            <NotebookModeContext.Provider value={notebookMode}>
-              <NotebookSettingsContext.Provider value={settings}>
-                <CellRefreshProvider value={cellRefreshEngine}>
-                  <CellVirtualizationProvider value={cellVirtualizationEngine}>
-                    <CellResultHydrationProvider value={resultHydration}>
-                      <ResultTrendProvider value={resultTrendStore}>
-                        <NotebookViewportScope cells={store.cells}>
-                          {children}
-                        </NotebookViewportScope>
-                        <SharedSqlConfirmationDialog
-                          confirmation={sharedConfirmation}
-                          onConfirm={() => sharedConfirmation?.respond(true)}
-                          onCancel={() => sharedConfirmation?.respond(false)}
-                        />
-                      </ResultTrendProvider>
-                    </CellResultHydrationProvider>
-                  </CellVirtualizationProvider>
-                </CellRefreshProvider>
-              </NotebookSettingsContext.Provider>
-            </NotebookModeContext.Provider>
-          </NotebookStateContext.Provider>
+          <NotebookCellsStateContext.Provider value={cellsStateValue}>
+            <NotebookVariablesStateContext.Provider value={variablesStateValue}>
+              <NotebookModeContext.Provider value={notebookMode}>
+                <NotebookSettingsContext.Provider value={settings}>
+                  <CellRefreshProvider value={cellRefreshEngine}>
+                    <CellVirtualizationProvider
+                      value={cellVirtualizationEngine}
+                    >
+                      <CellResultHydrationProvider value={resultHydration}>
+                        <ResultTrendProvider value={resultTrendStore}>
+                          <NotebookViewportScope cells={store.cells}>
+                            {children}
+                          </NotebookViewportScope>
+                          <SharedSqlConfirmationDialog
+                            confirmation={sharedConfirmation}
+                            onConfirm={() => sharedConfirmation?.respond(true)}
+                            onCancel={() => sharedConfirmation?.respond(false)}
+                          />
+                        </ResultTrendProvider>
+                      </CellResultHydrationProvider>
+                    </CellVirtualizationProvider>
+                  </CellRefreshProvider>
+                </NotebookSettingsContext.Provider>
+              </NotebookModeContext.Provider>
+            </NotebookVariablesStateContext.Provider>
+          </NotebookCellsStateContext.Provider>
         </NotebookActionsContext.Provider>
       </NotebookPreviewContext.Provider>
     </NotebookBufferIdContext.Provider>

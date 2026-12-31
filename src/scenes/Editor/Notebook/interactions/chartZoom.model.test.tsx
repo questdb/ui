@@ -43,10 +43,13 @@ vi.mock("../NotebookProvider", () => ({
   useNotebookBufferId: () => 977,
   useNotebookMode: () => "edit",
   useNotebookSettings: () => notebook,
+  useNotebookVariablesState: () => undefined,
   useNotebookActions: () => ({
     setVariableValues: () => undefined,
     updateSettings: () => undefined,
     getVariables: () => [],
+    declareVariables: () => undefined,
+    getCellDeclareEntries: () => [],
   }),
 }))
 vi.mock("../../../../modules/ConsoleEventTracker", () => ({

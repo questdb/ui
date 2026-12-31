@@ -8,11 +8,10 @@ import React, {
 import { Metric as MetricItem } from "../../../store/buffers"
 import {
   compactSQL,
-  durationTokenToDate,
   formatToISOIfNeeded,
-  getSamplingRateForPeriod,
   hasData,
   MetricType,
+  resolveMetricRange,
 } from "./utils"
 import type {
   DateRange,
@@ -99,12 +98,19 @@ export const Metric = ({
     setLoading(true)
     setHasError(false)
     try {
-      const from = durationTokenToDate(dateFromRef.current)
-      const to = durationTokenToDate(dateToRef.current)
+      const {
+        from,
+        dataTo: to,
+        sampleBySeconds,
+      } = resolveMetricRange(dateFromRef.current, dateToRef.current)
+      if (Date.parse(from) > Date.parse(to)) {
+        // the range starts after now, there is nothing to request or draw
+        dataRef.current = [[], []]
+        return
+      }
       const fromIso = formatToISOIfNeeded(from)
       const toIso = formatToISOIfNeeded(to)
 
-      const sampleBySeconds = getSamplingRateForPeriod(from, to)
       const responses = await Promise.all<
         | QuestDB.QueryResult<ResultType[MetricType]>
         | QuestDB.QueryResult<LastNotNull>

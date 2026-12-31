@@ -8,10 +8,12 @@ import { renderComponent } from "../../../test/component"
 import {
   NotebookProvider,
   useNotebookActions,
-  useNotebookState,
   type NotebookActions,
-  type NotebookState,
 } from "./NotebookProvider"
+import {
+  useNotebookState,
+  type NotebookState,
+} from "../../../test/notebookState"
 import { QuestContext } from "../../../providers/QuestProvider"
 import { questClient } from "../../../utils/questdb/queryClient"
 import { QueryExecutionManager } from "../../../utils/questdb/queryExecutionManager"
@@ -65,6 +67,7 @@ vi.mock("./useNotebookPersistence", () => ({
     persistCells: vi.fn().mockResolvedValue(undefined),
     persistImmediately: vi.fn().mockResolvedValue(undefined),
     persistDebounced: vi.fn().mockResolvedValue(undefined),
+    setVariableSettingsReader: vi.fn(),
   }),
 }))
 vi.mock("../../../store/notebookResults", () => ({

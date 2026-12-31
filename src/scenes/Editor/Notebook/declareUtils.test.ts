@@ -5,16 +5,19 @@ import {
   createBindingKeys,
   createValidateWithGlobals,
   effectiveQueryOf,
+  explainError,
   isValidVariableName,
   mapVariablesError,
-  normalizeVariables,
   parseDeclareBlock,
   renderDeclareBlock,
   renderVariablesParameter,
   stripLeadingAt,
   usesVariables,
   validateVariableShape,
+  variablesParameterFor,
 } from "./declareUtils"
+import type { ListVariable, NotebookVariable } from "../../../store/notebook"
+import { findVariableReferences } from "./declareClause"
 
 const vars = (values: Record<string, string>) =>
   Object.entries(values).map(([name, value]) => ({ name, value }))
@@ -24,10 +27,10 @@ describe("affectedVariables", () => {
     const affected = affectedVariables(
       ["BASE"],
       [
-        { name: "base", value: "@third" },
-        { name: "second", value: "@BASE * 2" },
-        { name: "third", value: "@second + 1" },
-        { name: "quoted", value: "'@second'" },
+        { name: "base", kind: "expression", value: "@third" },
+        { name: "second", kind: "expression", value: "@BASE * 2" },
+        { name: "third", kind: "expression", value: "@second + 1" },
+        { name: "quoted", kind: "expression", value: "'@second'" },
       ],
     )
     expect(affected).toEqual(new Set(["base", "second", "third"]))
@@ -116,6 +119,53 @@ describe("usesVariables", () => {
       usesVariables(`select '@desk', "@Σx" -- @desk\n/* @Σx */`, changed),
     ).toBe(false)
   })
+
+  it("parses a statement with its own DECLARE once", () => {
+    const sql = "DECLARE @desk := @city SELECT @desk, @venue"
+    const names = findVariableReferences(sql)
+    expect([...names]).toEqual(["city", "venue"])
+    expect(findVariableReferences(sql)).toBe(names)
+  })
+
+  it.each([
+    {
+      case: "value-list RHS reading the outer variable of the same name",
+      sql: "DECLARE @x := (@x, 'ETH') SELECT sym FROM trades WHERE sym IN @x",
+      expected: ["x"],
+    },
+    {
+      case: "subquery RHS reading the outer variable of the same name",
+      sql: "DECLARE @x := (SELECT max(v) FROM t WHERE k = @x) SELECT * FROM @x",
+      expected: ["x"],
+    },
+    {
+      case: "subquery RHS reading outer @timeFrom",
+      sql: "DECLARE @timeFrom := (SELECT dateadd('h', -1, @timeFrom)) SELECT * FROM t WHERE ts >= @timeFrom",
+      expected: ["timefrom"],
+    },
+    {
+      case: "later assignment and query body shadowed by an earlier local DECLARE",
+      sql: "DECLARE @x := 1, @y := @x SELECT @x, @y",
+      expected: [],
+    },
+    {
+      case: "later self-shadowing assignment shadowed by an earlier local DECLARE",
+      sql: "DECLARE @x := 1, @x := (@x, 2) SELECT @x",
+      expected: [],
+    },
+    {
+      case: "nested DECLARE inside an RHS still shadows its inner query",
+      sql: "DECLARE @x := (DECLARE @x := 1 SELECT @x) SELECT @x",
+      expected: [],
+    },
+  ])("scopes local DECLARE after its RHS: $case", ({ sql, expected }) => {
+    // Given a statement with local DECLARE assignments
+    // When finding outer variable references
+    const names = findVariableReferences(sql)
+
+    // Then RHS outer references are reported while LHS and shadowed reads are not
+    expect([...names]).toEqual(expected)
+  })
 })
 
 describe("isValidVariableName", () => {
@@ -170,35 +220,6 @@ describe("stripLeadingAt", () => {
   })
   it("leaves names without @ untouched", () => {
     expect(stripLeadingAt("symbol")).toBe("symbol")
-  })
-})
-
-describe("normalizeVariables", () => {
-  it("preserves ordered variable arrays", () => {
-    expect(
-      normalizeVariables([
-        { name: "base", value: "10" },
-        { name: "derived", value: "@base + 1" },
-      ]),
-    ).toEqual(vars({ base: "10", derived: "@base + 1" }))
-  })
-
-  it("retains explicitly authored expressions through normalization", () => {
-    // Given variables saved by the settings editor
-    const authored = { name: "base", value: "10", valueAuthored: true as const }
-    // When a settings drawer normalizes variables before appending another one
-    const variables = normalizeVariables([
-      authored,
-      { name: "old", value: "10" },
-    ])
-    // Then only the known authoring action is carried forward
-    expect(variables).toEqual([authored, { name: "old", value: "10" }])
-  })
-
-  it("upgrades old object-shaped variables without crashing", () => {
-    expect(normalizeVariables({ x: "1", y: "@x + 1" })).toEqual(
-      vars({ x: "1", y: "@x + 1" }),
-    )
   })
 })
 
@@ -449,13 +470,6 @@ describe("renderVariablesParameter", () => {
     expect(text.split("\n")).toEqual(["@a := 1 -- one", ", @b := 2"])
   })
 
-  it("accepts the stored map form of the variables", () => {
-    // Given variables stored as a name-to-value map
-    // When rendered
-    // Then they are rendered like the list form
-    expect(renderVariablesParameter({ a: "1" })?.text).toBe("@a := 1")
-  })
-
   it("skips invalid names, and renders nothing without a valid one", () => {
     // Given variables with invalid names
     // When rendered
@@ -466,6 +480,130 @@ describe("renderVariablesParameter", () => {
     expect(renderVariablesParameter(vars({ "bad name": "1" }))).toBe(undefined)
     expect(renderVariablesParameter([])).toBe(undefined)
     expect(renderVariablesParameter(undefined)).toBe(undefined)
+  })
+})
+
+describe("variablesParameterFor", () => {
+  const entries = vars({
+    ids: "(1, 2, 3)",
+    venue: "'X'",
+    sym: "concat(@venue, '-A')",
+  })
+
+  // A view can use a variable that the statement does not name.
+  const VIEW = "SELECT * FROM symbol_trades"
+  const quoted = (length: number) => `'${"x".repeat(length)}'`
+
+  it.each([
+    {
+      rule: "sends all of them to a statement that names none",
+      sql: "SELECT '@ids' FROM symbol_trades -- @venue\n",
+      entries,
+      sent: "@ids := (1, 2, 3)\n, @venue := 'X'\n, @sym := concat(@venue, '-A')",
+    },
+    {
+      rule: "sends them to a statement the editor cannot parse",
+      sql: "SELECT ??? FROM symbol_trades",
+      entries: vars({ p: "1" }),
+      sent: "@p := 1",
+    },
+    {
+      rule: "leaves out one that does not fit, and sends the next",
+      sql: VIEW,
+      entries: vars({ long: quoted(8000), p: "1" }),
+      sent: "@p := 1",
+    },
+    {
+      rule: "gives the space to the one the statement names and its input",
+      sql: "SELECT @SYM FROM symbol_trades",
+      entries: vars({ a: quoted(5000), venue: quoted(5000), sym: "@venue" }),
+      sent: `@venue := ${quoted(5000)}\n, @sym := @venue`,
+    },
+    {
+      rule: "sends a named one of any length, alone",
+      sql: "SELECT @long",
+      entries: vars({ p: "1", long: quoted(9000) }),
+      sent: `@long := ${quoted(9000)}`,
+    },
+    {
+      rule: "adds none to a statement that fills the URL",
+      sql: `${VIEW} WHERE symbol IN (${"'A',".repeat(2900)}'A')`,
+      entries: vars({ p: "1" }),
+      sent: undefined,
+    },
+    {
+      rule: "leaves out one with an input that is not declared before it",
+      sql: VIEW,
+      entries: vars({ a: "@b", b: "1", c: "@a" }),
+      sent: "@b := 1",
+    },
+    {
+      rule: "leaves out the time range, and what reads it",
+      sql: VIEW,
+      entries: vars({ timeTo: "now()", since: "@timeTo", p: "1" }),
+      sent: "@p := 1",
+    },
+    {
+      rule: "sends what reads the time range the statement names",
+      sql: "SELECT @timeTo FROM symbol_trades",
+      entries: vars({ timeTo: "now()", timeFrom: "0", since: "@timeTo" }),
+      sent: "@timeTo := now()\n, @since := @timeTo",
+    },
+    {
+      rule: "sends a private input only with the variable that reads it",
+      sql: VIEW,
+      entries: [
+        { name: "__global_a", value: "1", privateInput: true },
+        { name: "__global_b", value: "2", privateInput: true },
+        { name: "c", value: "@__global_b" },
+      ],
+      sent: "@__global_b := 2\n, @c := @__global_b",
+    },
+    {
+      rule: "keeps what each one reads when a name occurs twice",
+      sql: "SELECT @b FROM symbol_trades",
+      entries: [...vars({ a: "1", b: "@a", c: "@a" }), ...vars({ a: "2" })],
+      sent: "@a := 1\n, @b := @a\n, @c := @a\n, @a := 2",
+    },
+    {
+      rule: "leaves out a name the statement declares, and what reads it",
+      sql: "DECLARE @p := 5 SELECT @p FROM symbol_trades",
+      entries: vars({ p: "1", q: "@p", r: "2" }),
+      sent: "@r := 2",
+    },
+    {
+      rule: "sends the outer variable when a local DECLARE reads it on its RHS",
+      sql: "DECLARE @x := (@x, 'ETH') SELECT sym FROM trades WHERE sym IN @x",
+      entries: vars({ x: "'BTC'" }),
+      sent: "@x := 'BTC'",
+    },
+    {
+      rule: "sends outer @timeFrom when a local DECLARE reads it in a subquery RHS",
+      sql: "DECLARE @timeFrom := (SELECT dateadd('h', -1, @timeFrom)) SELECT * FROM t WHERE ts >= @timeFrom",
+      entries: vars({
+        timeTo: "now()",
+        timeFrom: "dateadd('h', -1, @timeTo)",
+        timeFilter: "interval(@timeFrom, @timeTo)",
+      }),
+      sent: "@timeTo := now()\n, @timeFrom := dateadd('h', -1, @timeTo)",
+    },
+    {
+      rule: "leaves out a value that would reach into the next assignment",
+      sql: VIEW,
+      entries: vars({
+        quote: "'abc",
+        bracket: "(1",
+        comment: "1 /* one",
+        comma: "1, 2",
+        surrogate: "'\ud83d'",
+        p: "'it''s' -- it's (one,",
+      }),
+      sent: "@p := 'it''s' -- it's (one,",
+    },
+  ])("$rule", ({ sql, entries, sent }) => {
+    // Given a statement and the variables of its cell
+    // When / Then its request carries the ones it needs or a view can use
+    expect(variablesParameterFor(sql, entries)?.text).toBe(sent)
   })
 })
 
@@ -560,5 +698,181 @@ describe("createValidateWithGlobals", () => {
 
     // Then only the statement is sent
     expect(validateQuery).toHaveBeenCalledWith("select 1", undefined, undefined)
+  })
+
+  it("appends a selection hint when validation fails on an unselected list variable", async () => {
+    // Given a defined list variable with nothing selected
+    const sql = "SELECT * FROM trades WHERE symbol = @symbol"
+    const unselected: ListVariable = {
+      name: "symbol",
+      kind: "list",
+      source: { type: "custom", entries: "'BTC', 'ETH'" },
+      sort: "none",
+      multi: false,
+      includeAll: false,
+      all: { mode: "list" },
+      selected: [],
+    }
+    const validateQuery = vi.fn().mockResolvedValue({
+      query: sql,
+      error: "Invalid column: @symbol",
+      position: 36,
+    })
+    const validate = createValidateWithGlobals(
+      { validateQuery },
+      () => [],
+      () => [unselected],
+    )
+
+    // When the statement is validated
+    const result = await validate(sql)
+
+    // Then the error directs the user to pick a value in the variables bar
+    expect(result).toEqual({
+      query: sql,
+      error:
+        "Invalid column: @symbol. Pick a value for @symbol in the variables bar.",
+      position: 36,
+    })
+  })
+})
+
+describe("explainError", () => {
+  const listVar = (
+    name: string,
+    selected: ListVariable["selected"],
+  ): ListVariable => ({
+    name,
+    kind: "list",
+    source: { type: "custom", entries: "'BTC', 'ETH'" },
+    sort: "none",
+    multi: false,
+    includeAll: selected === "all",
+    all: { mode: "list" },
+    selected,
+  })
+  const textVar = (name: string, value: string): NotebookVariable => ({
+    name,
+    kind: "text",
+    value,
+  })
+
+  it.each<{
+    case: string
+    sql: string
+    error: string
+    entries?: Array<{ name: string; value: string }>
+    defined?: NotebookVariable[]
+    expected: string
+  }>([
+    {
+      case: "unselected list variable",
+      sql: "SELECT * FROM trades WHERE symbol = @symbol",
+      error: "Invalid column: @symbol",
+      defined: [listVar("symbol", [])],
+      expected:
+        "Invalid column: @symbol. Pick a value for @symbol in the variables bar.",
+    },
+    {
+      case: "unselected list variable matched case-insensitively",
+      sql: "SELECT * FROM trades WHERE symbol = @symbol",
+      error: "tried to use undeclared variable `@symbol`",
+      defined: [listVar("Symbol", [])],
+      expected:
+        "tried to use undeclared variable `@symbol`. Pick a value for @Symbol in the variables bar.",
+    },
+    {
+      case: "blank text variable",
+      sql: "SELECT @note",
+      error: "Invalid column: @note",
+      defined: [textVar("note", "  ")],
+      expected:
+        "Invalid column: @note. Enter a value for @note in the variables bar.",
+    },
+    {
+      case: "missing time range",
+      sql: "SELECT * FROM trades WHERE ts IN @timeFilter",
+      error: "Invalid column: @timeFilter",
+      defined: [listVar("symbol", [])],
+      expected: "Invalid column: @timeFilter. Set a time range first.",
+    },
+    {
+      case: "local unselected list shadowing a selected global",
+      sql: "SELECT * FROM trades WHERE symbol = @symbol",
+      error: "Invalid column: @symbol",
+      defined: [
+        listVar("symbol", [{ value: "'BTC'", label: "BTC" }]),
+        listVar("symbol", []),
+      ],
+      expected:
+        "Invalid column: @symbol. Pick a value for @symbol in the variables bar.",
+    },
+    {
+      case: "local All list shadowing an unselected global leaves error unchanged",
+      sql: "SELECT * FROM trades WHERE symbol = @symbol",
+      error: "Invalid column: @symbol",
+      defined: [listVar("symbol", []), listVar("symbol", "all")],
+      expected: "Invalid column: @symbol",
+    },
+    {
+      case: "local set list shadowing an unselected global leaves error unchanged",
+      sql: "SELECT * FROM trades WHERE symbol = @symbol",
+      error: "Invalid column: @symbol",
+      entries: [{ name: "symbol", value: "'BTC'" }],
+      defined: [
+        listVar("symbol", []),
+        listVar("symbol", [{ value: "'BTC'", label: "BTC" }]),
+      ],
+      expected: "Invalid column: @symbol",
+    },
+    {
+      case: "local set text shadowing a blank global leaves error unchanged",
+      sql: "SELECT @note",
+      error: "Invalid column: @note",
+      defined: [textVar("note", ""), textVar("note", "'ok'")],
+      expected: "Invalid column: @note",
+    },
+    {
+      case: "local blank text shadowing a set global appends text hint",
+      sql: "SELECT @note",
+      error: "Invalid column: @note",
+      defined: [textVar("note", "'ok'"), textVar("note", "")],
+      expected:
+        "Invalid column: @note. Enter a value for @note in the variables bar.",
+    },
+    {
+      case: "unknown variable leaves error unchanged",
+      sql: "SELECT * FROM trades WHERE symbol = @unknown",
+      error: "Invalid column: @unknown",
+      defined: [listVar("symbol", [])],
+      expected: "Invalid column: @unknown",
+    },
+    {
+      case: "prefix match does not misattribute @symbol to unselected @sym",
+      sql: "SELECT @sym, @symbol FROM trades",
+      error: "Invalid column: @symbol",
+      defined: [listVar("sym", [])],
+      expected: "Invalid column: @symbol",
+    },
+    {
+      case: "locally declared variable leaves error unchanged",
+      sql: "DECLARE @symbol := 'BTC' SELECT @symbol",
+      error: "Invalid column: @symbol",
+      defined: [listVar("symbol", [])],
+      expected: "Invalid column: @symbol",
+    },
+  ])("$case", ({ sql, error, entries = [], defined, expected }) => {
+    // Given a cell SQL statement, current declarations, and defined variables
+    // When explaining a server error
+    const explained = explainError(
+      sql,
+      entries,
+      undefined,
+      { error, position: 0 },
+      defined,
+    )
+
+    // Then the error carries a hint only when an awaiting defined variable caused it
+    expect(explained.error).toBe(expected)
   })
 })

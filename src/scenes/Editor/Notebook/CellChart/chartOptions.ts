@@ -31,6 +31,10 @@ export const chartOptionsOffered = (chart: ChartConfig, tabs: QueryTab[]) => {
       (chart.singleQuery === undefined || tab.index === chart.singleQuery) &&
       isSeries(tab),
   )
+  const anchorX =
+    anchorTab != null
+      ? (chart.xColumn ?? anchorTab.inferredX ?? anchorTab.xColumn)
+      : null
   // The queries the chart draws: enabled, on the first query's x-axis.
   const drawn = tabs.flatMap((t) => {
     const q = chart.queries[t.index]
@@ -40,21 +44,13 @@ export const chartOptionsOffered = (chart: ChartConfig, tabs: QueryTab[]) => {
       q &&
       (t === anchorTab || q.enabled !== false) &&
       isSeries(t)
-      ? [
-          asDrawn(
-            q,
-            t,
-            t === anchorTab ? (chart.xColumn ?? t.xColumn) : t.xColumn,
-          ),
-        ]
+      ? [asDrawn(q, t, t === anchorTab ? anchorX : t.xColumn)]
       : []
   })
   const anchor = drawn[0]
   const numericX =
     anchorTab != null &&
-    groupColumns(anchorTab.columns).numeric.some(
-      ({ name }) => name === (chart.xColumn ?? anchorTab.xColumn),
-    )
+    groupColumns(anchorTab.columns).numeric.some(({ name }) => name === anchorX)
   // A pie draws alone only as the only query; next to others it is left out.
   const ownAxes =
     anchor !== undefined &&

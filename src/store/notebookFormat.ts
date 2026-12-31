@@ -1,4 +1,5 @@
 import { isValidVariableName } from "../scenes/Editor/Notebook/variableName"
+import { withNormalizedVariables } from "../scenes/Editor/Notebook/variables/normalizeVariables"
 import type {
   ChartSync,
   CellInteractions,
@@ -43,8 +44,9 @@ import { isRecord } from "../utils/values"
 //   1  (no `formatVersion`) everything before dashboards.
 //   2  cell formats, interactions and grid modes; chart visuals, custom
 //      ECharts options and event queries; chart sync.
+//   3  typed variables (`kind`), notebook and cell time ranges.
 
-export const NOTEBOOK_FORMAT_VERSION = 2
+export const NOTEBOOK_FORMAT_VERSION = 3
 
 type Migration = {
   to: number
@@ -53,7 +55,10 @@ type Migration = {
 
 // Each step takes a state at `to - 1` to `to`. Version 2 only adds optional
 // fields, so a version 1 state is already valid.
-const MIGRATIONS: Migration[] = [{ to: 2, migrate: (state) => state }]
+const MIGRATIONS: Migration[] = [
+  { to: 2, migrate: (state) => state },
+  { to: 3, migrate: withNormalizedVariables },
+]
 
 // Development builds of version 2 stored notebook chart types (JavaScript
 // renderItems) in the settings. The feature was removed before release: a

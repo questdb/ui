@@ -366,4 +366,17 @@ describe("Query Activity drawer", () => {
     expect(server.listings).toHaveLength(1)
     expect(get("last-updated")).toHaveTextContent("Last updated 30s ago")
   })
+
+  it("sizes the fixed-width sort trigger label at 1.2rem so memory labels fit", async () => {
+    // Given the open Query Activity drawer showing its default sort trigger
+    activityServer([SELF_ROW, CRITICAL_ROW])
+    await renderActivity()
+    await openDrawer()
+
+    // When inspecting the rendered label inside the fixed-width sort trigger
+    const label = within(get("sort-trigger")).getByText("Most memory")
+
+    // Then the label keeps its 1.2rem font size
+    expect(window.getComputedStyle(label).fontSize).toBe("1.2rem")
+  })
 })

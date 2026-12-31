@@ -42,9 +42,6 @@ vi.mock("../../../src/modules/ConsoleEventTracker", () => ({
 vi.mock("../../../src/components/Toast", () => ({ toast: { error: vi.fn() } }))
 // Toolbar decoration is outside this contract. The toolbar's duplicate handler,
 // EditorProvider operations and IndexedDB writes remain real.
-vi.mock("../../../src/scenes/Editor/Notebook/globals/VariablesPopover", () => ({
-  VariablesPopover: () => null,
-}))
 vi.mock("../../../src/scenes/Editor/Notebook/NotebookRefreshControl", () => ({
   NotebookRefreshControl: () => null,
 }))

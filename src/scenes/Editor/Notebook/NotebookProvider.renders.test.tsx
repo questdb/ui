@@ -7,6 +7,7 @@ import { act } from "@testing-library/react"
 import { beforeEach, expect, it, vi } from "vitest"
 import { renderWithRedux } from "../../../test/renderWithRedux"
 import type { CellResult, NotebookCell } from "../../../store/notebook"
+import { enqueueBufferTask } from "../../../utils/notebooks/notebookBufferQueue"
 
 const counts = vi.hoisted(() => ({ chart: 0 }))
 
@@ -40,11 +41,8 @@ vi.hoisted(() => {
   })
 })
 
-import {
-  NotebookProvider,
-  useNotebookActions,
-  useNotebookState,
-} from "./NotebookProvider"
+import { NotebookProvider, useNotebookActions } from "./NotebookProvider"
+import { useNotebookState } from "../../../test/notebookState"
 import { ResultGridPanel } from "./result-table/ResultGridPanel"
 import { createResultGridViewportStore } from "./result-table/resultGridViewportStore"
 import { DrawCanvas } from "./DrawCanvas"
@@ -186,6 +184,9 @@ it("re-renders no other cell's grid or chart when one cell is typed in or refres
       <List />
     </NotebookProvider>,
   )
+  // Its stored list values are read in the queue of the notebook, and the chart
+  // renders again for them.
+  await act(() => enqueueBufferTask(46, () => undefined))
   await settle()
   const before = snapshot()
   expect(before.gridB).toBeGreaterThan(0)

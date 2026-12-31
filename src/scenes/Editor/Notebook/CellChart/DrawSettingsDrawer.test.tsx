@@ -10,9 +10,10 @@ import { Dialog } from "../../../../components/Dialog"
 import { DrawSettingsDrawer } from "./DrawSettingsDrawer"
 import { questClient } from "../../../../utils/questdb/queryClient"
 import type { DrawSettings } from "./drawSettings"
-import type { ChartConfig } from "./chartTypes"
+import type { ChartConfig, QueryChart } from "./chartTypes"
 import { resolveDraw, type QueryTab } from "../DrawCanvas/drawCanvasUtils"
 import { buildEchartsOption } from "./buildEchartsOption"
+import { withoutUnofferedOptions } from "./chartOptions"
 import { interactionEvents } from "../interactions/chartInteractions"
 import type { StatementRows } from "../visuals/statementRows"
 import {
@@ -68,6 +69,7 @@ const tabs: QueryTab[] = [
     query: "SELECT ts, symbol, price FROM trades",
     columns,
     xColumn: "ts",
+    inferredX: "ts",
     compatible: true,
     inferredChart: { type: "line", yColumns: ["price"] },
   },
@@ -643,16 +645,23 @@ describe("draw settings drawer", () => {
       />,
     )
     const drawer = within(await openDrawer())
+    const rename = (name: string) =>
+      userEvent.type(
+        drawer.getByRole("textbox", { name: "Timeline series name" }),
+        name,
+      )
 
     // When the author chooses a hue for each SQL slot and renames the first timeline
     await chooseHue(drawer, "Color for Timeline series: Color 1", "Color 4")
+    await rename("Mine")
+    await chooseSetting(drawer, /^Source:/, /^Query 1/)
+    expect(
+      drawer.getByRole("button", { name: "Color for Mine: Color 4" }),
+    ).toBeVisible()
     await chooseSetting(drawer, /^Source:/, /^Query 2/)
     await chooseHue(drawer, "Color for Timeline series: Color 1", "Color 3")
     await chooseSetting(drawer, /^Source:/, /^Query 1/)
-    await userEvent.type(
-      drawer.getByRole("textbox", { name: "Timeline series name" }),
-      "Jobs",
-    )
+    await rename("Jobs")
     expect(
       drawer.getByRole("button", { name: "Color for Jobs: Color 4" }),
     ).toBeVisible()
@@ -952,6 +961,156 @@ describe("draw settings drawer", () => {
       expect(savedOf(onSave).chartConfig.visual?.columns?.value).toBe("price")
     },
   )
+
+  const openNumericOverlay = async (second: string[]) => {
+    const chartConfig: ChartConfig = { xColumn: null, queries: [] }
+    const results = [["price", "size"], second].map((names) => ({
+      columns: names.map((name) => ({ name, type: "DOUBLE" })),
+      rows: [[10, 2]],
+    }))
+    const { effectiveConfig, tabs } = resolveSettings(chartConfig, results)
+    const onSave = vi.fn()
+    renderComponent(
+      <Fixture
+        saved={{ chartConfig }}
+        effectiveOverride={effectiveConfig}
+        tabsOverride={tabs}
+        statementsOverride={results}
+        onSave={onSave}
+      />,
+    )
+    return { drawer: within(await openDrawer()), onSave }
+  }
+
+  it.each([null, "price"])(
+    "keeps a color edit separate from the X selection (%s)",
+    async (xColumn) => {
+      // Given a compatible automatic overlay on two differently named numeric axes.
+      const { drawer, onSave } = await openNumericOverlay([
+        "elapsed_ms",
+        "size",
+      ])
+      expect(drawer.getByRole("tab", { name: "Query 2" })).toBeVisible()
+      // When the user changes a color and optionally chooses the displayed X.
+      await chooseHue(drawer, /^Color for size:/, "Color 4")
+      if (xColumn) await chooseSetting(drawer, /^X-axis: price$/, xColumn)
+      // Then only an explicit choice excludes Query 2 and pins that column.
+      const warning = drawer.queryByText("Query 2 cannot share this X-axis.")
+      if (xColumn) expect(warning).toBeVisible()
+      else expect(warning).toBeNull()
+      await userEvent.click(drawer.getByRole("button", { name: "Save" }))
+      expect(savedOf(onSave).chartConfig).toEqual({
+        xColumn,
+        queries: [
+          {
+            type: "scatter",
+            yColumns: ["size"],
+            seriesColors: [{ column: "size", color: "purple" }],
+          },
+          null,
+        ],
+      })
+    },
+  )
+
+  it("excludes a time series with several rows per category as X and the rows change", async () => {
+    // Given two time series, the second with two rows for BTC.
+    const chartConfig: ChartConfig = { xColumn: null, queries: [] }
+    const at = (symbols: string[]): StatementRows => ({
+      columns,
+      rows: symbols.map((symbol, i) => [`2026-01-01T00:00:0${i}Z`, symbol, i]),
+    })
+    const drawerOver = (results: StatementRows[]) => {
+      const { effectiveConfig, tabs } = resolveSettings(chartConfig, results)
+      return (
+        <Fixture
+          saved={{ chartConfig }}
+          effectiveOverride={effectiveConfig}
+          tabsOverride={tabs}
+          statementsOverride={results}
+          onSave={vi.fn()}
+        />
+      )
+    }
+    const first = at(["BTC", "ETH"])
+    const { rerender } = renderComponent(
+      drawerOver([first, at(["BTC", "ETH", "BTC"])]),
+    )
+    const drawer = within(await openDrawer())
+    const excluded = () =>
+      drawer.queryByText("Query 2 cannot share this X-axis.")
+    expect(excluded()).toBeNull()
+    // When the user picks the category, before saving.
+    await chooseSetting(drawer, /^X-axis:/, "symbol")
+    // Then the drawer leaves the second one out, as the chart will.
+    expect(excluded()).toBeVisible()
+    expect(drawer.queryByRole("tab", { name: "Query 2" })).toBeNull()
+    // And a refresh that returns one row per symbol brings it back.
+    rerender(drawerOver([first, at(["BTC", "ETH"])]))
+    expect(excluded()).toBeNull()
+    expect(drawer.getByRole("tab", { name: "Query 2" })).toBeVisible()
+  })
+
+  it("offers a query for a chosen category only while its split shows every row", async () => {
+    // Given bars per symbol, the second query with one row per venue and side.
+    const [, symbol, price] = columns
+    const results: StatementRows[] = [
+      [["BTC", "NYSE", "buy", 1]],
+      [
+        ["BTC", "NYSE", "buy", 1],
+        ["BTC", "NYSE", "sell", 2],
+      ],
+    ].map((rows) => ({
+      columns: [
+        symbol,
+        { name: "venue", type: "SYMBOL" },
+        { name: "side", type: "SYMBOL" },
+        price,
+      ],
+      rows,
+    }))
+    const bars: QueryChart = { type: "bar", yColumns: ["price"] }
+    const chartConfig: ChartConfig = {
+      xColumn: null,
+      queries: [bars, { ...bars, partitionByColumn: "side" }],
+    }
+    const { effectiveConfig, tabs } = resolveSettings(chartConfig, results)
+    renderComponent(
+      <Fixture
+        saved={{ chartConfig }}
+        effectiveOverride={effectiveConfig}
+        tabsOverride={tabs}
+        statementsOverride={results}
+        onSave={vi.fn()}
+      />,
+    )
+    const drawer = within(await openDrawer())
+    const excluded = () =>
+      drawer.queryByText("Query 2 cannot share this X-axis.")
+    // When the user picks the venue.
+    await chooseSetting(drawer, /^X-axis:/, "venue")
+    // Then the split keeps both rows of NYSE.
+    expect(excluded()).toBeNull()
+    // And without the split one of them would be hidden.
+    await userEvent.click(drawer.getByRole("tab", { name: "Query 2" }))
+    await chooseSetting(drawer, /^Partition by:/, "None")
+    expect(excluded()).toBeVisible()
+  })
+
+  it("updates automatic series before authoring an overlay on a new axis", async () => {
+    // Given automatic scatter plots with opposite column order.
+    const { drawer, onSave } = await openNumericOverlay(["size", "price"])
+    // When the shared X moves to size and the user edits the second series.
+    await chooseSetting(drawer, /^X-axis:/, "size")
+    await userEvent.click(drawer.getByRole("tab", { name: "Query 2" }))
+    await chooseSetting(drawer, /^Y-axis:/, "Right")
+    await userEvent.click(drawer.getByRole("button", { name: "Save" }))
+    // Then that query saves price, not the previous automatic measure.
+    expect(savedOf(onSave).chartConfig).toMatchObject({
+      xColumn: "size",
+      queries: [null, { axis: "right", yColumns: ["price"] }],
+    })
+  })
 
   it("keeps the shared axis above the query tabs and guides on their own tab", async () => {
     // Given two compatible query results in a line chart
@@ -3534,5 +3693,108 @@ describe("draw settings drawer", () => {
     // Then
     await waitFor(() => expect(onSave).toHaveBeenCalledOnce())
     expect(savedOf(onSave).chartConfig.horizontal).toBe(true)
+  })
+
+  it("saves horizontal bars when edits project a compatible bar layout or clear a numeric x-axis", async () => {
+    // Given a two-query cell where Query 2 is a line sharing ts, and a numeric-X bar cell whose inferred X is ts
+    const multiResults: StatementRows[] = [
+      {
+        columns,
+        rows: [["2026-01-01T00:00:00.000000Z", "BTC", 1]],
+      },
+      {
+        columns: [
+          { name: "ts", type: "TIMESTAMP" },
+          { name: "other", type: "DOUBLE" },
+        ],
+        rows: [["2026-01-01T00:00:00.000000Z", 2]],
+      },
+    ]
+    const multiSaved: ChartConfig = { xColumn: null, queries: [] }
+    const multiResolved = resolveSettings(multiSaved, multiResults)
+    const onMultiSave = vi.fn()
+    const multiView = renderComponent(
+      <Fixture
+        saved={{ chartConfig: multiSaved }}
+        effectiveOverride={multiResolved.effectiveConfig}
+        tabsOverride={multiResolved.tabs}
+        statementsOverride={multiResults}
+        onSave={onMultiSave}
+      />,
+    )
+
+    // When switching Query 1 to Bar, moving X to symbol so Query 2 is excluded, checking horizontal, and saving
+    const multiDrawer = await openDrawer()
+    await chooseVisualization(multiDrawer, "Bar")
+    await chooseSetting(within(multiDrawer), /^X-axis:/, "symbol")
+    await userEvent.click(
+      within(multiDrawer).getByRole("checkbox", {
+        name: "Horizontal bars (symbol down the side)",
+      }),
+    )
+    fireEvent.click(within(multiDrawer).getByRole("button", { name: "Save" }))
+
+    // Then Save keeps horizontal using the projected overlay tabs
+    await waitFor(() => expect(onMultiSave).toHaveBeenCalledOnce())
+    expect(savedOf(onMultiSave).chartConfig).toMatchObject({
+      xColumn: "symbol",
+      horizontal: true,
+    })
+    multiView.unmount()
+
+    // Given a saved numeric-X bar chart with temporal inferred X and no categorical columns
+    const numericResults: StatementRows[] = [
+      {
+        columns: [
+          { name: "ts", type: "TIMESTAMP" },
+          { name: "price", type: "DOUBLE" },
+          { name: "volume", type: "DOUBLE" },
+        ],
+        rows: [["2026-01-01T00:00:00.000000Z", 10, 50]],
+      },
+    ]
+    const numericSaved: ChartConfig = {
+      xColumn: "price",
+      queries: [{ type: "bar", yColumns: ["volume"] }],
+    }
+    const numericResolved = resolveSettings(numericSaved, numericResults)
+    const onNumericSave = vi.fn()
+    renderComponent(
+      <Fixture
+        saved={{ chartConfig: numericSaved }}
+        effectiveOverride={numericResolved.effectiveConfig}
+        tabsOverride={numericResolved.tabs}
+        statementsOverride={numericResults}
+        onSave={onNumericSave}
+      />,
+    )
+
+    // When clearing explicit numeric X back to inferred ts via Gantt -> Bar, checking horizontal, and saving
+    const numericDrawer = await openDrawer()
+    await chooseVisualization(numericDrawer, "Gantt")
+    await chooseVisualization(numericDrawer, "Bar")
+    await userEvent.click(
+      within(numericDrawer).getByRole("checkbox", {
+        name: "Horizontal bars (ts down the side)",
+      }),
+    )
+    fireEvent.click(within(numericDrawer).getByRole("button", { name: "Save" }))
+
+    // Then Save and direct chartOptionsOffered checks both keep horizontal on the inferred temporal X
+    await waitFor(() => expect(onNumericSave).toHaveBeenCalledOnce())
+    expect(savedOf(onNumericSave).chartConfig).toMatchObject({
+      xColumn: null,
+      horizontal: true,
+    })
+    expect(
+      withoutUnofferedOptions(
+        {
+          xColumn: null,
+          horizontal: true,
+          queries: [{ type: "bar", yColumns: ["volume"] }],
+        },
+        numericResolved.tabs,
+      ).horizontal,
+    ).toBe(true)
   })
 })

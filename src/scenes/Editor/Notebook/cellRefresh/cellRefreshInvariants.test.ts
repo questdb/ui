@@ -26,14 +26,15 @@
 //    and the rows on screen are the ones on disk.
 //
 // Documented exceptions, not violations: a hidden cell refreshes when it is
-// revealed; Apply in the Variables popover re-runs nothing; cells with
-// auto-refresh are exempt from 2 and 3 (their ticks re-read on purpose).
+// revealed; cells with auto-refresh are exempt from 2 and 3 (their ticks
+// re-read on purpose).
 import { renderHook } from "@testing-library/react"
 import { afterAll, beforeAll, describe, expect, it, vi } from "vitest"
 import type {
   AutoRefresh,
   CellResult,
   NotebookCell,
+  DeclareEntry,
   NotebookVariable,
   SingleQueryResult,
 } from "../../../../store/notebook"
@@ -73,17 +74,20 @@ const BUFFER_ID = 7
 
 // ---------------------------------------------------------------- notebook
 
-type Expr = "@a" | "@b" | "@d" | "1" | "self"
+type Expr = "@a" | "@b" | "@d" | "@t" | "1" | "self"
 type Stmt = { sid: string; expr: Expr }
-type VarName = "a" | "b"
+type VarName = "a" | "b" | "t"
 
-// `d` is derived from `a`; `self` declares its own `a` and reads no global.
-const INITIAL_VARS: NotebookVariable[] = [
+// `t` is the time range, `d` is derived from `a`; `self` declares its own `a`
+// and reads no global.
+const INITIAL_VARS: DeclareEntry[] = [
+  { name: "t", value: "'1h'" },
   { name: "a", value: "'x'" },
   { name: "b", value: "'p'" },
   { name: "d", value: "@a" },
 ]
-const STALE_VARS: NotebookVariable[] = [
+const STALE_VARS: DeclareEntry[] = [
+  { name: "t", value: "'24h'" },
   { name: "a", value: "'y'" },
   { name: "b", value: "'q'" },
   { name: "d", value: "@a" },
@@ -91,6 +95,7 @@ const STALE_VARS: NotebookVariable[] = [
 const DOMAIN: Record<VarName, string[]> = {
   a: ["'x'", "'y'", "'z'"],
   b: ["'p'", "'q'"],
+  t: ["'1h'", "'24h'"],
 }
 // 'y' and 'z' read equal rows: a refresh can return the rows already shown
 // under another binding.
@@ -100,6 +105,8 @@ const ROWS: Record<string, string> = {
   "'z'": "YZ",
   "'p'": "P",
   "'q'": "Q",
+  "'1h'": "H",
+  "'24h'": "D",
 }
 
 const stmtText = ({ sid, expr }: Stmt) =>
@@ -107,15 +114,18 @@ const stmtText = ({ sid, expr }: Stmt) =>
     ? `declare @a := 'w' select @a as ${sid}`
     : `select ${expr} as ${sid}`
 
-const valueOf = (vars: NotebookVariable[], name: string) =>
+const expressionsOf = (vars: DeclareEntry[]): NotebookVariable[] =>
+  vars.map((entry) => ({ ...entry, kind: "expression" }))
+
+const valueOf = (vars: DeclareEntry[], name: string) =>
   vars.find((v) => v.name === name)?.value ?? "?"
 
 // What a statement reads: the target a refresh must reach.
-const targetOf = (expr: Expr, vars: NotebookVariable[]): string =>
+const targetOf = (expr: Expr, vars: DeclareEntry[]): string =>
   expr === "@a" || expr === "@d"
     ? `a=${valueOf(vars, "a")}`
-    : expr === "@b"
-      ? `b=${valueOf(vars, "b")}`
+    : expr === "@b" || expr === "@t"
+      ? `${expr[1]}=${valueOf(vars, expr[1])}`
       : "-"
 
 const rowsOf = (target: string) =>
@@ -139,8 +149,9 @@ type CellSpec = {
 type HarnessEvent =
   // A chart click that sets a variable (the same or a new value).
   | { t: "click"; v: VarName; value: string }
-  // Apply in the Variables popover.
-  | { t: "apply"; v: VarName; value: string }
+  // Apply in the Variables dialog, by an agent or of the time range: several
+  // values at once.
+  | { t: "apply"; values: Partial<Record<VarName, string>> }
   // A foreground Run: the whole cell, a selection of one statement, or one
   // statement's rerun from its tab; `agent` runs carry a Chat signal.
   | {
@@ -192,7 +203,7 @@ const generateScenario = (seed: number): Scenario => {
   const rnd = mulberry32(seed)
   const int = (n: number) => Math.floor(rnd() * n)
   const pickOf = <T>(items: T[]): T => items[int(items.length)]
-  const exprs: Expr[] = ["@a", "@a", "@b", "@d", "1", "self"]
+  const exprs: Expr[] = ["@a", "@a", "@b", "@d", "@t", "1", "self"]
   const cellCount = 2 + int(3)
   const cells: CellSpec[] = Array.from({ length: cellCount }, (_, i) => {
     const kind = rnd() < 0.2 ? "chart" : "grid"
@@ -220,11 +231,15 @@ const generateScenario = (seed: number): Scenario => {
       },
     ],
     [
-      4,
-      () => {
-        const v = pickOf<VarName>(["a", "b"])
-        return { t: "apply", v, value: pickOf(DOMAIN[v]) }
-      },
+      8,
+      () => ({
+        t: "apply",
+        values: Object.fromEntries(
+          (["a", "b", "t"] as const)
+            .filter(() => rnd() < 0.5)
+            .map((v) => [v, pickOf(DOMAIN[v])]),
+        ),
+      }),
     ],
     [
       12,
@@ -295,10 +310,9 @@ type Request = {
 type SlotRecord = {
   target: string
   epoch: number
-  // `${target}@${epoch}` marks: the user stopped, Apply held, or a read
-  // failed at that target.
+  // `${target}@${epoch}` marks: the user stopped, or a read failed at that
+  // target.
   stopped?: string
-  exempt?: string
   failed?: string
   explicit: number
 }
@@ -310,12 +324,14 @@ class World {
   cellsRef = { current: [] as NotebookCell[] }
   stmts = new Map<string, Stmt[]>()
   kinds = new Map<string, "grid" | "chart">()
-  vars: NotebookVariable[] = INITIAL_VARS
+  vars: DeclareEntry[] = INITIAL_VARS
   disk = new Map<string, NotebookResultSnapshot>()
   visible = new Set<string>()
   pollCells = new Set<string>()
   violations: Violation[] = []
   requests: Request[] = []
+  // By normalized text: a result is recorded without the whitespace that was
+  // sent around its statement.
   effectiveTargets = new Map<string, string>()
   slots = new Map<string, SlotRecord>()
   completed = new Map<string, number>()
@@ -366,11 +382,11 @@ class World {
     return stmt
   }
 
-  rowsResult(stmt: Stmt, vars: NotebookVariable[]): SingleQueryResult {
+  rowsResult(stmt: Stmt, vars: DeclareEntry[]): SingleQueryResult {
     const sql = stmtText(stmt)
     const target = targetOf(stmt.expr, vars)
     const effectiveQuery = effectiveQueryOf(sql, renderVariablesParameter(vars))
-    this.effectiveTargets.set(effectiveQuery, target)
+    this.effectiveTargets.set(norm(effectiveQuery), target)
     return {
       type: "dql",
       query: sql,
@@ -433,9 +449,7 @@ class World {
     return `${target}@${this.slot(sid).epoch}`
   }
 
-  // Returns the slots whose target moved.
-  updateTargets(): string[] {
-    const moved: string[] = []
+  updateTargets() {
     for (const stmts of this.stmts.values()) {
       for (const stmt of stmts) {
         const record = this.slot(stmt.sid)
@@ -443,10 +457,8 @@ class World {
         if (record.target === target) continue
         record.target = target
         record.epoch++
-        moved.push(stmt.sid)
       }
     }
-    return moved
   }
 
   explicitRefresh(sids: string[]) {
@@ -454,7 +466,6 @@ class World {
       const record = this.slot(sid)
       record.explicit++
       record.stopped = undefined
-      record.exempt = undefined
       record.failed = undefined
     }
   }
@@ -465,7 +476,7 @@ class World {
     )
     if (result?.type !== "dql" || result.effectiveQuery === undefined)
       return undefined
-    return this.effectiveTargets.get(result.effectiveQuery) ?? "?"
+    return this.effectiveTargets.get(norm(result.effectiveQuery)) ?? "?"
   }
 
   // --- database
@@ -473,7 +484,7 @@ class World {
   exec(
     origin: Request["origin"],
     sql: string,
-    globals: NotebookVariable[],
+    globals: DeclareEntry[],
     signal?: AbortSignal,
   ): Promise<QueryExecResult> {
     const aborted = (): QueryExecResult => ({
@@ -496,7 +507,7 @@ class World {
       sql,
       renderVariablesParameter(globals),
     )
-    this.effectiveTargets.set(effectiveQuery, target)
+    this.effectiveTargets.set(norm(effectiveQuery), target)
     return new Promise((resolve) => {
       const request: Request = {
         id: this.nextRequest++,
@@ -556,7 +567,7 @@ class World {
   persist(snapshot: NotebookResultSnapshot): Promise<boolean> {
     for (const result of snapshot.results) {
       if (result.type !== "dql" || result.effectiveQuery === undefined) continue
-      const target = this.effectiveTargets.get(result.effectiveQuery)
+      const target = this.effectiveTargets.get(norm(result.effectiveQuery))
       if (
         target === undefined ||
         JSON.stringify(result.dataset) !== JSON.stringify(rowsOf(target))
@@ -598,6 +609,17 @@ class World {
       this.violate(4, `${sid}: the engine ran a statement the user never ran`)
     if (target !== record.target) return
     const cell = this.cell(cellId)
+    // A chart draws all of its statements at once. One that was stopped before it
+    // drew anything reads them all as soon as one of them reads another value.
+    const isFirstDraw = this.kinds.get(cellId) === "chart" && !cell?.result
+    if (
+      isFirstDraw &&
+      this.stmts.get(cellId)?.some((s) => {
+        const { stopped } = this.slot(s.sid)
+        return stopped !== undefined && stopped !== this.mark(s.sid)
+      })
+    )
+      return
     const shown = cell && this.observed(cell, this.stmtOfSid(sid)!.stmt)
     if (shown === target)
       this.violate(2, `${sid}: re-read ${target}, which it already shows`)
@@ -629,12 +651,7 @@ class World {
         const record = this.slot(stmt.sid)
         if (shown === record.target) continue
         const mark = this.mark(stmt.sid)
-        if (
-          record.stopped === mark ||
-          record.exempt === mark ||
-          record.failed === mark
-        )
-          continue
+        if (record.stopped === mark || record.failed === mark) continue
         this.violate(
           1,
           `${stmt.sid} in ${cell.id} shows ${shown}, values are ${record.target}`,
@@ -681,16 +698,19 @@ class Mount {
   constructor(private world: World) {
     const bindingKeys = createBindingKeys()
     const deps: CellRefreshDeps = {
-      executorForRun: () => (sql, signal) =>
-        world.exec("engine", sql, world.vars, signal),
-      validateWithGlobals: (sql) =>
-        Promise.resolve({ query: sql, columns: [], timestamp: 0 }),
+      captureExecution: () =>
+        Promise.resolve({
+          executeSingle: (sql, signal) =>
+            world.exec("engine", sql, world.vars, signal),
+          validateWithGlobals: (sql) =>
+            Promise.resolve({ query: sql, columns: [], timestamp: 0 }),
+        }),
       setCellResult: (cellId, result) =>
         world.setCells(
           world.cells.map((c) => (c.id === cellId ? { ...c, result } : c)),
         ),
       getCellResult: (cellId) => world.cell(cellId)?.result,
-      statementBinding: (sql) => bindingKeys.current(sql, world.vars),
+      statementBinding: (_cellId, sql) => bindingKeys.current(sql, world.vars),
       resultBinding: (result) =>
         result.type === "dql" && result.effectiveQuery !== undefined
           ? bindingKeys.of(result.query, result.effectiveQuery)
@@ -748,18 +768,21 @@ class Mount {
       useCellExecution({
         bufferId: BUFFER_ID,
         cellsRef: world.cellsRef,
-        executorForRun: () => (sql, signal) =>
-          world.exec("foreground", sql, world.vars, signal),
-        validateWithGlobals: (sql, signal) =>
-          new Promise((resolve, reject) => {
-            const timer = setTimeout(
-              () => resolve({ query: sql, columns: [], timestamp: 0 }),
-              50,
-            )
-            signal?.addEventListener("abort", () => {
-              clearTimeout(timer)
-              reject(new Error("aborted"))
-            })
+        captureExecution: () =>
+          Promise.resolve({
+            executeSingle: (sql, signal) =>
+              world.exec("foreground", sql, world.vars, signal),
+            validateWithGlobals: (sql, signal) =>
+              new Promise((resolve, reject) => {
+                const timer = setTimeout(
+                  () => resolve({ query: sql, columns: [], timestamp: 0 }),
+                  50,
+                )
+                signal?.addEventListener("abort", () => {
+                  clearTimeout(timer)
+                  reject(new Error("aborted"))
+                })
+              }),
           }),
         updateCellResult: (cellId, index, result, activeIndex) =>
           updateCells((prev) =>
@@ -829,21 +852,22 @@ class Mount {
     )
     const repeated = Object.keys(values).filter((name) => !names.includes(name))
     if (repeated.length > 0) {
-      const used = affectedVariables(repeated, current)
+      const used = affectedVariables(repeated, expressionsOf(current))
       this.engine.refreshStale((_cellId, sql) => usesVariables(sql, used))
     }
     if (names.length === 0) return
     this.world.vars = current.map((v) =>
       names.includes(v.name) ? { ...v, value: values[v.name] } : v,
     )
-    this.engine.variablesChanged(false)
+    this.engine.variablesChanged()
   }
 
-  applyVariables(values: Record<string, string>) {
-    this.world.vars = this.world.vars.map((v) =>
-      v.name in values ? { ...v, value: values[v.name] } : v,
-    )
-    this.engine.variablesChanged(true)
+  applyVariables(values: Partial<Record<string, string>>) {
+    this.world.vars = this.world.vars.map((v) => ({
+      ...v,
+      value: values[v.name] ?? v.value,
+    }))
+    this.engine.variablesChanged()
   }
 
   async runCellNow(cellId: string, sql?: string, signal?: AbortSignal) {
@@ -984,7 +1008,7 @@ const applyEvent = async (world: World, event: HarnessEvent) => {
       const before = valueOf(world.vars, event.v)
       if (before === event.value) {
         // A repeated value asks for the cells still showing other rows.
-        const used = affectedVariables([event.v], world.vars)
+        const used = affectedVariables([event.v], expressionsOf(world.vars))
         for (const cell of world.cells) {
           if (usesVariables(cell.value, used))
             world.explicitRefresh(
@@ -997,14 +1021,11 @@ const applyEvent = async (world: World, event: HarnessEvent) => {
       mount.render()
       return
     }
-    case "apply": {
-      if (valueOf(world.vars, event.v) === event.value) return
-      mount.applyVariables({ [event.v]: event.value })
-      for (const sid of world.updateTargets())
-        world.slot(sid).exempt = world.mark(sid)
+    case "apply":
+      mount.applyVariables(event.values)
+      world.updateTargets()
       mount.render()
       return
-    }
     case "run": {
       const cellId = world.cellIdAt(event.cell)
       if (!cellId) return
@@ -1142,7 +1163,6 @@ const applyEvent = async (world: World, event: HarnessEvent) => {
       for (const record of world.slots.values()) {
         record.explicit++
         record.stopped = undefined
-        record.exempt = undefined
         record.failed = undefined
       }
       new Mount(world).start()
@@ -1294,8 +1314,8 @@ describe("variable refresh invariants", () => {
   const holds = (invariant: number) => () =>
     expect(found.get(invariant)?.slice(0, 3) ?? []).toEqual([])
 
-  // The cases below are minimized sequences that broke an invariant before
-  // the engine reconciled desired and observed bindings, one per cause.
+  // The cases below are minimized sequences, one for each way to break an
+  // invariant.
   it(`1: a visible stale slot gets current rows (${SEEDS} seeds)`, holds(1))
   it(`2: the engine never re-reads a target (${SEEDS} seeds)`, holds(2))
   it(`3: a Stop holds for its target (${SEEDS} seeds)`, holds(3))
@@ -1401,6 +1421,22 @@ describe("variable refresh invariants", () => {
   )
 
   it(
+    "1: a cell off screen keeps rows of another time range, because a variable is applied after it",
+    holdsFor({
+      cells: [grid(["@t", "@a"]), chart(["@t"])],
+      events: [
+        { t: "settle" },
+        { t: "hide", cell: 0 },
+        { t: "hide", cell: 1 },
+        { t: "apply", values: { t: "'24h'" } },
+        { t: "apply", values: { a: "'y'" } },
+        { t: "show", cell: 0 },
+        { t: "show", cell: 1 },
+      ],
+    }),
+  )
+
+  it(
     "2: a selection made before a snapshot loads re-reads rows that already match it",
     holdsFor({ cells: [grid(["@a"], "stale")], events: [click("a", "'y'")] }),
   )
@@ -1418,6 +1454,20 @@ describe("variable refresh invariants", () => {
     holdsFor({
       cells: [grid(["@b", "@a"], "stale")],
       events: [LOADED, { t: "stopSlot", cell: 0, pick: 0 }, click("a", "'z'")],
+    }),
+  )
+
+  it(
+    "3: a chart that the user stopped reads a statement that waited for the round",
+    holdsFor({
+      cells: [chart(["@a", "@b"])],
+      events: [
+        { t: "settle" },
+        click("a", "'y'"),
+        click("b", "'q'"),
+        { t: "stopCell", cell: 0 },
+        click("a", "'z'"),
+      ],
     }),
   )
 

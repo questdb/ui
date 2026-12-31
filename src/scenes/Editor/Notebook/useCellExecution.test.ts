@@ -1,4 +1,5 @@
 // @vitest-environment jsdom
+import { capturing } from "../../../test/capturedExecution"
 import { createElement } from "react"
 import { act, render, type RenderResult } from "@testing-library/react"
 import { beforeEach, describe, expect, it, vi } from "vitest"
@@ -69,8 +70,10 @@ describe("useCellExecution at session end", () => {
         runCell = useCellExecution({
           bufferId: 1,
           cellsRef,
-          executorForRun: () => executeSingle,
-          validateWithGlobals: vi.fn(),
+          captureExecution: capturing({
+            executeSingle,
+            validateWithGlobals: vi.fn(),
+          }),
           updateCellResult: vi.fn(),
           updateCell,
           updateCells: vi.fn(),
@@ -179,8 +182,10 @@ describe("useCellExecution when its notebook goes away", () => {
         runCell = useCellExecution({
           bufferId: 1,
           cellsRef,
-          executorForRun: () => executeSingle,
-          validateWithGlobals,
+          captureExecution: capturing({
+            executeSingle,
+            validateWithGlobals,
+          }),
           updateCellResult: vi.fn(),
           updateCell: vi.fn(),
           updateCells: vi.fn(),
@@ -328,8 +333,10 @@ describe("useCellExecution snapshots", () => {
       runCell = useCellExecution({
         bufferId: 1,
         cellsRef,
-        executorForRun: () => executeSingle,
-        validateWithGlobals: vi.fn(),
+        captureExecution: capturing({
+          executeSingle,
+          validateWithGlobals: vi.fn(),
+        }),
         updateCellResult: vi.fn(),
         updateCell,
         updateCells: vi.fn(),
@@ -393,8 +400,10 @@ describe("per-result refresh telemetry", () => {
         actions = useCellExecution({
           bufferId: 21,
           cellsRef,
-          executorForRun: () => executeSingle,
-          validateWithGlobals: vi.fn(),
+          captureExecution: capturing({
+            executeSingle,
+            validateWithGlobals: vi.fn(),
+          }),
           updateCell,
           updateCellResult: (cellId, index, result) => {
             const cell = cellsRef.current.find((cell) => cell.id === cellId)!

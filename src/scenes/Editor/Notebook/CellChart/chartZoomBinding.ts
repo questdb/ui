@@ -2,7 +2,7 @@ import { notebookLegendKeys } from "./seriesColors"
 import type { EChartsOption, EChartsType } from "echarts"
 import {
   chartZoomState,
-  chartSyncOf,
+  linksZoom,
   chartLegendSelected,
   chartTreemapRoots,
   setChartTreemapRoots,
@@ -20,14 +20,14 @@ import {
   isTimeChart,
   zoomControls,
   zoomForTarget,
-  type ZoomControl,
   type ZoomTarget,
 } from "./liveZoom"
 import {
   LINKED_AXIS,
   authoredRangeOf,
   authoredZoomOf,
-  controlKeyOf,
+  controlKeysOf,
+  controlOfKey,
   sameZoomState,
   zoomAxesOf,
   zoomRangeOf,
@@ -128,28 +128,22 @@ export const bindChartZoom = (
   // The option last drawn, before the states were written into it.
   authored: () => EChartsOption | undefined,
 ): ChartZoomBinding => {
-  // What each control of the chart shows, as a state.
+  // What each window of the chart shows, as a state.
   const shown = new Map<AxisKey, ZoomState>()
-
-  const firstControls = () => {
-    const byKey = new Map<AxisKey, ZoomControl>()
-    for (const control of zoomControls(instance)) {
-      const key = controlKeyOf(control)
-      if (key !== undefined && !byKey.has(key)) byKey.set(key, control)
-    }
-    return byKey
-  }
 
   const apply = () => {
     if (instance.isDisposed()) return
     const option = authored()
     const axes = option ? zoomAxesOf(option) : undefined
-    for (const [key, control] of firstControls()) {
+    const controls = zoomControls(instance)
+    for (const key of new Set(controlKeysOf(controls))) {
+      const control = key && controlOfKey(controls, key)
+      if (!control) continue
       const state = chartZoomState(scope, key, axes)
       const current = shown.get(key)
       if (current && sameZoomState(current, state)) continue
       shown.set(key, state)
-      // Controls moving the same axis follow the one moved.
+      // The other controls of the window follow the one moved.
       const range =
         zoomRangeOf(state) ??
         authoredRangeOf(authoredZoomOf(option, control.componentIndex))
@@ -173,23 +167,20 @@ export const bindChartZoom = (
     if (driving || instance.isDisposed()) return
     const event = payload as DataZoomEvent
     const controls = zoomControls(instance)
-    const moved = new Set<ZoomControl>()
+    const keys = controlKeysOf(controls)
+    const moved = new Set<AxisKey | undefined>()
     for (const target of event.batch ?? [event]) {
       if (target.dataZoomId === undefined && target.dataZoomIndex === undefined)
-        controls.forEach((control) => moved.add(control))
+        keys.forEach((key) => moved.add(key))
       else {
         const control = zoomForTarget(controls, target)
-        if (control) moved.add(control)
+        if (control) moved.add(keys[controls.indexOf(control)])
       }
     }
-    const linked =
-      chartSyncOf(scope.bufferId)?.zoom === true && isTimeChart(instance)
-    const written = new Set<AxisKey>()
-    for (const control of moved) {
-      const key = controlKeyOf(control)
-      if (key === undefined || written.has(key)) continue
-      written.add(key)
-      const state = zoomStateOfControl(control, key)
+    const linked = linksZoom(scope) && isTimeChart(instance)
+    for (const key of moved) {
+      const control = key && controlOfKey(controls, key)
+      const state = control && zoomStateOfControl(control, key)
       if (!state) continue
       shown.set(key, state)
       if (linked && key === LINKED_AXIS) setLinkedZoom(scope.bufferId, state)

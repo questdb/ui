@@ -536,6 +536,54 @@ describe("EditorProvider: workspace activation", () => {
       expect(editor.activeBuffer).toMatchObject({ ...tab, archived: false })
     },
   )
+
+  it.each<[string, (target: number) => Promise<unknown>, unknown]>([
+    [
+      "the agent's activate_notebook with an error",
+      (id) => callTool("activate_notebook", { buffer_id: id }),
+      {
+        is_error: true,
+        content: expect.stringContaining('"activation_failed"') as string,
+      },
+    ],
+    [
+      "the user's View without one",
+      (id) => requireWorkspace().activateNotebook(id, null, "user"),
+      true,
+    ],
+  ])(
+    "answers %s when the user leaves a dashboard while it opens",
+    async (_, activate, answer) => {
+      // Given an SQL tab, and an example dashboard whose file is still fetched
+      const example = { id: "trades", title: "Trades", path: "t.json" }
+      const [sql, dashboard] = await seed([
+        { label: "A", value: "select 1" },
+        {
+          label: "Trades",
+          templateId: example.id,
+          notebookViewState: { cells: [] },
+        },
+      ])
+      const file = Promise.withResolvers<Response>()
+      vi.stubGlobal("fetch", () => file.promise)
+      localStorage.setItem(StoreKey.EXAMPLE_DASHBOARD_AUTO_OPENED, "true")
+      renderProvider({ exampleDashboards: [example] }, true)
+      await waitForReady()
+      const sqlTab = editor.activeBuffer
+      expect(sqlTab.id).toBe(sql)
+
+      // When it is activated, and the user goes back to the SQL tab meanwhile
+      let activated: Promise<unknown> | undefined
+      act(() => void (activated = activate(dashboard)))
+      await waitFor(() => expect(editor.activeBuffer.id).toBe(dashboard))
+      await act(() => editor.setActiveBuffer(sqlTab))
+      file.resolve(new Response(JSON.stringify(exampleFile("Trades"))))
+
+      // Then only the agent is told that the dashboard is not on screen
+      await act(async () => expect(await activated).toEqual(answer))
+      expect(editor.activeBuffer.id).toBe(sql)
+    },
+  )
 })
 
 describe("EditorProvider: agent tab tools in one batch", () => {
@@ -828,6 +876,7 @@ describe("EditorProvider: agent tab tools in one batch", () => {
       readView: () => Promise.resolve(notebookView),
       mutate: vi.fn(),
       mutateWithResultStatus: vi.fn(),
+      waitForVariableOptions: vi.fn(),
       runCell: vi.fn(),
     })
     const results: ToolResult[] = []
@@ -869,6 +918,7 @@ describe("EditorProvider: agent tab tools in one batch", () => {
         readView: () => Promise.resolve(notebookView),
         mutate: vi.fn(),
         mutateWithResultStatus: vi.fn(),
+        waitForVariableOptions: vi.fn(),
         runCell: vi.fn(),
       })
       const results: ToolResult[] = []
@@ -1189,8 +1239,7 @@ describe("EditorProvider: malformed agent tab tool calls", () => {
 describe("EditorProvider: agent tab tools while a script runs", () => {
   // While a script runs, the tab on screen is the one running it: no agent
   // tool takes it off screen. A tool that would switch tabs is refused the
-  // way activate_tab is (settled.md: activate_notebook "exactly like
-  // activate_tab"), one that would remove the running tab is refused, and
+  // way activate_tab is, one that would remove the running tab is refused, and
   // every other tool works as usual and leaves the running tab on screen.
   const refusal = (message: string) => ({
     error_code: "tabs_locked",
@@ -1404,6 +1453,7 @@ describe("EditorProvider: agent tab tools while a script runs", () => {
             Promise.resolve(t.notebookViewState as NotebookViewState),
           mutate: vi.fn(),
           mutateWithResultStatus: vi.fn(),
+          waitForVariableOptions: vi.fn(),
           runCell: vi.fn(),
         })
       }
@@ -2116,7 +2166,7 @@ describe("EditorProvider: AI preview and highlight while a script runs", () => {
         found = await show(tabs)
       })
 
-      // Then it is shown as before: the preview tab is activated, or the
+      // Then it is shown: the preview tab is activated, or the
       // query's tab is shown with the query highlighted
       if ("preview" in shows) {
         const preview = await previewTab()
@@ -2944,6 +2994,7 @@ describe("EditorProvider: example dashboards", () => {
       readView,
       mutate: vi.fn(),
       mutateWithResultStatus: vi.fn(),
+      waitForVariableOptions: vi.fn(),
       runCell: vi.fn(),
     })
     try {
@@ -2980,6 +3031,7 @@ describe("EditorProvider: example dashboards", () => {
             readView: () => Promise.resolve(initial),
             mutate: vi.fn(),
             mutateWithResultStatus: vi.fn(),
+            waitForVariableOptions: vi.fn(),
             runCell,
           }),
         )
@@ -4425,6 +4477,7 @@ describe("EditorProvider: one example opened by two console tabs at once", () =>
             readView: () => Promise.resolve(view),
             mutate: vi.fn(),
             mutateWithResultStatus: vi.fn(),
+            waitForVariableOptions: vi.fn(),
             runCell,
           }),
       )

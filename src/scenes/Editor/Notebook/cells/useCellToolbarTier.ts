@@ -1,6 +1,10 @@
 import { useState, type RefObject } from "react"
 import { useWidthObserver } from "../../../../components/ResultGrid/useContainerWidth"
-import { cellToolbarTier, type CellToolbarTier } from "../notebookUtils"
+import {
+  cellToolbarTier,
+  isPreviewCellTimeCompact,
+  type CellToolbarTier,
+} from "../notebookUtils"
 
 // Resolves the cell header's width to its toolbar tier, re-rendering only when
 // the tier changes — not on every pixel of an intra-tier resize. A maximized
@@ -17,4 +21,29 @@ export const useCellToolbarTier = (
     }),
   )
   return isMaximized ? "expanded" : widthTier
+}
+
+type PreviewHeaderLayout = {
+  toolbarTier: CellToolbarTier
+  compactTime: boolean
+}
+
+export const usePreviewCellHeaderLayout = (
+  ref: RefObject<HTMLElement | null>,
+  isMaximized: boolean,
+): PreviewHeaderLayout => {
+  const [layout, setLayout] = useState<PreviewHeaderLayout>({
+    toolbarTier: "expanded",
+    compactTime: false,
+  })
+  useWidthObserver(ref, (width) => {
+    const toolbarTier = cellToolbarTier(width, false)
+    const compactTime = isPreviewCellTimeCompact(width, false)
+    setLayout((prev) =>
+      prev.toolbarTier === toolbarTier && prev.compactTime === compactTime
+        ? prev
+        : { toolbarTier, compactTime },
+    )
+  })
+  return isMaximized ? { toolbarTier: "expanded", compactTime: false } : layout
 }

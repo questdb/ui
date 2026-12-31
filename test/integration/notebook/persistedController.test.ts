@@ -1,4 +1,7 @@
 import "../../../src/test/stubBrowserGlobals"
+import { Dexie } from "dexie"
+import { variableOptionsContext } from "../../../src/scenes/Editor/Notebook/variables/options/fetchVariableOptions"
+import { timeRangeToDeclareEntries } from "../../../src/scenes/Editor/Notebook/variables/timeRange"
 import { beforeEach, describe, expect, it, vi } from "vitest"
 import {
   clearStatementClassCache,
@@ -42,6 +45,7 @@ import {
   beginNotebookMount,
   cancelNotebookMount,
   releaseArchivedBuffer,
+  withBoundNotebookReadOnly,
 } from "../../../src/utils/notebooks/notebookController"
 import {
   __resetNotebookBufferQueuesForTests,
@@ -67,6 +71,15 @@ import {
   pruneToRecentNotebooks,
   saveCellSnapshot,
 } from "../../../src/store/notebookResults"
+import {
+  GLOBAL_OPTIONS_OWNER,
+  loadStoredOptions,
+  notebookOptionsOwner,
+  saveStoredOptions,
+} from "../../../src/store/notebookOptions"
+import { replaceNotebookGlobals } from "../../../src/store/notebookGlobals"
+import type { PreparedNotebookVariables } from "../../../src/utils/notebooks/notebookVariableOptions"
+import { expressions } from "../../../src/test/variables"
 import type { Client } from "../../../src/utils/questdb/client"
 import {
   MAX_NOTEBOOK_CELLS,
@@ -120,18 +133,19 @@ const persistedView = async (): Promise<NotebookViewState> => {
 // so tests control per-query outcomes and timing.
 type PendingQuery = {
   sql: string
+  variables?: string
   resolve: (result: unknown) => void
 }
 
 const makeQuest = (opts: { validate?: (sql: string) => unknown } = {}) => {
   const pending: PendingQuery[] = []
   const quest = {
-    queryRaw: (sql: string) => {
+    queryRaw: (sql: string, options?: { variables?: string }) => {
       let resolve!: (result: unknown) => void
       const promise = new Promise((res) => {
         resolve = res
       })
-      pending.push({ sql, resolve })
+      pending.push({ sql, variables: options?.variables, resolve })
       return { promise, queryId: `q-${pending.length}` }
     },
     ...(opts.validate
@@ -207,6 +221,8 @@ const makeController = (
         isBufferClaimed: () => false,
         getQuest: () => quest,
         getBufferSeq: () => 0,
+        readView: () =>
+          withBoundNotebookReadOnly(BUFFER_ID, (view) => Promise.resolve(view)),
         ...overrides,
       },
       signal,
@@ -220,6 +236,8 @@ beforeEach(async () => {
   clearStatementClassCache()
   await db.buffers.clear()
   await db.notebook_results.clear()
+  await db.notebook_options.clear()
+  await db.notebook_globals.clear()
 })
 
 describe("createDexieNotebookController — structural edits", () => {
@@ -710,23 +728,55 @@ describe("createDexieNotebookController — lifecycle & concurrency", () => {
     })
   })
 
-  it("reports the notebook deleted when the buffer row vanishes between a mutation's read and write", async () => {
-    // Given a notebook whose row is deleted underneath the queued transition
-    await seedNotebook({ cells: [cell("a", "SELECT 1")] })
-    const controller = makeController()
-    const updateSpy = vi.spyOn(bufferStore, "update").mockResolvedValue(0)
-    try {
-      // When updateCell and addCell commit against the vanished row
-      await expect(
-        controller.updateCell("a", { value: "SELECT 2" }),
-      ).rejects.toMatchObject({ code: "deleted" })
-      await expect(controller.addCell("SELECT 3", "a")).rejects.toMatchObject({
-        code: "deleted",
-      })
-    } finally {
-      updateSpy.mockRestore()
-    }
-  })
+  type Edit = (
+    controller: ReturnType<typeof makeController>,
+  ) => Promise<unknown>
+  const EDITS: Record<string, Edit> = {
+    updateCell: (controller) =>
+      controller.updateCell("a", { value: "SELECT 2" }),
+    addCell: (controller) => controller.addCell("SELECT 3", "a"),
+    "applyNotebookState with new variables": (controller) =>
+      controller.applyNotebookState({
+        variables: [{ name: "sym", kind: "expression", value: "'AAPL'" }],
+        cells: [{ id: "a", value: "SELECT @sym" }],
+      }),
+  }
+  // Closing or deleting a tab does not wait in the notebook's edit queue.
+  const ROW_CHANGES = {
+    archived: () => {
+      const { getById } = bufferStore
+      return vi.spyOn(bufferStore, "getById").mockImplementationOnce((id) =>
+        getById(id).then(async (buffer) => {
+          await db.buffers.update(id, { archived: true })
+          return buffer
+        }),
+      )
+    },
+    deleted: () => vi.spyOn(bufferStore, "update").mockResolvedValue(0),
+  }
+
+  it.each(
+    (["archived", "deleted"] as const).flatMap((code) =>
+      Object.entries(EDITS).map(([name, edit]) => ({ code, name, edit })),
+    ),
+  )(
+    "reports the notebook $code when that happens between the read and write of $name",
+    async ({ code, edit }) => {
+      // Given a notebook whose row changes underneath the queued transition
+      await seedNotebook({ cells: [cell("a", "SELECT 1")] })
+      const before = await persistedView()
+      const controller = makeController()
+      const spy = ROW_CHANGES[code]()
+      try {
+        // When the edit commits against that row
+        // Then it is refused with what happened, and the notebook is unchanged
+        await expect(edit(controller)).rejects.toMatchObject({ code })
+      } finally {
+        spy.mockRestore()
+      }
+      expect(await persistedView()).toEqual(before)
+    },
+  )
 
   it("concurrent mutations serialize — no lost update", async () => {
     // Given a one-cell notebook
@@ -1798,11 +1848,13 @@ describe("createDexieNotebookController — runCell", () => {
   it("a run whose cell was deleted mid-flight records nothing and says so", async () => {
     // Given a run whose query is in flight
     await seedNotebook({ cells: [cell("a", "SELECT 1"), cell("b")] })
-    const { quest, respondNext } = makeQuest()
+    const { quest, respondNext, pending: queries } = makeQuest()
     const controller = makeController({}, quest)
     const pending = controller.runCell("a")
 
-    // When the cell is deleted before the commit, since the queue is not held during execution
+    // When the cell is deleted while the query is in flight, before the commit,
+    // since the queue is not held during execution
+    await vi.waitFor(() => expect(queries).toHaveLength(1))
     await controller.deleteCell("a")
     expect(quest.abort).toHaveBeenCalledWith("q-1")
     respondNext(dqlResult)
@@ -2067,7 +2119,7 @@ describe("createDexieNotebookController — runCell", () => {
     const controller = makeController({}, quest)
     const updateSpy = vi
       .spyOn(bufferStore, "update")
-      .mockRejectedValueOnce(new Error("QuotaExceededError"))
+      .mockRejectedValueOnce(new Dexie.QuotaExceededError())
     try {
       const run = controller.runCell("a")
       await vi.waitFor(() => respondNext(dqlResult))
@@ -2272,7 +2324,7 @@ describe("createDexieNotebookController — field preservation", () => {
           { i: "a", x: 0, y: 0, w: 12, h: 4 },
           { i: "b", x: 0, y: 4, w: 12, h: 4 },
         ],
-        variables: [{ name: "sym", value: "'AAPL'" }],
+        variables: [{ name: "sym", kind: "expression", value: "'AAPL'" }],
       },
     })
     const { quest, respondNext } = makeQuest()
@@ -2296,7 +2348,9 @@ describe("createDexieNotebookController — field preservation", () => {
     // And the untouched sibling and notebook settings survive intact
     expect(b).toMatchObject({ value: "SELECT 2", chartConfig: chartFor("sym") })
     expect(b?.lastRunStatus).toBeUndefined()
-    expect(view.settings?.variables).toEqual([{ name: "sym", value: "'AAPL'" }])
+    expect(view.settings?.variables).toEqual([
+      { name: "sym", kind: "expression", value: "'AAPL'" },
+    ])
     expect(view.settings?.layout).toEqual([
       { i: "a", x: 0, y: 0, w: 12, h: 4 },
       { i: "b", x: 0, y: 4, w: 12, h: 4 },
@@ -2311,7 +2365,9 @@ describe("createDexieNotebookController — field preservation", () => {
         cell("a", "old"),
         cell("b", "keep", { position: 1, chartConfig: chartFor("sym") }),
       ],
-      settings: { variables: [{ name: "sym", value: "'AAPL'" }] },
+      settings: {
+        variables: [{ name: "sym", kind: "expression", value: "'AAPL'" }],
+      },
     })
     const controller = makeController()
     // When cell "a" is updated
@@ -2322,7 +2378,9 @@ describe("createDexieNotebookController — field preservation", () => {
     expect(view.cells.find((c) => c.id === "b")?.chartConfig).toEqual(
       chartFor("sym"),
     )
-    expect(view.settings?.variables).toEqual([{ name: "sym", value: "'AAPL'" }])
+    expect(view.settings?.variables).toEqual([
+      { name: "sym", kind: "expression", value: "'AAPL'" },
+    ])
   })
 })
 
@@ -2358,6 +2416,475 @@ describe("createDexieNotebookController — persisted snapshot cap", () => {
       expect(notebooks.has(101)).toBe(false)
       expect(notebooks.has(102)).toBe(false)
     })
+  })
+})
+
+describe("createDexieNotebookController — query-list variable values", () => {
+  const symbolValidation = {
+    query: "q",
+    columns: [{ name: "symbol", type: "SYMBOL" }],
+    timestamp: 0,
+  }
+  const pairList = {
+    name: "pair",
+    kind: "list" as const,
+    source: {
+      type: "query" as const,
+      query: "SELECT DISTINCT symbol FROM fx_trades",
+    },
+    sort: "none" as const,
+    multi: true,
+    includeAll: true,
+    all: { mode: "list" as const },
+    selected: "all" as const,
+  }
+  const pairRows = {
+    type: "dql",
+    columns: [{ name: "symbol", type: "SYMBOL" }],
+    dataset: [["EURUSD"], ["GBPUSD"]],
+    count: 2,
+  }
+
+  it("declares a query list from its stored values without fetching", async () => {
+    // Given a notebook whose list already has stored values
+    await seedNotebook({
+      cells: [cell("a", "SELECT * FROM fx_trades WHERE symbol IN @pair")],
+      settings: { variables: [pairList] },
+    })
+    await saveStoredOptions({
+      owner: notebookOptionsOwner(BUFFER_ID),
+      name: "pair",
+      options: [
+        { value: "'EURUSD'", label: "EURUSD" },
+        { value: "'GBPUSD'", label: "GBPUSD" },
+      ],
+      fetchedAt: 1,
+      context: variableOptionsContext(pairList, []),
+    })
+    const { quest, pending, respondNext } = makeQuest({
+      validate: () => symbolValidation,
+    })
+    const controller = makeController({}, quest)
+
+    // When the agent runs the cell
+    const run = controller.runCell("a")
+    await vi.waitFor(() => respondNext(dqlResult))
+    const summary = await run
+
+    // Then the only query is the cell, with the stored literals declared
+    expect(summary.success).toBe(true)
+    expect(pending).toHaveLength(0)
+  })
+
+  it("fetches a list without stored values, saves them, then runs the cell", async () => {
+    // Given a notebook whose list was never fetched
+    await seedNotebook({
+      cells: [cell("a", "SELECT * FROM fx_trades WHERE symbol IN @pair")],
+      settings: { variables: [pairList] },
+    })
+    const sent: string[] = []
+    const { quest, respondNext } = makeQuest({
+      validate: () => symbolValidation,
+    })
+    const original = quest.queryRaw.bind(quest)
+    quest.queryRaw = ((sql: string, options: { variables?: string }) => {
+      sent.push(
+        options.variables ? `DECLARE ${options.variables}\n${sql}` : sql,
+      )
+      return original(sql, options as never)
+    }) as unknown as Client["queryRaw"]
+    const controller = makeController({}, quest)
+
+    // When the agent runs the cell
+    const run = controller.runCell("a")
+    await vi.waitFor(() => respondNext(pairRows))
+    await vi.waitFor(() => respondNext(dqlResult))
+    const summary = await run
+
+    // Then the option query ran first, the row was saved, and the cell saw the values
+    expect(summary.success).toBe(true)
+    expect(sent[0]).toBe("SELECT DISTINCT symbol FROM fx_trades")
+    expect(sent[1]).toContain("@pair := ('EURUSD', 'GBPUSD')")
+    const rows = await loadStoredOptions(notebookOptionsOwner(BUFFER_ID))
+    expect(rows.map((r) => r.options.map((o) => o.value))).toEqual([
+      ["'EURUSD'", "'GBPUSD'"],
+    ])
+  })
+
+  it.each([
+    {
+      sql: "SELECT @pair",
+      optionQueries: [pairList.source.query],
+      response: { type: "error", error: "undeclared variable: @pair" },
+      success: false,
+    },
+    {
+      sql: "DECLARE @pair := 'EURUSD' SELECT @pair",
+      optionQueries: [],
+      response: dqlResult,
+      success: true,
+    },
+  ])(
+    "lets QuestDB evaluate $sql and fetches the failing list only for an external reference",
+    async ({ sql, optionQueries, response, success }) => {
+      // Given a list whose query fails
+      await seedNotebook({
+        cells: [cell("a", sql)],
+        settings: { variables: [pairList] },
+      })
+      const { quest, pending, respondNext } = makeQuest({
+        validate: () => symbolValidation,
+      })
+      const controller = makeController({}, quest)
+
+      // When the agent runs the cell
+      const run = controller.runCell("a")
+      for (const query of [...optionQueries, sql]) {
+        await vi.waitFor(() => expect(pending[0]?.sql).toBe(query))
+        expect(pending[0].variables).toBeUndefined()
+        respondNext(
+          query === pairList.source.query
+            ? { type: "error", error: "table does not exist" }
+            : response,
+        )
+      }
+
+      // Then the cell result comes from QuestDB in both cases
+      const summary = await run
+      expect(summary.success).toBe(success)
+      if (!success)
+        expect(summary.results).toEqual(["ERROR: undeclared variable: @pair"])
+      expect(pending).toHaveLength(0)
+      expect(await loadStoredOptions(notebookOptionsOwner(BUFFER_ID))).toEqual(
+        [],
+      )
+    },
+  )
+
+  it("cancels a run whose cell is deleted while its list values load", async () => {
+    // Given a list that was never fetched, so the run fetches it first
+    await seedNotebook({
+      cells: [
+        cell("a", "SELECT * FROM fx_trades WHERE symbol IN @pair"),
+        cell("b"),
+      ],
+      settings: { variables: [pairList] },
+    })
+    const { quest, pending, respondNext } = makeQuest({
+      validate: () => symbolValidation,
+    })
+    const controller = makeController({}, quest)
+    const run = controller.runCell("a")
+    await vi.waitFor(() =>
+      expect(pending[0]?.sql).toBe("SELECT DISTINCT symbol FROM fx_trades"),
+    )
+
+    // When the cell is deleted while the option query is in flight
+    await controller.deleteCell("a")
+    respondNext(pairRows)
+    const summary = await run
+
+    // Then the run never launches and the cell's query is never sent
+    expect(summary).toMatchObject({
+      success: false,
+      queryCount: 0,
+      results: [],
+      cancelled: "cell_deleted",
+    })
+    expect(pending).toHaveLength(0)
+  })
+
+  it("declares the cell's own time range and shift for an agent run", async () => {
+    // Given a notebook on the last hour and a cell overriding it to the last 15 minutes, one day back
+    await seedNotebook({
+      cells: [
+        cell("a", "SELECT @timeFrom", {
+          timeRange: { from: "now-15m", to: "now" },
+          timeShift: "-1d",
+        }),
+      ],
+      settings: { timeRange: { from: "now-1h", to: "now" } },
+    })
+    const { quest, pending, respondNext } = makeQuest({
+      validate: () => symbolValidation,
+    })
+    const controller = makeController({}, quest)
+
+    // When the agent runs the cell
+    const run = controller.runCell("a")
+    await vi.waitFor(() =>
+      expect(pending[0]?.sql).toContain("SELECT @timeFrom"),
+    )
+    const sent = pending[0].variables ?? ""
+    respondNext(dqlResult)
+
+    // Then the DECLARE block carries the cell range, shifted once
+    expect(sent).toContain("@timeTo := dateadd('d', -1, now())")
+    expect(sent).toContain("@timeFrom := dateadd('m', -15, @timeTo)")
+    expect(sent).not.toContain("dateadd('h', -1")
+    expect((await run).success).toBe(true)
+  })
+
+  it("runs a cell on a view with the values in storage, without loading a list", async () => {
+    // Given a cell that names no variable, an expression, a global list with
+    // stored values, and three lists set to All: one never loaded, one with
+    // stored values, and one stored for another query
+    const sql = "SELECT * FROM symbol_trades"
+    const listNamed = (name: string) => ({ ...pairList, name })
+    const stored = (owner: string, name: string, context: string) => ({
+      owner,
+      name,
+      options: [{ value: `'${name}'`, label: name }],
+      fetchedAt: 1,
+      context,
+    })
+    const context = variableOptionsContext(pairList, [])
+    const owner = notebookOptionsOwner(BUFFER_ID)
+    const rows = [
+      stored(owner, "loaded", context),
+      stored(owner, "redefined", "another query"),
+    ]
+    await db.notebook_options.bulkPut([
+      ...rows,
+      stored(GLOBAL_OPTIONS_OWNER, "venue", context),
+    ])
+    await db.notebook_globals.put({
+      id: "globals",
+      variables: [listNamed("venue")],
+      revision: 1,
+    })
+    await seedNotebook({
+      cells: [cell("a", sql)],
+      settings: {
+        variables: [
+          pairList,
+          listNamed("loaded"),
+          listNamed("redefined"),
+          { name: "p", kind: "expression", value: "@venue" },
+        ],
+      },
+    })
+    const { quest, pending, respondNext } = makeQuest({
+      validate: () => symbolValidation,
+    })
+    const controller = makeController({}, quest)
+
+    // When the agent runs the cell
+    const run = controller.runCell("a")
+    await vi.waitFor(() => expect(pending).not.toHaveLength(0))
+
+    // Then the only query is the cell's, with the values a view can use, and
+    // storage is as it was
+    expect(pending.map(({ sql, variables }) => ({ sql, variables }))).toEqual([
+      {
+        sql,
+        variables: "@venue := 'venue'\n, @loaded := 'loaded'\n, @p := @venue",
+      },
+    ])
+    respondNext(dqlResult)
+    expect((await run).success).toBe(true)
+    expect(pending).toHaveLength(0)
+    expect(await loadStoredOptions(owner)).toEqual(rows)
+  })
+
+  it("keeps the notebook free while an edit loads its lists, again after a global changed", async () => {
+    // Given an edit that adds a cell, and a list that was never fetched
+    await seedNotebook({ cells: [cell("a", "SELECT 1")] })
+    const { quest, pending, respondNext } = makeQuest({
+      validate: () => symbolValidation,
+    })
+    const controller = makeController({}, quest)
+    const inUse: PreparedNotebookVariables[] = []
+    const edit = controller.mutate(
+      (parts) =>
+        applyNotebookStateTransition(
+          parts,
+          {
+            variables: [pairList],
+            cells: [
+              ...parts.cells.map(({ id }) => ({ id, preserveValue: true })),
+              { value: "SELECT @pair" },
+            ],
+          },
+          unrequested,
+        ),
+      { onStored: (values) => inUse.push(values) },
+    )
+
+    for (const value of ["SELECT 2", "SELECT 3"]) {
+      // When the user opens the notebook and leaves it again, another edit
+      // lands and a global changes, all before the server answers
+      await vi.waitFor(() => expect(pending).toHaveLength(1))
+      let opened: unknown
+      void beginNotebookMount(BUFFER_ID).then((view) => {
+        opened = view
+      })
+      await vi.waitFor(() => expect(opened).toBeDefined())
+      cancelNotebookMount(BUFFER_ID)
+      await controller.addCell(value)
+      if (value === "SELECT 2")
+        await replaceNotebookGlobals(expressions({ venue: "'X'" }))
+      respondNext(pairRows)
+    }
+
+    // Then the edit is made once, on what is stored by then
+    const { added } = (await edit).applied
+    const { cells } = await persistedView()
+    expect(cells.map(({ value }) => value)).toEqual([
+      "SELECT 1",
+      "SELECT 2",
+      "SELECT 3",
+      "SELECT @pair",
+    ])
+    expect(added).toEqual([cells[3].id])
+    expect(pending).toHaveLength(0)
+
+    // And the caller gets the values read with the new global, and only those
+    expect(inUse).toHaveLength(1)
+    expect(inUse[0].global.settings.variables).toEqual(
+      expressions({ venue: "'X'" }),
+    )
+    expect(inUse[0].notebook.options.pair.options).toHaveLength(2)
+  })
+
+  it("drops the stored values of a list the apply redefined", async () => {
+    // Given a stored list
+    await seedNotebook({
+      cells: [cell("a", "SELECT 1")],
+      settings: { variables: [pairList] },
+    })
+    await saveStoredOptions({
+      owner: notebookOptionsOwner(BUFFER_ID),
+      name: "pair",
+      options: [{ value: "'USDJPY'", label: "USDJPY" }],
+      fetchedAt: 1,
+    })
+    const controller = makeController()
+
+    // When the agent rewrites its query
+    await controller.applyNotebookState({
+      variables: [
+        {
+          ...pairList,
+          source: { type: "query", query: "SELECT symbol FROM trades" },
+        },
+      ],
+      cells: [{ id: "a", preserveValue: true }],
+    })
+
+    // Then the stale values are gone
+    await vi.waitFor(async () => {
+      expect(await loadStoredOptions(notebookOptionsOwner(BUFFER_ID))).toEqual(
+        [],
+      )
+    })
+  })
+
+  it("leaves notebook_options untouched on a cell-only apply_notebook_state edit", async () => {
+    // Given a global time-range query list cached for an open notebook's range and a closed notebook with a different range
+    const openRange = { from: "now-1h", to: "now" }
+    const closedRange = { from: "now-7d", to: "now" }
+    const globalSym = {
+      ...pairList,
+      name: "sym",
+      source: {
+        type: "query" as const,
+        query: "SELECT DISTINCT symbol FROM fx_trades WHERE ts IN @timeFilter",
+      },
+    }
+    const openRow = {
+      owner: GLOBAL_OPTIONS_OWNER,
+      name: "sym",
+      options: [{ value: "'OPEN'", label: "OPEN" }],
+      fetchedAt: 100,
+      context: variableOptionsContext(
+        globalSym,
+        timeRangeToDeclareEntries(openRange),
+      ),
+    }
+    await replaceNotebookGlobals([globalSym])
+    await saveStoredOptions(openRow)
+    await seedNotebook({
+      cells: [cell("m", "Notes", { type: "markdown" })],
+      settings: { timeRange: closedRange },
+    })
+    const sentQueries: string[] = []
+    const quest = {
+      validateQuery: () => Promise.resolve(symbolValidation),
+      queryRaw: (sql: string) => {
+        sentQueries.push(sql)
+        return {
+          queryId: `q-${sentQueries.length}`,
+          promise: Promise.resolve({
+            type: "dql",
+            columns: [{ name: "symbol", type: "SYMBOL" }],
+            dataset: [["CLOSED"]],
+            count: 1,
+          }),
+        }
+      },
+      abort: vi.fn(),
+    } as unknown as Client
+    const bulkDeleteSpy = vi.spyOn(db.notebook_options, "bulkDelete")
+    const bulkPutSpy = vi.spyOn(db.notebook_options, "bulkPut")
+    const controller = makeController({}, quest)
+
+    try {
+      // When apply_notebook_state edits only the markdown cell without changing variables or timeRange
+      await controller.applyNotebookState({
+        cells: [{ id: "m", type: "markdown", value: "Updated notes" }],
+      })
+      const closedPrepared: PreparedNotebookVariables = {
+        global: {
+          settings: { variables: [globalSym], timeRange: closedRange },
+          options: {
+            sym: {
+              options: [{ value: "'CLOSED'", label: "CLOSED" }],
+              columns: ["symbol"],
+              truncated: false,
+              warnings: [],
+              fetchedAt: 200,
+              context: variableOptionsContext(
+                globalSym,
+                timeRangeToDeclareEntries(closedRange),
+              ),
+            },
+          },
+          errors: {},
+          stale: [],
+          waiting: [],
+          entries: [],
+          report: [],
+        },
+        notebook: {
+          settings: { timeRange: closedRange },
+          options: {},
+          errors: {},
+          stale: [],
+          waiting: [],
+          entries: [],
+          report: [],
+        },
+      }
+      await controller.mutateWithResultStatus((parts, resultStatusOf) => ({
+        ...applyNotebookStateTransition(
+          parts,
+          { cells: [{ id: "m", type: "markdown", value: "Updated again" }] },
+          resultStatusOf,
+        ),
+        preparedVariables: closedPrepared,
+      }))
+
+      // Then the cell is saved without touching notebook_options or clobbering the global time-range cache
+      expect((await persistedView()).cells[0].value).toBe("Updated again")
+      expect(sentQueries).toHaveLength(0)
+      expect(bulkDeleteSpy).not.toHaveBeenCalled()
+      expect(bulkPutSpy).not.toHaveBeenCalled()
+      expect(await loadStoredOptions(GLOBAL_OPTIONS_OWNER)).toEqual([openRow])
+    } finally {
+      bulkDeleteSpy.mockRestore()
+      bulkPutSpy.mockRestore()
+    }
   })
 })
 

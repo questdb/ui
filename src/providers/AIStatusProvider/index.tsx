@@ -80,6 +80,7 @@ export enum AIOperationStatus {
   // Auto-refresh applies to grids as well as charts — neutral wording.
   ConfiguringAutoRefresh = "Configuring auto-refresh",
   InspectingNotebook = "Inspecting notebook",
+  UpdatingGlobalVariables = "Updating global variables",
   UsingAgentTools = "Using agent tools",
   ReviewingToolCall = "Reviewing tool call",
   LoadingTools = "Loading tools",

@@ -144,6 +144,7 @@ const mountNotebook = (
     mutateWithResultStatus: unused,
     readView: unused,
     runCell: unused,
+    waitForVariableOptions: unused,
   })
   return handed
 }

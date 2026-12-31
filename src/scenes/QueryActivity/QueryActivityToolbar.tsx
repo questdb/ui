@@ -182,6 +182,7 @@ export const QueryActivityToolbar = ({
             type="button"
             aria-label="Sort queries"
             label={formatOrder(order)}
+            labelFontSize="1.2rem"
             leadingIcon={DIRECTION_ICONS[order.direction]}
             dataHook="query-activity-sort-trigger"
           />

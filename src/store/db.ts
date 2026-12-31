@@ -31,6 +31,8 @@ import { getValue } from "../utils/localStorage"
 import type { AIConversation } from "../providers/AIConversationProvider/types"
 import type { MessagePayloads } from "./messagePayloads"
 import type { NotebookResultSnapshot } from "./notebookResults"
+import type { NotebookGlobals } from "./notebookGlobals"
+import type { StoredVariableOptions } from "./notebookOptions"
 
 type EditorSettings = {
   key: string
@@ -63,6 +65,8 @@ export class Storage extends Dexie {
     number
   >
   notebook_results!: Table<NotebookResultSnapshot, [number, string]>
+  notebook_globals!: Table<NotebookGlobals, string>
+  notebook_options!: Table<StoredVariableOptions, [string, string]>
   ready: boolean = false
 
   constructor() {
@@ -133,7 +137,11 @@ export class Storage extends Dexie {
     // would leave the images chats already stored there behind.
     this.version(10).stores({
       ai_message_images: "[conversationId+messageId], conversationId",
+      notebook_globals: "id",
+      notebook_options: "[owner+name], owner",
     })
+    this.version(11).stores({})
+    this.version(12).stores({})
     // ──────────────────────────────────────────────────────────────────
     // ⚠️ IMPORTANT — Import/Export compatibility (https://github.com/dexie/Dexie.js/issues/1337)
     // If you add a new version here that changes the "buffers" table:

@@ -4,6 +4,7 @@ import type { EChartsOption } from "echarts"
 import {
   buildEchartsOption,
   withZoomDensity,
+  type ChartGlobals,
   type ResolvedQuery,
 } from "../../../src/scenes/Editor/Notebook/CellChart/buildEchartsOption"
 import {
@@ -12,6 +13,7 @@ import {
   MIN_POINT_PX,
   WHEEL_ZOOM_HEADROOM,
 } from "../../../src/scenes/Editor/Notebook/CellChart/chartDensity"
+import { fitVolumePane } from "../../../src/scenes/Editor/Notebook/CellChart/volumePane"
 
 const needsZoomSlider = (option: EChartsOption, widthPx: number) =>
   chartZoomDensity(option, widthPx).slider
@@ -21,6 +23,9 @@ const needsWheelZoom = (option: EChartsOption, widthPx: number) =>
 
 const withMeasuredZoom = (option: EChartsOption, widthPx: number) =>
   withZoomDensity(option, chartZoomDensity(option, widthPx))
+
+const build = (chart: ChartGlobals, queries: ResolvedQuery[]) =>
+  buildEchartsOption(chart, queries)
 
 const col = (name: string, type: string): ColumnDefinition => ({ name, type })
 
@@ -55,7 +60,7 @@ const rows = (count: number, valuesPerRow: number): number[][] =>
 
 const bars = (count: number, seriesCount: number) => {
   const yColumns = Array.from({ length: seriesCount }, (_, j) => `y${j}`)
-  return buildEchartsOption({ xColumn: "ts" }, [
+  return build({ xColumn: "ts" }, [
     resolved({
       columns: [
         col("ts", "TIMESTAMP"),
@@ -69,8 +74,8 @@ const bars = (count: number, seriesCount: number) => {
   ])
 }
 
-const candles = (count: number) =>
-  buildEchartsOption({ xColumn: "ts" }, [
+const candles = (count: number, volume?: string) =>
+  build({ xColumn: "ts" }, [
     resolved({
       columns: [
         col("ts", "TIMESTAMP"),
@@ -78,17 +83,19 @@ const candles = (count: number) =>
         col("high", "DOUBLE"),
         col("low", "DOUBLE"),
         col("close", "DOUBLE"),
+        col("volume", "DOUBLE"),
       ],
-      dataset: rows(count, 4),
+      dataset: rows(count, 5),
       xColumn: "ts",
       type: "candlestick",
       yColumns: [],
       ohlc: { open: "open", high: "high", low: "low", close: "close" },
+      volume,
     }),
   ])
 
 const line = (count: number) =>
-  buildEchartsOption({ xColumn: "ts" }, [
+  build({ xColumn: "ts" }, [
     resolved({
       columns: [col("ts", "TIMESTAMP"), col("v", "DOUBLE")],
       dataset: rows(count, 1),
@@ -141,6 +148,33 @@ describe("chartZoomDensity slider", () => {
     expect(atLimit).toBe(false)
     expect(pastLimit).toBe(true)
   })
+
+  // The pane's margins of 76 and 64 px hold the labels: 660 px of 800 are
+  // plot, 12 px for each of 55 candles. Narrower than 119 px, no chart with
+  // one labelled axis has a plot.
+  it.each([
+    [55, 800, false],
+    [56, 800, true],
+    [400, 236, true],
+    [400, 200, true],
+    [400, 150, true],
+    [400, 119, true],
+    [400, 118, false],
+  ])(
+    "counts the labels of %i candles over volume once at %i px",
+    (count, width, slider) => {
+      // Given candles over a volume pane, fitted to the cell
+      const option = fitVolumePane(candles(count, "volume"), {
+        width,
+        height: 400,
+      })
+
+      // When the density is checked, then the slider shows while there is a
+      // plot too narrow for its candles
+      expect(option.grid).toHaveLength(2)
+      expect(needsZoomSlider(option, width)).toBe(slider)
+    },
+  )
 
   it("asks for a slider on a line only once points outnumber pixels", () => {
     // Given a point per readable pixel

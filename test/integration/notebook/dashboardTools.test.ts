@@ -1,5 +1,14 @@
-import { READ_DETAILS_WITHHELD } from "../../../src/utils/tools/agentReadPolicy"
 import "../../../src/test/stubBrowserGlobals"
+import type { NotebookVariable } from "../../../src/store/notebook"
+import {
+  GLOBAL_OPTIONS_OWNER,
+  notebookOptionsOwner,
+  saveStoredOptions,
+} from "../../../src/store/notebookOptions"
+import type { VariableValuesEntry } from "../../../src/scenes/Editor/Notebook/variables/options/fetchVariableOptions"
+import { expressions } from "../../../src/test/variables"
+import { TIME_VARIABLE_NAMES } from "../../../src/scenes/Editor/Notebook/variables/timeRange"
+import { READ_DETAILS_WITHHELD } from "../../../src/utils/tools/agentReadPolicy"
 import type { Permissions } from "../../../src/utils/tools/permissions"
 import { beforeEach, describe, it, expect, vi } from "vitest"
 import {
@@ -76,6 +85,8 @@ const mountLive = (
     onRead?: () => void
     // Fires when duplicate_cell flushes live chart snapshots.
     onFlush?: () => void
+    // What the notebook reports once its query lists have loaded.
+    variableValues?: VariableValuesEntry[]
   } = {},
 ) => {
   const state: { parts: ViewParts } = {
@@ -147,6 +158,7 @@ const mountLive = (
       })
     },
     runCell: vi.fn(runCell),
+    waitForVariableOptions: () => Promise.resolve(opts.variableValues ?? []),
     flushChartSnapshots: () => {
       opts.onFlush?.()
       return Promise.resolve()
@@ -278,6 +290,17 @@ const validationArgs = { query: READING_SQL }
 // Each public tool gets a valid call so a schema rejection cannot stand in
 // for testing the handler. The registered catalog drives the cases below.
 const readOffInputs: Record<string, Record<string, unknown>> = {
+  get_global_variables: {},
+  apply_global_variables: {
+    // As a read without Read returns them: the hidden values are kept.
+    variables: [
+      { name: "region", value: null },
+      { name: "venue", selected: null },
+    ],
+    expected_revision: 1,
+    time_range: null,
+  },
+  set_cell_time_range: { ...CELL, time_shift: "-1d" },
   get_tables: {},
   get_table_schema: { table_name: "measurements" },
   get_table_details: { table_name: "measurements" },
@@ -363,10 +386,48 @@ const resultFixtures = [
   { state: "error", values: [], marker: "example run error" },
 ] as const
 
+// A value picked from the results, and a query list that loaded them.
+const pickedVariables = (
+  expression: string,
+  list: string,
+  { values }: (typeof resultFixtures)[number],
+): NotebookVariable[] => [
+  { name: expression, kind: "expression", value: String(values[0] ?? 0) },
+  {
+    name: list,
+    kind: "list",
+    source: { type: "query", query: READING_SQL },
+    sort: "none",
+    multi: true,
+    includeAll: true,
+    all: { mode: "list" },
+    selected: optionsOf(values.length > 0 ? values : [0]),
+  },
+]
+
+const optionsOf = (values: readonly number[]) =>
+  values.map((value) => ({ value: String(value), label: `reading ${value}` }))
+
 const mountReadOffFixture = async (
   fixture: (typeof resultFixtures)[number],
 ) => {
   const { state, marker, values } = fixture
+  await db.notebook_globals.put({
+    id: "globals",
+    variables: pickedVariables("region", "venue", fixture),
+    revision: 1,
+  })
+  await db.notebook_options.clear()
+  for (const [owner, name] of [
+    [GLOBAL_OPTIONS_OWNER, "venue"],
+    [notebookOptionsOwner(1), "pair"],
+  ])
+    await saveStoredOptions({
+      owner,
+      name,
+      options: optionsOf(values),
+      fetchedAt: values.length,
+    })
   const dataset = values.map((value) => [value])
   const results = [
     state === "error"
@@ -397,6 +458,11 @@ const mountReadOffFixture = async (
           queryCount: 1,
           results: [marker, ...values.map(String)],
         }),
+      settings: { variables: pickedVariables("desk", "pair", fixture) },
+      variableValues:
+        state === "error"
+          ? [{ name: "pair", error: marker }]
+          : [{ name: "pair", count: values.length, fetched_at: 1 }],
     },
   ).runCell
   await db.notebook_results.clear()
@@ -1537,12 +1603,17 @@ describe("dispatchTool — dashboard tools", () => {
   )
 
   it("carries a clicked variable through a full-Read snapshot replay after Read is removed", async () => {
-    const clicked = { name: "country", value: "'US'" }
+    const [clicked] = expressions({ country: "'US'" })
     const { state } = mountLive(1, [cell("c")], {
       settings: {
         variables: [
           clicked,
-          { name: "limit", value: "7", valueAuthored: true },
+          {
+            name: "limit",
+            kind: "expression",
+            value: "7",
+            valueAuthored: true,
+          },
         ],
       },
     })
@@ -1552,7 +1623,11 @@ describe("dispatchTool — dashboard tools", () => {
       name: string
       value: string | null
     }>
-    expect(variables[0]).toEqual({ name: "country", value: null })
+    expect(variables[0]).toMatchObject({
+      name: "country",
+      value: null,
+      authored: null,
+    })
     const validate = vi.fn((_query: string) => dqlValidator())
     const replay = await dispatchTool(
       "apply_notebook_state",
@@ -1574,7 +1649,7 @@ describe("dispatchTool — dashboard tools", () => {
     expect(parsed(replay)).not.toHaveProperty("variables_not_validated")
     expect(state.parts.settings.variables).toEqual([
       clicked,
-      { name: "limit", value: "8", valueAuthored: true },
+      { name: "limit", kind: "expression", value: "8", valueAuthored: true },
     ])
     const restricted = await call(
       "get_notebook_state",
@@ -1582,7 +1657,7 @@ describe("dispatchTool — dashboard tools", () => {
       SCHEMA_ONLY,
     )
     expect(restricted.content).not.toContain("'US'")
-    expect(parsed(restricted).variables).toEqual([
+    expect(parsed(restricted).variables).toMatchObject([
       { name: "country", value: null },
       { name: "limit", value: "8", authored: true },
     ])
@@ -1706,7 +1781,9 @@ describe("dispatchTool — dashboard tools", () => {
       position: 1,
       notebookViewState: {
         cells: [cell("stat", "SELECT 1", { mode: "draw" })],
-        settings: { variables: [{ name: "desk", value: "'London'" }] },
+        settings: {
+          variables: [{ name: "desk", kind: "expression", value: "'London'" }],
+        },
       },
     })
 
@@ -1730,9 +1807,9 @@ describe("dispatchTool — dashboard tools", () => {
       chartConfig: { visual },
       interactions: { click: { variable: "desk", column: "desk" } },
     })
-    expect(persisted?.settings?.variables).toEqual([
-      { name: "desk", value: "'London'" },
-    ])
+    expect(persisted?.settings?.variables).toEqual(
+      expressions({ desk: "'London'" }),
+    )
     expect(parsed(await call("get_cell", target))).toMatchObject({
       chart_config: { visual },
       interactions: { click: { variable: "desk", column: "desk" } },
@@ -1856,7 +1933,7 @@ describe("dispatchTool — dashboard tools", () => {
     // Then a structural read includes the expression without internal provenance
     expect(applied.is_error).not.toBe(true)
     expect(state.parts.settings.variables).toEqual([
-      { name: "lookback", value: "7", valueAuthored: true },
+      { name: "lookback", kind: "expression", value: "7", valueAuthored: true },
     ])
     const snapshot = await dispatchTool(
       "get_notebook_state",
@@ -1866,7 +1943,7 @@ describe("dispatchTool — dashboard tools", () => {
       permissions,
       dqlValidator,
     )
-    expect(parsed(snapshot).variables).toEqual([
+    expect(parsed(snapshot).variables).toMatchObject([
       { name: "lookback", value: "7", authored: true },
     ])
   })
@@ -1875,8 +1952,8 @@ describe("dispatchTool — dashboard tools", () => {
     // Given an authorized agent and a notebook with two older assignments
     const { state } = mountLive(1, [cell("c")])
     state.parts.settings.variables = [
-      { name: "filter", value: "7" },
-      { name: "start", value: "8" },
+      { name: "filter", kind: "expression", value: "7" },
+      { name: "start", kind: "expression", value: "8" },
     ]
     // When it saves them with another setting, renaming one variable
     const applied = await call("apply_notebook_state", {
@@ -1891,16 +1968,17 @@ describe("dispatchTool — dashboard tools", () => {
     // Then only the newly authored expression acquires the marker
     expect(applied.is_error).not.toBe(true)
     expect(state.parts.settings.variables).toEqual([
-      { name: "Filter", value: "7" },
-      { name: "next", value: "8" },
-      { name: "step", value: "2", valueAuthored: true },
+      ...expressions({ Filter: "7", next: "8" }),
+      { name: "step", kind: "expression", value: "2", valueAuthored: true },
     ])
   })
 
   it("recognizes an existing click variable regardless of case", async () => {
     // Given variables whose authored spelling differs from their bindings
     const { state } = mountLive(1, [cell("c")])
-    state.parts.settings.variables = [{ name: "Desk", value: "1" }]
+    state.parts.settings.variables = [
+      { name: "Desk", kind: "expression", value: "1" },
+    ]
     // When the bindings are saved
     const response = await call("set_cell_interactions", {
       buffer_id: 1,
@@ -1933,6 +2011,120 @@ describe("dispatchTool — dashboard tools", () => {
     expect(cellById(state, "c")?.interactions).toEqual({ click })
   })
 
+  // Every place a tool takes a time range, from the catalog, so a new one needs
+  // an entry in timeRangeCalls.
+  const timeRangeInputs = ALL_DEFINITIONS.flatMap(({ name, inputSchema }) => {
+    const { time_range, cells } = inputSchema.properties as Record<
+      string,
+      { items?: { properties?: object } } | undefined
+    >
+    return [
+      ...(time_range ? [name] : []),
+      ...("time_range" in (cells?.items?.properties ?? {})
+        ? [`${name} cells`]
+        : []),
+    ]
+  })
+  type TimeRangeCall = {
+    args: (range: { time_range?: unknown }) => Record<string, unknown>
+    // The globals tool saves no range, it only checks the variables with one.
+    saves?: "cell" | "notebook"
+    // Takes a saved range back, even one that could not be set now.
+    keepsSaved?: true
+    // Leaves the range as it is when the call does not send one.
+    keepsOmitted?: true
+  }
+  const keptCell = { id: "c", view: "editor", preserve_value: true }
+  const timeRangeCalls: Record<string, TimeRangeCall> = {
+    set_cell_time_range: {
+      args: (range) => ({ ...CELL, ...range }),
+      saves: "cell",
+      keepsSaved: true,
+    },
+    apply_notebook_state: {
+      args: (range) => ({ ...NOTEBOOK, cells: [keptCell], ...range }),
+      saves: "notebook",
+      keepsSaved: true,
+      keepsOmitted: true,
+    },
+    "apply_notebook_state cells": {
+      args: (range) => ({ ...NOTEBOOK, cells: [{ ...keptCell, ...range }] }),
+      saves: "cell",
+      keepsSaved: true,
+      keepsOmitted: true,
+    },
+    apply_global_variables: {
+      args: (range) => ({ variables: [], expected_revision: 0, ...range }),
+    },
+  }
+
+  it.each(timeRangeInputs)(
+    "%s takes only a time range that runs forward in UTC",
+    async (input) => {
+      const { args, saves, keepsSaved, keepsOmitted } = timeRangeCalls[input]
+      const [tool] = input.split(" ")
+      const mount = (timeRange: { from: string; to: string }) => {
+        const cells = [cell("c", "SELECT 1", { timeRange })]
+        const { state } = mountLive(1, cells, { settings: { timeRange } })
+        return {
+          send: async (range: { time_range?: unknown }) => {
+            await db.notebook_globals.clear()
+            return call(tool, args(range))
+          },
+          saved: () => ({
+            cell: cellById(state, "c")?.timeRange,
+            notebook: state.parts.settings.timeRange,
+          }),
+        }
+      }
+      // Given a cell and a notebook with a saved range
+      const hour = { from: "now-1h", to: "now" }
+      const both = { cell: hour, notebook: hour }
+      const { send, saved } = mount(hour)
+
+      // When a range ends before it starts, or as it starts, then it is refused
+      const reversed = { from: "now", to: "now-1h" }
+      for (const time_range of [
+        reversed,
+        { from: "now", to: "now-1d/d" },
+        { from: "now", to: "now" },
+        { from: "2025-09-12T09:00Z", to: "2025-09-12T10:00+02:00" },
+      ]) {
+        const { is_error, content } = await send({ time_range })
+        expect(is_error, JSON.stringify(time_range)).toBe(true)
+        expect(content).toContain("from before to in UTC")
+        expect(saved()).toEqual(both)
+        expect(await db.notebook_globals.count()).toBe(0)
+      }
+
+      // And an omitted one changes nothing where the tool allows that
+      if (keepsOmitted) {
+        expect((await send({})).is_error).toBeFalsy()
+        expect(saved()).toEqual(both)
+      }
+
+      // And a forward one is saved, a whole day too, and null clears it
+      for (const time_range of [
+        { from: "now-1d/d", to: "now-1d/d" },
+        { from: "2025-09-12T10:00+02:00", to: "2025-09-12T09:00Z" },
+        null,
+      ]) {
+        const { is_error, content } = await send({ time_range })
+        expect(is_error, content).toBeFalsy()
+        expect(saved()).toEqual({
+          ...both,
+          ...(saves && { [saves]: time_range ?? undefined }),
+        })
+      }
+
+      // And a saved range that ends before it starts stays when sent again
+      const old = mount(reversed)
+      const { is_error } = await old.send({ time_range: reversed })
+      expect(!is_error).toBe(keepsSaved === true)
+      expect(old.saved()).toEqual({ cell: reversed, notebook: reversed })
+    },
+  )
+
   it("set_cell_interactions stores a click binding", async () => {
     // Given
     const { state } = mountLive(1, [cell("c")])
@@ -1950,6 +2142,61 @@ describe("dispatchTool — dashboard tools", () => {
     })
     expect(parsed(result).note).toContain("@symbol")
   })
+
+  it.each(TIME_VARIABLE_NAMES)(
+    "retains a saved @%s click only while its local variable owns the name",
+    async (variable) => {
+      // Given a binding saved before time ranges reserved these names
+      const click = { variable, column: "amount" }
+      const variables = expressions({ [variable.toUpperCase()]: "1" })
+      const cells = [
+        cell("c", "SELECT 1 amount", { interactions: { click } }),
+        cell("sibling"),
+      ]
+      const { state } = mountLive(1, cells, { settings: { variables } })
+      const { interactions } = parsed(await call("get_cell", CELL))
+      const apply = (settings: object) =>
+        call("apply_notebook_state", {
+          ...NOTEBOOK,
+          cells: [
+            { id: "c", preserve_value: true, interactions },
+            { id: "sibling", preserve_value: true, name: "Summary" },
+          ],
+          ...settings,
+        })
+
+      // When the agent echoes the binding, then edits another cell
+      const single = await call("set_cell_interactions", {
+        ...CELL,
+        ...(interactions as object),
+      })
+      const bulk = await apply({})
+
+      // Then both saves retain it, but changing the mapping or its owner fails
+      expect(single.is_error, single.content).toBeFalsy()
+      expect(bulk.is_error, bulk.content).toBeFalsy()
+      expect(cellById(state, "sibling")?.name).toBe("Summary")
+      for (const refused of [
+        await call("set_cell_interactions", {
+          ...NOTEBOOK,
+          cell_id: "sibling",
+          click,
+        }),
+        await call("set_cell_interactions", {
+          ...CELL,
+          click: { ...click, column: "other" },
+        }),
+        await apply({ variables: [] }),
+        await apply({ time_range: { from: "now-1h", to: "now" } }),
+      ]) {
+        expect(refused.is_error).toBe(true)
+        expect(refused.content).toContain("declared by the notebook time range")
+      }
+      expect(cellById(state, "c")?.interactions).toEqual({ click })
+      expect(state.parts.settings.timeRange).toBeUndefined()
+      expect(state.parts.settings.variables).toEqual(variables)
+    },
+  )
 
   it.each(["individual tools", "bulk apply"])(
     "enforces chart click bindings through %s",

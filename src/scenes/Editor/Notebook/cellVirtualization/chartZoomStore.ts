@@ -17,7 +17,8 @@ import {
 //
 // A notebook with "Zoom time charts together" also holds one linked window:
 // the first x axis of its time charts shows it, unless the chart was zoomed
-// or reset on its own after it was set.
+// or reset on its own after it was set. Another time range takes it from the
+// charts that read the range.
 
 export type ZoomScope = { bufferId: number; cellId: string }
 
@@ -25,6 +26,8 @@ type Stamped = { state: ZoomState; seq: number }
 
 type CellZoom = {
   own: Map<AxisKey, Stamped>
+  // The cell has a time range or shift of its own, so it zooms alone.
+  ownTime?: boolean
   // The axes of the option last drawn, kept after the chart unmounts.
   axes?: ZoomAxes
   // Series the user hid in the legend.
@@ -41,7 +44,8 @@ type CellZoom = {
 export type ChartRoam = Record<string, { center?: unknown; zoom?: unknown }>
 
 const cells = new Map<string, CellZoom>()
-const linked = new Map<number, Stamped>()
+// Without `only`, every time chart shows it, one that is still to come too.
+const linked = new Map<number, Stamped & { only?: ReadonlySet<string> }>()
 const syncSettings = new Map<number, ChartSync>()
 const listeners = new Map<string, Set<() => void>>()
 let seq = 0
@@ -70,6 +74,14 @@ const notifyBuffer = (bufferId: number) => {
     if (inBuffer(key, bufferId)) notify(key)
 }
 
+const linkedFor = (scope: ZoomScope): Stamped | undefined => {
+  const link = linked.get(scope.bufferId)
+  const zoomsAlone = cells.get(keyOf(scope))?.ownTime
+  return zoomsAlone || link?.only?.has(scope.cellId) === false
+    ? undefined
+    : link
+}
+
 // The stamp that decides a control's state: its own, or the linked window
 // when that is newer and the chart is a time chart.
 const winning = (
@@ -78,8 +90,7 @@ const winning = (
   axes: ZoomAxes | undefined,
 ): { stamp?: Stamped; linked: boolean } => {
   const own = cells.get(keyOf(scope))?.own.get(key)
-  const link =
-    key === LINKED_AXIS && axes?.time ? linked.get(scope.bufferId) : undefined
+  const link = key === LINKED_AXIS && axes?.time ? linkedFor(scope) : undefined
   return link && (!own || link.seq > own.seq)
     ? { stamp: link, linked: true }
     : { stamp: own, linked: false }
@@ -131,18 +142,24 @@ export const setLinkedZoom = (bufferId: number, state: ZoomState) => {
 
 export const chartSyncOf = (bufferId: number) => syncSettings.get(bufferId)
 
+/** Whether a time chart of this cell zooms together with the others. */
+export const linksZoom = (scope: ZoomScope): boolean =>
+  chartSyncOf(scope.bufferId)?.zoom === true &&
+  !cells.get(keyOf(scope))?.ownTime
+
 export const setChartSync = (bufferId: number, sync: ChartSync | undefined) => {
   if (sync) syncSettings.set(bufferId, sync)
   else syncSettings.delete(bufferId)
-  const shared = linked.get(bufferId)
-  if (sync?.zoom || !shared) return
+  if (sync?.zoom || !linked.has(bufferId)) return
 
   // An offscreen cell keeps the same window when it remounts. A cell first
   // drawn after unlinking has no window to inherit.
   for (const [key, cell] of cells) {
     if (!inBuffer(key, bufferId) || !cell.axes?.time) continue
+    const shared = linkedFor({ bufferId, cellId: key.split(SEP)[1] })
     const local = cell.own.get(LINKED_AXIS)
-    if (!local || local.seq < shared.seq) cell.own.set(LINKED_AXIS, shared)
+    if (shared && (!local || local.seq < shared.seq))
+      cell.own.set(LINKED_AXIS, shared)
   }
   linked.delete(bufferId)
 }
@@ -164,9 +181,30 @@ export const resetChartZoom = (
     return
   }
   for (const key of keys) cell.own.set(key, { state: DEFAULT_ZOOM, seq: ++seq })
-  if (!localOnly && cell.axes?.time && chartSyncOf(scope.bufferId)?.zoom)
+  if (!localOnly && cell.axes?.time && linksZoom(scope))
     setLinkedZoom(scope.bufferId, DEFAULT_ZOOM)
   else notify(keyOf(scope))
+}
+
+/**
+ * Resets the charts of `moved`, which read another time range now: their
+ * windows were for the rows of the old one. The other cells of the notebook
+ * keep theirs, the linked window too. No other chart shows that one any more:
+ * not one of `moved` that is first drawn later, and not a new one.
+ */
+export const resetZoomsOfRange = (
+  bufferId: number,
+  moved: ReadonlySet<string>,
+  cellIds: string[],
+) => {
+  for (const cellId of moved)
+    resetChartZoom({ bufferId, cellId }, { localOnly: true })
+  const link = linked.get(bufferId)
+  if (!link) return
+  const only = cellIds.filter(
+    (cellId) => !moved.has(cellId) && linkedFor({ bufferId, cellId }),
+  )
+  linked.set(bufferId, { ...link, only: new Set(only) })
 }
 
 /**
@@ -186,6 +224,14 @@ export const resetOwnChartZoom = (scope: ZoomScope) => {
     return
   }
   for (const key of own) cell.own.set(key, { state: DEFAULT_ZOOM, seq: ++seq })
+  notify(keyOf(scope))
+}
+
+/** Records whether the chart's cell has a time range or shift of its own. */
+export const setChartOwnTime = (scope: ZoomScope, ownTime: boolean) => {
+  const cell = cellOf(scope)
+  if (cell.ownTime === ownTime) return
+  cell.ownTime = ownTime
   notify(keyOf(scope))
 }
 

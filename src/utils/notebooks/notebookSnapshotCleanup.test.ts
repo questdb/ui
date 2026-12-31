@@ -2,10 +2,7 @@ import { describe, expect, it, vi } from "vitest"
 import {
   dropSnapshotsAfterPersist,
   droppedSnapshotCellIds,
-  persistFailure,
 } from "./notebookSnapshotCleanup"
-import { NotebookToolError } from "./notebookToolError"
-import { notebookToolErrorResult } from "./notebookToolMessages"
 
 describe("dropSnapshotsAfterPersist", () => {
   it("drops the snapshots of deleted and discarded cells once the document write lands", async () => {
@@ -39,26 +36,5 @@ describe("dropSnapshotsAfterPersist", () => {
 
     // Then no snapshot is dropped and the failure does not escape
     expect(drop).not.toHaveBeenCalled()
-  })
-})
-
-describe("persistFailure", () => {
-  it("maps a failed write to the persist_failed tool error with its cause", () => {
-    // Given a storage write that failed on quota
-    const cause = new Error("QuotaExceededError")
-
-    // When the failure is mapped for the agent
-    const error = persistFailure(cause)
-
-    // Then the agent gets the typed code and the cause
-    expect(error).toBeInstanceOf(NotebookToolError)
-    expect(error.code).toBe("persist_failed")
-    expect(error.message).toContain("QuotaExceededError")
-    expect(
-      JSON.parse(notebookToolErrorResult(error, false).content),
-    ).toMatchObject({
-      error_code: "persist_failed",
-      message: "The notebook change could not be saved to local storage.",
-    })
   })
 })

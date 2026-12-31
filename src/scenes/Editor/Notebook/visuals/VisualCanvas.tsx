@@ -58,7 +58,7 @@ type Props = {
   statementErrors?: (string | null)[]
   formats: ColumnFormats
   interactions: CellInteractions | undefined
-  clickVariableValue?: string
+  clickVariableValues?: readonly string[]
   queriesKey?: string
   setVariables: SetVariables
   live: boolean
@@ -79,7 +79,7 @@ export const VisualCanvas = ({
   statementErrors,
   formats,
   interactions,
-  clickVariableValue,
+  clickVariableValues,
   queriesKey,
   setVariables,
   live,
@@ -156,7 +156,7 @@ export const VisualCanvas = ({
             visual={visual}
             formats={formats}
             queriesKey={queriesKey}
-            selectedValue={click ? clickVariableValue : undefined}
+            selectedValues={click ? clickVariableValues : undefined}
             pickLiteral={pickable}
             onSelect={select}
           />

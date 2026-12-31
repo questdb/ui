@@ -11,7 +11,7 @@ import {
 import { CellOverlayPortal } from "./CellOverlayContext"
 import {
   CODE_EDITOR_FRAME,
-  MONACO_OPEN_WIDGET,
+  escapeCodeEditor,
   tabPastCodeEditor,
 } from "../CellChart/codeEditorKeys"
 
@@ -174,7 +174,7 @@ export const SettingsDrawerShell: React.FC<Props> = (props) => {
   const [wasOpen, setWasOpen] = useState(open)
   const [still, setStill] = useState(open && appearInPlace)
   // A closing drawer stays mounted until its slide-out ends. Reduced motion
-  // drops it at once, as before.
+  // drops it at once.
   if (open !== wasOpen) {
     setWasOpen(open)
     setExiting(!open && !prefersReducedMotion())
@@ -287,16 +287,8 @@ export const SettingsDrawerShell: React.FC<Props> = (props) => {
       if (dialog && dialog !== panelRef.current) return
       // In a code editor, Escape first closes the editor's own widgets
       // (suggestions, find), then leaves the editor; the next one dismisses.
-      const editor =
-        e.target instanceof Element ? e.target.closest(".monaco-editor") : null
-      if (editor?.querySelector(MONACO_OPEN_WIDGET)) return
-      const frame = editor?.closest<HTMLElement>(CODE_EDITOR_FRAME)
-      if (frame && panelRef.current?.contains(frame)) {
-        frame.focus()
-        e.preventDefault()
-        e.stopImmediatePropagation()
+      if (escapeCodeEditor(e, target?.closest<HTMLElement>(CODE_EDITOR_FRAME)))
         return
-      }
       claimEscape(e)
       onDismiss("escape")
     }

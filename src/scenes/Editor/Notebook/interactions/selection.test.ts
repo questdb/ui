@@ -1,4 +1,7 @@
 import { describe, expect, it } from "vitest"
+import { createListVariable } from "../variables/variableDrafts"
+import { normalizeQueryOptions } from "../variables/options/normalizeQueryOptions"
+import { isLiteralListSelection } from "../variables/queryChecks"
 import {
   boundColumnProblem,
   mergePicks,
@@ -131,6 +134,86 @@ describe("pickLiteral", () => {
       ])
       // Then the variable expression retains its element type and dimensionality
       expect(picked).toBe(literal)
+    },
+  )
+
+  // Values as QuestDB sends them, and the literals that it finds them by with
+  // `=`, both read from a server.
+  it.each([
+    ["BOOLEAN", false, "false"],
+    ["BYTE", -128, "-128"],
+    ["SHORT", 32767, "32767"],
+    ["INT", -2147483647, "-2147483647"],
+    ["LONG", "9007199254740993", "9007199254740993"],
+    ["FLOAT", 0.1, "0.1f"],
+    ["FLOAT", -1.5e-7, "-1.5e-7f"],
+    ["FLOAT", 3.4e38, "3.4e+38f"],
+    ["DOUBLE", 0.1, "0.1"],
+    ["DOUBLE", -1e300, "-1e+300"],
+    ["DOUBLE", -2.5e19, "-2.5e+19"],
+    ["DOUBLE", 0.000001234567890123456, "0.000001234567890123456"],
+    ["DECIMAL(10,2)", "-0.01", "-0.01m"],
+    ["CHAR", "'", "''''"],
+    ["CHAR", "", "null"],
+    ["STRING", "", "''"],
+    ["VARCHAR", "O'Hara", "'O''Hara'"],
+    ["SYMBOL", "42", "'42'"],
+    ["DATE", "2026-01-01T00:00:00.123Z", "'2026-01-01T00:00:00.123Z'"],
+    [
+      "TIMESTAMP",
+      "2026-01-01T09:00:00.123456Z",
+      "'2026-01-01T09:00:00.123456Z'",
+    ],
+    [
+      "TIMESTAMP_NS",
+      "2026-01-01T09:00:00.123456789Z",
+      "'2026-01-01T09:00:00.123456789Z'",
+    ],
+    [
+      "UUID",
+      "a0eebc99-9c0b-4ef8-bb6d-6bb9bd380a11",
+      "'a0eebc99-9c0b-4ef8-bb6d-6bb9bd380a11'",
+    ],
+    ["IPv4", "10.0.0.1", "'10.0.0.1'"],
+    ["LONG256", "0x1234567890abcdef", "'0x1234567890abcdef'"],
+    ["LONG256", "", "null"],
+    ["GEOHASH(4c)", "u33d", "'u33d'"],
+    ["GEOHASH(7b)", "0101010", "##0101010"],
+    ["ARRAY", [0.1, null], "ARRAY[0.1,null]::double[]"],
+    ["ARRAY", [2.5e19, -2.5e19], "ARRAY[2.5e+19,-2.5e+19]::double[]"],
+    ["ARRAY", null, "null::double[]"],
+  ])(
+    "writes the %s %j as %s, for a click and in a list",
+    async (type, value, literal) => {
+      // Given a column of the type
+      const columns = [{ name: "v", type, ...(type === "ARRAY" && { dim: 1 }) }]
+      const list = {
+        ...createListVariable("v"),
+        source: { type: "query" as const, query: "SELECT v FROM t" },
+      }
+
+      // When a click selects the value, and a list has it
+      const picked = pickLiteral(pickOf(0, [0], 0), undefined, [
+        { columns, rows: [[value]] },
+      ])
+      const listed = await normalizeQueryOptions(
+        { columns, rows: [[value]], truncated: false },
+        list,
+        new AbortController().signal,
+      )
+
+      // Then both write the same, but a list leaves a NULL out
+      expect(picked).toBe(literal)
+      expect(listed).toMatchObject({
+        options: literal.startsWith("null") ? [] : [{ value: literal }],
+      })
+      // And only an array, which has a cast, is checked before it is used. The
+      // server skips these spaces around a literal, and no other one.
+      const isLiteral = (value: string) =>
+        isLiteralListSelection([{ value, label: "" }])
+      expect(isLiteral(literal)).toBe(type !== "ARRAY")
+      expect(isLiteral(` \t\r\n${literal}\n\r\t `)).toBe(type !== "ARRAY")
+      expect(isLiteral(`${literal}\u00a0`)).toBe(false)
     },
   )
 

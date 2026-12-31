@@ -1,3 +1,4 @@
+import { expressions } from "../test/variables"
 import { describe, expect, it } from "vitest"
 import {
   NOTEBOOK_FORMAT_VERSION,
@@ -172,7 +173,7 @@ describe("sanitizers", () => {
     // Given a dashboard saved with click and drag bindings
     const click = { variable: "desk" }
     const brush = { from: "start", to: "end" }
-    const variables = [{ name: "start", value: "now()" }]
+    const variables = expressions({ start: "now()" })
     const cells = [
       {
         id: "both",

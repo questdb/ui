@@ -1,4 +1,7 @@
-import { SERIES_COLOR_ROLES } from "../../scenes/Editor/Notebook/CellChart/chartTypes"
+import {
+  CANDLE_ROLES,
+  SERIES_COLOR_ROLES,
+} from "../../scenes/Editor/Notebook/CellChart/chartTypes"
 import type {
   ChartConfig,
   ChartType,
@@ -29,6 +32,7 @@ export type ToolQueryChart = {
   type: ChartType
   y_columns?: string[] | null
   ohlc?: { open: string; high: string; low: string; close: string } | null
+  volume?: string | null
   partition_by_column?: string | null
   axis?: "left" | "right" | null
   enabled?: boolean | null
@@ -105,6 +109,7 @@ export type ToolValueAxis = {
 export const mapQueryChart = (q: ToolQueryChart): QueryChart => {
   const out: QueryChart = { type: q.type, yColumns: q.y_columns ?? [] }
   if (q.ohlc) out.ohlc = q.ohlc
+  if (q.volume) out.volume = q.volume
   if (q.partition_by_column) out.partitionByColumn = q.partition_by_column
   if (q.axis) out.axis = q.axis
   if (q.enabled === false) out.enabled = false
@@ -170,3 +175,22 @@ export const mapValueAxis = (axis: ToolValueAxis): ValueAxisConfig => {
   if (axis.max != null) out.max = axis.max
   return out
 }
+
+// A client that does not know the volume field leaves it out: keep the saved
+// volume pane of a candlestick query that still draws the same prices.
+export const withSavedVolumes = (
+  queries: ChartConfig["queries"],
+  wires: (ToolQueryChart | null)[] | null | undefined,
+  saved: ChartConfig | undefined,
+): ChartConfig["queries"] =>
+  queries.map((query, index) => {
+    const wire = wires?.[index]
+    const before = saved?.queries?.[index]
+    const keeps =
+      wire?.volume === undefined &&
+      before?.volume !== undefined &&
+      query?.type === "candlestick" &&
+      before.type === "candlestick" &&
+      CANDLE_ROLES.every((role) => query.ohlc?.[role] === before.ohlc?.[role])
+    return keeps ? { ...query, volume: before.volume } : query
+  })

@@ -5,7 +5,7 @@ import {
   queryHook,
 } from "../../../src/test/component"
 import React, { useMemo, useState } from "react"
-import { act, fireEvent, screen } from "@testing-library/react"
+import { act, fireEvent, screen, waitFor } from "@testing-library/react"
 import { beforeEach, describe, expect, it, vi } from "vitest"
 import { Button } from "../../../src/components/Button"
 import { toast } from "../../../src/components/Toast"
@@ -19,6 +19,27 @@ import {
 } from "../../../src/scenes/Editor/Notebook/settingsDrawer/CellOverlayContext"
 import { useSettingsDrawerSession } from "../../../src/scenes/Editor/Notebook/settingsDrawer/useSettingsDrawerSession"
 import { highlightSettingsSessions } from "../../../src/scenes/Editor/Notebook/settingsDrawer/settingsDrawerSessions"
+import { CellTimeDialog } from "../../../src/scenes/Editor/Notebook/cells/time/CellTimeDialog"
+import { NotebookProvider } from "../../../src/scenes/Editor/Notebook/NotebookProvider"
+import { useNotebookState } from "../../../src/test/notebookState"
+import { renderWithRedux } from "../../../src/test/renderWithRedux"
+import { dispatchTool } from "../../../src/utils/tools/dispatch"
+import { bufferStore, type Buffer } from "../../../src/store/buffers"
+import { seedNotebookBuffer } from "./support/seedNotebookBuffer"
+
+const { updateBuffer } = vi.hoisted(() => ({
+  updateBuffer: (id: number, patch: Partial<Buffer>) =>
+    bufferStore.update(id, patch),
+}))
+vi.mock("../../../src/providers/EditorProvider", () => ({
+  useEditor: () => ({
+    updateBuffer,
+    takeNotebookBatch: () => undefined,
+  }),
+}))
+vi.mock("../../../src/modules/ConsoleEventTracker", () => ({
+  trackEvent: vi.fn(),
+}))
 
 const cellId = "review-cell"
 const noOp = () => undefined
@@ -133,4 +154,80 @@ describe("highlight drawer session integration", () => {
     editRule()
     expect(screen.getByLabelText("Value")).toHaveValue(100)
   })
+})
+
+describe("cell time dialog session integration", () => {
+  const CellTime = () => {
+    const [open, setOpen] = useState(false)
+    const [cell] = useNotebookState().cells
+    return (
+      <>
+        <Button onClick={() => setOpen(true)}>Open cell time</Button>
+        <output>{JSON.stringify([cell.timeRange, cell.timeShift])}</output>
+        {open && <CellTimeDialog cell={cell} onClose={() => setOpen(false)} />}
+      </>
+    )
+  }
+  const openWithShift = () => {
+    fireEvent.click(screen.getByText("Open cell time"))
+    fireEvent.click(screen.getByRole("button", { name: "-1d" }))
+  }
+
+  it.each([
+    { action: "Apply", saves: [{ from: "now-6h", to: "now" }, "-1d"] },
+    { action: "Clear", saves: [null, null] },
+  ])(
+    "closes before $action can overwrite a range saved while it was open",
+    async ({ action, saves }) => {
+      // Given a shift picked in the dialog of a cell on the last hour
+      const notification = vi.spyOn(toast, "info")
+      const hour = { from: "now-1h", to: "now" }
+      const six = { from: "now-6h", to: "now" }
+      const cells = [
+        { id: cellId, position: 0, value: "SELECT 1", timeRange: hour },
+      ]
+      await seedNotebookBuffer(9720, { cells })
+      renderWithRedux(
+        <NotebookProvider bufferId={9720} initialState={{ cells }}>
+          <CellTime />
+        </NotebookProvider>,
+      )
+      const agentSaves = (time_range: typeof hour) =>
+        act(() =>
+          dispatchTool(
+            "set_cell_time_range",
+            { buffer_id: 9720, cell_id: cellId, time_range },
+            {} as Parameters<typeof dispatchTool>[2],
+            noOp,
+            { grantSchemaAccess: true, read: true, write: true },
+            (query) => Promise.resolve({ query, columns: [], timestamp: -1 }),
+          ),
+        )
+      openWithShift()
+
+      // When an agent saves the range it already has, the draft stays
+      expect((await agentSaves(hour)).is_error).toBeFalsy()
+      expect(screen.getByPlaceholderText("-1d")).toHaveValue("-1d")
+      expect(notification).not.toHaveBeenCalled()
+
+      // And when it saves another one, the dialog closes and says why
+      expect((await agentSaves(six)).is_error).toBeFalsy()
+      expect(screen.queryByRole("dialog")).toBeNull()
+      expect(notification).toHaveBeenCalledTimes(1)
+      expect(screen.getByRole("status")).toHaveTextContent(
+        JSON.stringify([six, null]),
+      )
+
+      // Then the reopened dialog acts on that range, without another notice
+      openWithShift()
+      const button = screen.getByRole("button", { name: action })
+      await waitFor(() => expect(button).toBeEnabled())
+      fireEvent.click(button)
+      await waitFor(() => expect(screen.queryByRole("dialog")).toBeNull())
+      expect(screen.getByRole("status")).toHaveTextContent(
+        JSON.stringify(saves),
+      )
+      expect(notification).toHaveBeenCalledTimes(1)
+    },
+  )
 })

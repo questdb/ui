@@ -14,6 +14,21 @@ const groups = new Map<number, Set<Member>>()
 // Set while this module drives charts, so their events are not echoed back.
 let driving = false
 
+type GridRect = { y?: unknown; height?: unknown }
+
+type GridModel = {
+  coordinateSystem?: { getRect?: () => GridRect | undefined }
+}
+
+type AxisModel = {
+  getCoordSysModel?: () => GridModel | undefined
+}
+
+type SyncModel = {
+  getComponent(type: "xAxis", index: number): AxisModel | undefined
+  getComponent(type: "grid", index: number): GridModel | undefined
+}
+
 const xToPixel = (instance: EChartsType, value: number): number | null => {
   try {
     const px = instance.convertToPixel({ xAxisIndex: 0 }, value)
@@ -21,6 +36,25 @@ const xToPixel = (instance: EChartsType, value: number): number | null => {
   } catch {
     return null
   }
+}
+
+const primaryGridMidpointY = (instance: EChartsType): number => {
+  const model = (
+    instance as unknown as { getModel?: () => SyncModel | undefined }
+  ).getModel?.()
+  const grid =
+    model?.getComponent("xAxis", 0)?.getCoordSysModel?.() ??
+    model?.getComponent("grid", 0)
+  const rect = grid?.coordinateSystem?.getRect?.()
+  if (
+    typeof rect?.y === "number" &&
+    typeof rect.height === "number" &&
+    Number.isFinite(rect.y) &&
+    Number.isFinite(rect.height)
+  ) {
+    return rect.y + rect.height / 2
+  }
+  return instance.getHeight() / 2
 }
 
 const others = (bufferId: number, source: EChartsType) =>
@@ -45,7 +79,7 @@ const showTime = (bufferId: number, source: EChartsType, value: number) => {
       if (!isTimeChart(instance)) continue
       const x = xToPixel(instance, value)
       if (x === null) continue
-      const y = instance.getHeight() / 2
+      const y = primaryGridMidpointY(instance)
       if (sync.crosshair === "tooltip") {
         instance.dispatchAction({ type: "showTip", x, y })
       } else {

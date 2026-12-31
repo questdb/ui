@@ -7,6 +7,10 @@ import {
   validateBufferItem,
 } from "../../../src/scenes/Editor/Monaco/importTabs"
 
+// Imports a tab into a console without globals.
+const importBuffer = (item: Record<string, unknown>) =>
+  sanitizeBuffer(item, []).buffer
+
 vi.mock("../../../src/scenes/Editor/Monaco", () => ({
   LINE_NUMBER_HARD_LIMIT: 99999,
 }))
@@ -88,7 +92,7 @@ it("round-trips a Gauge and Bullet through the notebook export and import format
     }
     const [buffer] = exported.data.data[0].rows
     expect(validateBufferItem(buffer)).toBe(true)
-    const imported = sanitizeBuffer(buffer)
+    const imported = importBuffer(buffer)
 
     // Then both base hues and the original formats survive as separate fields
     expect(

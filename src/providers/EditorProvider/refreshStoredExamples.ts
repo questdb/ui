@@ -1,5 +1,9 @@
 import type { Buffer } from "../../store/buffers"
 import { db } from "../../store/db"
+import {
+  deleteAllStoredOptions,
+  notebookOptionsOwner,
+} from "../../store/notebookOptions"
 import { deleteNotebookSnapshots } from "../../store/notebookResults"
 import { fetchExampleDashboard } from "../../utils/examples/exampleDashboards"
 import { notebookExampleDefinitionChanged } from "../../utils/examples/examplePersonalization"
@@ -59,35 +63,42 @@ export const refreshStoredDashboard = async (
             await import("../../utils/monitoring/dashboard")
           ).rebuildMonitoringDashboard(source.monitoring, originalView)
     return await enqueueBufferTask(id, () =>
-      db.transaction("rw", db.buffers, db.notebook_results, async () => {
-        const current = await db.buffers.get(id)
-        const view = current?.notebookViewState
-        if (
-          !current ||
-          !view ||
-          !matches(current) ||
-          getBufferActionSeq(id) !== actionSeq ||
-          getController(id) ||
-          current.label !== before.label ||
-          notebookExampleDefinitionChanged(originalView, view)
-        )
-          return { buffer: current }
-        if (
-          current.label === label &&
-          !notebookExampleDefinitionChanged(view, definition)
-        )
-          return { buffer: current }
-        const patch = {
-          label,
-          notebookViewState: {
-            ...definition,
-            fullscreen: view.fullscreen,
-          },
-        }
-        await db.buffers.update(id, patch)
-        await deleteNotebookSnapshots(id)
-        return { buffer: { ...current, ...patch }, updated: true }
-      }),
+      db.transaction(
+        "rw",
+        db.buffers,
+        db.notebook_results,
+        db.notebook_options,
+        async () => {
+          const current = await db.buffers.get(id)
+          const view = current?.notebookViewState
+          if (
+            !current ||
+            !view ||
+            !matches(current) ||
+            getBufferActionSeq(id) !== actionSeq ||
+            getController(id) ||
+            current.label !== before.label ||
+            notebookExampleDefinitionChanged(originalView, view)
+          )
+            return { buffer: current }
+          if (
+            current.label === label &&
+            !notebookExampleDefinitionChanged(view, definition)
+          )
+            return { buffer: current }
+          const patch = {
+            label,
+            notebookViewState: {
+              ...definition,
+              fullscreen: view.fullscreen,
+            },
+          }
+          await db.buffers.update(id, patch)
+          await deleteNotebookSnapshots(id)
+          await deleteAllStoredOptions(notebookOptionsOwner(id))
+          return { buffer: { ...current, ...patch }, updated: true }
+        },
+      ),
     )
   } catch (error) {
     console.warn("Could not refresh dashboard:", error)

@@ -1,3 +1,4 @@
+import { heldValues } from "../../scenes/Editor/Notebook/variables/variableSelection"
 import { describe, expect, it } from "vitest"
 import {
   buildMonitoringDashboard,
@@ -83,8 +84,10 @@ describe("monitoring templates", () => {
       },
     })
     expect(
-      view.settings?.variables?.find((v) => v.name === "window_minutes")?.value,
-    ).toBe("360")
+      heldValues(
+        view.settings?.variables?.find((v) => v.name === "window_minutes"),
+      ),
+    ).toEqual(["360"])
     expect(
       monitoringWindowMinutes({
         refresh_type: "immediate",
@@ -181,8 +184,9 @@ describe("monitoring templates", () => {
           : undefined,
       })
       const window = Number(
-        view.settings?.variables?.find((v) => v.name === "window_minutes")
-          ?.value,
+        heldValues(
+          view.settings?.variables?.find((v) => v.name === "window_minutes"),
+        )[0],
       )
       expect(window).toBeLessThanOrEqual(MONITORING_MAX_WINDOW_MINUTES)
       const charts = view.cells.filter((c) => c.value.includes("SAMPLE BY"))
@@ -313,7 +317,14 @@ describe("monitoring dashboard customization", () => {
         grid(v).bottomHeight = 444
       },
     ],
-    ["variables", (v) => (v.settings!.variables![0].value = "60")],
+    [
+      "variables",
+      (v) =>
+        Object.assign(v.settings!.variables![0], {
+          kind: "expression",
+          value: "60",
+        }),
+    ],
     ["notebook auto-refresh", (v) => (v.settings!.autoRefreshDefault = "30s")],
     ["layout mode", (v) => (v.settings!.layoutMode = "list")],
     ["a panel's column", (v) => (layoutOf(v)[0].x += 1)],
