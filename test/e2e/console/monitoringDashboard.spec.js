@@ -9,6 +9,10 @@
 // server still compiles those statements; with it, the spec checks that the
 // real table still has that schema.
 
+// These tests stub or inspect `/exec` requests, which carry the console's SQL
+// only over HTTP.
+Cypress.expose("sqlTransport", "http")
+
 const TABLE = "btc_trades"
 const MATVIEW = "btc_trades_mv"
 const MATVIEW_TELEMETRY = "sys.telemetry_mat_view"
@@ -218,6 +222,13 @@ describe("monitoring dashboards on a real server", () => {
           statements.some(({ sql }) => sql.includes("sys.telemetry_wal")),
           "history panels",
         ).to.be.true
+        // A view's refresh panels need telemetry_config to report telemetry
+        // as enabled.
+        if (kind === "matview")
+          expect(
+            statements.some(({ sql }) => sql.includes(MATVIEW_TELEMETRY)),
+            "refresh history panels",
+          ).to.be.true
 
         for (const { cell, sql, variables } of statements) {
           expect(variables, `${cell} variables`).to.match(

@@ -3,6 +3,10 @@
 const { ctrlOrCmd } = require("../utils")
 const { seedConsoleStorage } = require("../utils/consoleStorage")
 
+// These tests stub and count `/exec` requests, which carry the console's SQL
+// only over HTTP. Over QWP, the stubbed SQL would run on the server.
+Cypress.expose("sqlTransport", "http")
+
 // Rows start mid-day, not at the epoch: ECharts 5 takes seconds to lay out a
 // bar time axis whose first second-spaced point sits on a year boundary.
 const START = Date.UTC(2026, 2, 15, 12, 30)

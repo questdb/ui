@@ -10,6 +10,8 @@ const loadChartConsole = (count, valueColumn) => {
     { name: "ts", type: "TIMESTAMP" },
     { name: valueColumn, type: "LONG" },
   ]
+  // The `/exec` stub below sees the console's SQL only over HTTP, not QWP.
+  cy.useSqlOverHttp()
   cy.intercept("GET", "**/settings", {
     config: {
       "release.type": "OSS",

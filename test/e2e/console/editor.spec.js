@@ -13,6 +13,10 @@ const { ctrlOrCmd } = require("../utils")
 const { createNotebookBuffer } = require("../utils/editorBuffers")
 const { seedConsoleStorage } = require("../utils/consoleStorage")
 
+// These tests stub or inspect `/exec` requests, which carry the console's SQL
+// only over HTTP.
+Cypress.expose("sqlTransport", "http")
+
 const loadEditorWithQuery = (value) =>
   cy.loadConsoleWithAuth(false, {}, { buffers: [{ value }] })
 

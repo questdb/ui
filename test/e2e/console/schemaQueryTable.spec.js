@@ -300,6 +300,7 @@ describe("schema tree: Query action", () => {
 
   for (const existing of [false, true]) {
     it(`preserves a running script when Query targets ${existing ? "an existing" : "a new"} notebook`, () => {
+      cy.useSqlOverHttp()
       // Given a script with its first statement pending
       cy.intercept("GET", "**/assets/console-configuration.json", {
         ctaBanner: false,

@@ -1823,6 +1823,13 @@ __metadata:
   languageName: node
   linkType: hard
 
+"@questdb/browser-client@file:./vendor/questdb-browser-client-5.1.0-qwp-v3.bc28f8d.tgz::locator=%40questdb%2Fweb-console%40workspace%3A.":
+  version: 5.1.0-qwp-v3.bc28f8d
+  resolution: "@questdb/browser-client@file:./vendor/questdb-browser-client-5.1.0-qwp-v3.bc28f8d.tgz#./vendor/questdb-browser-client-5.1.0-qwp-v3.bc28f8d.tgz::hash=229a8f&locator=%40questdb%2Fweb-console%40workspace%3A."
+  checksum: 10/4111d47052fac592947a852c30ece57a5b13b256e068fea3db809c32d5616844d0234e335a89a68ae4552ebd303071837b12f08498e9a8822cb75ad69a1b2ecc
+  languageName: node
+  linkType: hard
+
 "@questdb/sql-parser@npm:0.1.22":
   version: 0.1.22
   resolution: "@questdb/sql-parser@npm:0.1.22"
@@ -1852,6 +1859,7 @@ __metadata:
     "@monaco-editor/react": "npm:^4.7.0"
     "@phosphor-icons/react": "npm:^2.1.10"
     "@popperjs/core": "npm:2.4.2"
+    "@questdb/browser-client": "file:./vendor/questdb-browser-client-5.1.0-qwp-v3.bc28f8d.tgz"
     "@questdb/sql-parser": "npm:0.1.22"
     "@radix-ui/react-alert-dialog": "npm:^1.1.15"
     "@radix-ui/react-context-menu": "npm:^2.2.16"

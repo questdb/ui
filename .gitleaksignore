@@ -20,3 +20,4 @@ test/e2e/enterprise/oidc.spec.js:generic-api-key:313
 test/e2e/enterprise/oidc.spec.js:generic-api-key:356
 test/e2e/enterprise/oidc.spec.js:generic-api-key:357
 test/e2e/enterprise/oidc.spec.js:generic-api-key:358
+ebb66569d3ba26ec715eee86c9618599dbff90dd:test/e2e/enterprise/oidc.spec.js:generic-api-key:343

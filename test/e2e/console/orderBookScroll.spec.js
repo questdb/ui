@@ -1,5 +1,9 @@
 /// <reference types="cypress" />
 
+// The test stubs the `/exec` answers of a refreshing order book, which carry
+// the console's SQL only over HTTP.
+Cypress.expose("sqlTransport", "http")
+
 describe("order book scrolling", () => {
   it("centres the spread through depth changes until the user scrolls away", () => {
     // Given a refreshing book with 40 levels on each side

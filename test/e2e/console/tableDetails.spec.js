@@ -294,6 +294,7 @@ describe("TableDetailsDrawer", () => {
     })
 
     beforeEach(() => {
+      cy.useSqlOverHttp()
       cy.loadConsoleWithAuth()
       cy.refreshSchema()
       cy.collapseTables()
@@ -580,6 +581,7 @@ describe("TableDetailsDrawer", () => {
     })
 
     it("should trigger AI chat when clicking Ask AI on error banner", () => {
+      cy.useSqlOverHttp()
       cy.loadConsoleWithAuth(
         false,
         getOpenAIPermissionedSettings({ read: true, write: false }),
@@ -624,6 +626,7 @@ describe("TableDetailsDrawer", () => {
     })
 
     it("explains the selected table schema and returns to the same table", () => {
+      cy.useSqlOverHttp()
       cy.loadConsoleWithAuth(false, getOpenAIConfiguredSettings())
       cy.expandTables()
       let ddl
