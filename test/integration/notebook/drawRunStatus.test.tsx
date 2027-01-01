@@ -376,10 +376,13 @@ describe("draw cell last_run_status", () => {
 
     // When the candlestick scrolls far off screen and its chart is released
     await setBands([ids.step], [ids.step])
-    await new Promise((r) => setTimeout(r, 300))
 
     // Then scrolling changes only whether its chart is loaded
-    expect((await readCells()).candle).toEqual({ status: "none" })
+    await waitFor(
+      async () =>
+        expect((await readCells()).candle).toEqual({ status: "none" }),
+      { timeout: 5000 },
+    )
   }, 30000)
 
   it("reports a chart that failed to load as a refresh error, not as a failed run", async () => {
