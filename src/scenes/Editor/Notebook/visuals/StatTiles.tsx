@@ -521,7 +521,8 @@ type Props = {
   visual: VisualConfig
   formats: ColumnFormats
   queriesKey?: string
-  selectedValue?: string
+  // The SQL values the click's variable holds.
+  selectedValues?: readonly string[]
   // What a click on a tile writes (undefined: nothing), and the click.
   pickLiteral?: (pick: Pick) => string | undefined
   onSelect?: (pick: Pick) => void
@@ -532,7 +533,7 @@ export const StatTiles = ({
   visual,
   formats,
   queriesKey,
-  selectedValue,
+  selectedValues,
   pickLiteral,
   onSelect,
 }: Props) => {
@@ -577,7 +578,10 @@ export const StatTiles = ({
             onSelect && literal !== undefined
               ? () => onSelect(tile.pick)
               : undefined
-          const selected = activate !== undefined && literal === selectedValue
+          const selected =
+            activate !== undefined &&
+            literal !== undefined &&
+            selectedValues?.includes(literal) === true
           return (
             <TileRoot
               as={activate ? "button" : "div"}

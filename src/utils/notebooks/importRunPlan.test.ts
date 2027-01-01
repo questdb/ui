@@ -1,3 +1,4 @@
+import { expressions } from "../../test/variables"
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest"
 import {
   cellsShowingResults,
@@ -7,12 +8,7 @@ import {
   planImportRuns,
 } from "./importRunPlan"
 import { clearStatementClassCache } from "../tools/permissions"
-import type {
-  CellMode,
-  CellType,
-  NotebookCell,
-  NotebookVariable,
-} from "../../store/notebook"
+import type { CellMode, CellType, NotebookCell } from "../../store/notebook"
 import type { RunStatus } from "../ai/runStatus"
 import type { ValidateQueryResult } from "../questdb/types"
 
@@ -153,7 +149,7 @@ describe("planImportRuns", () => {
         cell("e", "   "),
       ],
       ["a", "b", "c", "e"],
-      validate,
+      () => validate,
     )
     expect(plan).toEqual(["a"])
   })
@@ -163,7 +159,7 @@ describe("planImportRuns", () => {
     const plan = await planImportRuns(
       [cell("a", "select 1; selec 2;")],
       ["a"],
-      (sql) =>
+      () => (sql) =>
         /^\s*selec\s/i.test(sql)
           ? Promise.resolve({
               error: "Invalid column",
@@ -181,7 +177,7 @@ describe("planImportRuns", () => {
     const plan = await planImportRuns(
       [cell("a", "select 1;"), cell("b", "select 2; select 3;")],
       ["a", "b"],
-      () => Promise.reject(new Error("offline")),
+      () => () => Promise.reject(new Error("offline")),
     )
     // Then no cell runs
     expect(plan).toEqual([])
@@ -192,7 +188,7 @@ describe("planImportedNotebookRuns", () => {
   it("checks each notebook with its own variables and asks for runs only where a cell runs", async () => {
     // Given two imported notebooks with their own variables, the second with
     // a write only
-    const checkedWith: Array<NotebookVariable[] | undefined> = []
+    const checkedWith: unknown[] = []
     const notebooks = [
       {
         bufferId: 11,
@@ -201,7 +197,7 @@ describe("planImportedNotebookRuns", () => {
             cell("a", "select 1;"),
             cell("b", "insert into t values(1);"),
           ],
-          settings: { variables: [{ name: "x", value: "1" }] },
+          settings: { variables: expressions({ x: "1" }) },
         },
         candidateIds: ["a", "b"],
       },
@@ -213,15 +209,23 @@ describe("planImportedNotebookRuns", () => {
     ]
 
     // When the import plans them
-    const plan = await planImportedNotebookRuns(notebooks, (variables) => {
-      checkedWith.push(variables)
-      return validate
-    })
+    const plan = await planImportedNotebookRuns(
+      notebooks,
+      ({ bufferId, view }) =>
+        ({ id }) => {
+          checkedWith.push([bufferId, id, view.settings?.variables])
+          return validate
+        },
+    )
 
     // Then the first asks for its read-only cell, the second for nothing,
     // and both writes are held
     expect(plan).toEqual([{ bufferId: 11, cellIds: ["a"] }])
-    expect(checkedWith).toEqual([[{ name: "x", value: "1" }], undefined])
+    expect(checkedWith).toEqual([
+      [11, "a", expressions({ x: "1" })],
+      [11, "b", expressions({ x: "1" })],
+      [12, "c", undefined],
+    ])
   })
 })
 
@@ -246,7 +250,10 @@ describe("the import's check of the cells", () => {
 
     // When the import plans them, and the server answers the latest request
     // first, one at a time
-    const planning = planImportedNotebookRuns(notebooks, () => server.validate)
+    const planning = planImportedNotebookRuns(
+      notebooks,
+      () => () => server.validate,
+    )
 
     // Then more than one request is sent at once, and never more than the
     // bound: each answer lets the next cell's request go
@@ -284,7 +291,7 @@ describe("the import's check of the cells", () => {
     let plan: unknown
     void planImportedNotebookRuns(
       [importedNotebook(1, cells)],
-      () => server.validate,
+      () => () => server.validate,
     ).then((planned) => {
       plan = planned
     })
@@ -356,7 +363,7 @@ describe("the import's check of the cells", () => {
       const server = heldServer()
       const planning = planImportedNotebookRuns(
         [importedNotebook(1, [cell("c", sql)])],
-        () => server.validate,
+        () => () => server.validate,
       )
 
       // When the server responds so to its check, and the deadline passes

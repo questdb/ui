@@ -1,5 +1,12 @@
 import { checkCustomOption } from "../../scenes/Editor/Notebook/customChart/prepareCustomOption"
 import { getQueriesFromText } from "../../scenes/Editor/Monaco/utils"
+import {
+  chartFetchTimes,
+  oldestPlottedFetchTime,
+  resolveDraw,
+  toChartResult,
+} from "../../scenes/Editor/Notebook/DrawCanvas/drawCanvasUtils"
+import { presetDraw } from "../../scenes/Editor/Notebook/DrawCanvas/presetOutcome"
 import { lightColors } from "../../theme"
 import { readNotice, readResult } from "../tools/agentReadPolicy"
 import {
@@ -21,11 +28,18 @@ import type {
   NotebookCell,
   NotebookMode,
   NotebookSettings,
-  NotebookVariable,
+  DeclareEntry,
+  TimeRange,
 } from "../../store/notebook"
 import type { UserActionDigest } from "../../providers/AIConversationProvider/types"
 import type { WorkspaceInfo } from "./executeAIFlow"
-import { normalizeVariables } from "../../scenes/Editor/Notebook/declareUtils"
+import { normalizeVariables } from "../../scenes/Editor/Notebook/variables/normalizeVariables"
+import {
+  fetchedValuesEntry,
+  isQueryList,
+  type VariableValuesEntry,
+} from "../../scenes/Editor/Notebook/variables/options/fetchVariableOptions"
+import { getNotebookGlobals } from "../../store/notebookGlobals"
 import {
   agentCellPaneDimensions,
   agentCellPresentation,
@@ -40,11 +54,18 @@ import type {
 import { referencesNeedRead } from "../../scenes/Editor/Notebook/CellChart/chartReferences"
 import { isHighlightHue } from "../../components/ResultGrid/highlight/types"
 import { loadPassiveResultStatusReader } from "../notebooks/notebookResultStatus"
+import { storedListValues } from "../notebooks/notebookVariableOptions"
 
 import {
   toHighlightConfigWire,
   type HighlightConfigWire,
 } from "../tools/highlightConfigWire"
+import {
+  hiddenVariableValues,
+  storedVariableToWire,
+  type HiddenVariableValues,
+  type NotebookVariableWire,
+} from "../tools/variablesWire"
 import { cellDashboardWire, visualToWire } from "../tools/dashboardWire"
 import { writableSetting } from "../tools/notebookSettingsWire"
 import {
@@ -59,6 +80,7 @@ type ChartQueryWire = {
   type: string
   y_columns: string[]
   ohlc?: { open: string; high: string; low: string; close: string }
+  volume?: string
   partition_by_column?: string
   axis?: "left" | "right"
   enabled?: boolean
@@ -114,6 +136,8 @@ export type NotebookContextCell = {
   type?: "sql" | "markdown"
   mode: "run" | "draw" | null
   auto_refresh?: AutoRefresh
+  time_range?: TimeRange
+  time_shift?: string
   editor_height: number | "auto"
   result_height: number | "auto" | null
   view: AgentCellView | null
@@ -130,6 +154,11 @@ export type NotebookContextCell = {
   refreshing?: true
   last_refresh_error?: string
   auto_refresh_blocked?: "contains_write"
+  // Live-only, draw cells: when the data the chart currently shows was
+  // fetched (epoch ms). Absent while no chart data is loaded, and for a loaded
+  // chart whose marks have no known fetch time: one that draws none, or a
+  // custom chart that does not draw from one statement alone.
+  refreshed_at?: number
   read_withheld?: string
   current_references?: ChartConfig["references"]
   current_order_book_sides?: { ask_value?: string; bid_value?: string }
@@ -147,8 +176,15 @@ export type NotebookContextSnapshot =
       maximized_cell_id: string | null
       notebook_mode: NotebookMode
       fullscreen: boolean
-      variables?: Array<{ name: string; value: string | null; authored?: true }>
-      current_variable_values?: Record<string, string>
+      // Same wire shape apply_notebook_state / apply_global_variables accept.
+      // A value or selection that was not authored reads as null: "keep".
+      variables?: NotebookVariableWire[]
+      global_variables?: NotebookVariableWire[]
+      // Read only: the hidden values, and what the query lists have loaded.
+      current_variable_values?: HiddenVariableValues
+      current_global_variable_values?: HiddenVariableValues
+      variable_values?: VariableValuesEntry[]
+      time_range?: TimeRange
       read_withheld?: string
       chart_sync?: { crosshair: "off" | "line" | "tooltip"; zoom: boolean }
       cells: NotebookContextCell[]
@@ -173,6 +209,9 @@ export const loadNotebookResultStatusReader = (
 const truncate = (s: string, max: number): string =>
   s.length <= max ? s : `${s.slice(0, max - 3)}...`
 
+const errorSummary = (error: string): string =>
+  sanitizeForPromptContext(truncate(error, ERROR_MAX))
+
 const escapeNewlines = (s: string): string => s.replace(/\n/g, "\\n")
 
 // Keep structured read payloads faithful to the stored cell value. The
@@ -190,6 +229,7 @@ export const toChartConfigWire = (cfg: ChartConfig): ChartConfigWire => ({
           type: q.type,
           y_columns: q.yColumns,
           ...(q.ohlc ? { ohlc: q.ohlc } : {}),
+          ...(q.volume ? { volume: q.volume } : {}),
           ...(q.partitionByColumn
             ? { partition_by_column: q.partitionByColumn }
             : {}),
@@ -251,6 +291,54 @@ const highlightConfigWire = (
 ): HighlightConfigWire | undefined =>
   cell.highlightConfig ? toHighlightConfigWire(cell.highlightConfig) : undefined
 
+const drawFrameTime = (cell: NotebookCell): number | undefined => {
+  const { result: frame, chartConfig: config } = cell
+  if (cell.mode !== "draw" || !frame) return
+  const queries = getQueriesFromText(cell.value)
+  const chart = toChartResult(frame, queries)
+  if (chart.kind !== "settled") return
+  const clock = chartFetchTimes.get(frame)
+  if (clock && clock.config === config) return clock.fetchedAt
+
+  // The frame may have loaded before the renderer mounts. A preset can
+  // already tell which statements supply marks; never guess custom bindings.
+  if (config?.custom) return
+  if (config?.visual) {
+    const source = config.visual.source ?? 0
+    return oldestPlottedFetchTime(frame, queries, [source], undefined)
+  }
+  if (
+    !chart.results.length &&
+    !chart.hadError &&
+    config?.singleQuery === undefined
+  ) {
+    // An entirely empty frame still reports when it finished loading. There
+    // are no plotted rows whose age a later empty result could obscure.
+    let latest: number | undefined
+    for (const result of frame.results) {
+      if (result.type === "dql" && result.fetchedAt !== undefined)
+        latest = Math.max(latest ?? 0, result.fetchedAt)
+    }
+    return latest
+  }
+  const { plotted } = presetDraw({
+    results: chart.results,
+    resolution: resolveDraw(queries, chart.results, config),
+    config,
+    statementErrors: undefined,
+    formats: cell.formats ?? {},
+    context: {},
+  })
+  return oldestPlottedFetchTime(frame, queries, plotted ?? [], undefined)
+}
+
+const drawFrameFields = (
+  cell: NotebookCell,
+): Pick<NotebookContextCell, "refreshed_at"> => {
+  const fetchedAt = drawFrameTime(cell)
+  return fetchedAt === undefined ? {} : { refreshed_at: fetchedAt }
+}
+
 // Forwards ONLY status + trimmed error — no columns, rows, or counts.
 const lastRunSummary = (
   cell: NotebookCell,
@@ -259,9 +347,7 @@ const lastRunSummary = (
   if (status === "error") {
     return {
       last_run_status: "error",
-      last_run_error_summary: sanitizeForPromptContext(
-        truncate(error ?? "", ERROR_MAX),
-      ),
+      last_run_error_summary: errorSummary(error ?? ""),
     }
   }
   return { last_run_status: status }
@@ -280,16 +366,25 @@ const refreshFields = (
   return {
     ...(view.refreshing ? { refreshing: true as const } : {}),
     ...(view.lastRefreshError !== undefined
-      ? {
-          last_refresh_error: sanitizeForPromptContext(
-            truncate(view.lastRefreshError, ERROR_MAX),
-          ),
-        }
+      ? { last_refresh_error: errorSummary(view.lastRefreshError) }
       : {}),
     ...(view.autoRefreshBlocked !== undefined
       ? { auto_refresh_blocked: view.autoRefreshBlocked }
       : {}),
   }
+}
+
+type CellTimeWire = {
+  time_range?: TimeRange
+  time_shift?: string
+}
+
+const cellTimeWire = (cell: NotebookCell): CellTimeWire => {
+  if (cell.type === "markdown") return {}
+  const out: CellTimeWire = {}
+  if (cell.timeRange) out.time_range = cell.timeRange
+  if (cell.timeShift) out.time_shift = cell.timeShift
+  return out
 }
 
 const buildCell = (
@@ -313,6 +408,7 @@ const buildCell = (
     ...readResult(canReadResults, () => ({
       ...lastRunSummary(cell),
       ...refreshFields(refreshState?.get(cell.id)),
+      ...drawFrameFields(cell),
       ...currentProtectedChartSettings(cell.chartConfig),
     })),
   }
@@ -323,6 +419,7 @@ const buildCell = (
   if (cell.name != null) out.name = cell.name
   if (cell.type === "markdown") out.type = "markdown"
   if (cell.autoRefresh !== undefined) out.auto_refresh = cell.autoRefresh
+  Object.assign(out, cellTimeWire(cell))
   const chartConfig = cell.chartConfig
   if (chartConfig && Array.isArray(chartConfig.queries)) {
     out.chart_config = toChartConfigWire(chartConfig)
@@ -360,6 +457,14 @@ export const buildSnapshot = async (
   }
   const view = controller ? await controller.readView() : meta.view
   const refreshState = controller?.readRefreshState?.()
+  const variables = normalizeVariables(view.settings?.variables)
+  const variableValues = canReadResults
+    ? await readVariableValues(
+        bufferId,
+        { ...view.settings, variables },
+        controller,
+      )
+    : []
   const resultStatusOf = canReadResults
     ? await loadNotebookResultStatusReader(bufferId, controller)
     : () => "unrequested" as const
@@ -396,21 +501,60 @@ export const buildSnapshot = async (
   if (settings.autoRefreshDefault !== undefined) {
     out.auto_refresh_default = settings.autoRefreshDefault
   }
-  const variables = normalizeVariables(settings.variables)
   if (variables.length > 0) {
-    out.variables = variables.map(({ name, value, valueAuthored }) =>
-      valueAuthored ? { name, value, authored: true } : { name, value: null },
-    )
+    out.variables = variables.map(storedVariableToWire)
     if (canReadResults) {
-      out.current_variable_values = Object.fromEntries(
-        variables
-          .filter((v) => !v.valueAuthored)
-          .map(({ name, value }) => [name, value]),
-      )
+      out.current_variable_values = hiddenVariableValues(variables)
     }
+  }
+  const globals = normalizeVariables((await getNotebookGlobals())?.variables)
+  if (globals.length > 0) {
+    out.global_variables = globals.map(storedVariableToWire)
+    if (canReadResults) {
+      out.current_global_variable_values = hiddenVariableValues(globals)
+    }
+  }
+  if (variableValues.length > 0) out.variable_values = variableValues
+  if (settings.timeRange) {
+    out.time_range = settings.timeRange
   }
   if (settings.chartSync) out.chart_sync = settings.chartSync
   return out
+}
+
+// An open notebook answers with what its lists have now. A closed one knows
+// only what is stored, which has no errors.
+export const readVariableValues = async (
+  bufferId: number,
+  settings: NotebookSettings = {},
+  controller: NotebookController | undefined,
+): Promise<VariableValuesEntry[]> => {
+  const lists = (settings.variables ?? []).filter(isQueryList)
+  if (lists.length === 0) return []
+  const readLive = controller?.readVariableValues
+  if (readLive)
+    return lists.map(({ name }) => fetchedValuesEntry(name, readLive(name)))
+  const stored = await storedListValues(bufferId, settings)
+  return lists.map(({ name }) => fetchedValuesEntry(name, stored[name]))
+}
+
+const KEEPS_VALUE = "(keep the current value)"
+
+const describeVariable = (variable: NotebookVariableWire): string => {
+  if (variable.kind === "list") {
+    const selected =
+      variable.selected === null
+        ? KEEPS_VALUE
+        : variable.selected === "all"
+          ? "all"
+          : stringifyForPromptContext(variable.selected.map((o) => o.value))
+    return `list ${selected}${variable.multi ? " (multi)" : ""}`
+  }
+  const value =
+    variable.value === null
+      ? KEEPS_VALUE
+      : stringifyForPromptContext(variable.value)
+  return variable.kind === "text" ? `text ${value}` : value
 }
 
 // YAML-ish shape — stable regardless of escape characters in cell values.
@@ -454,7 +598,9 @@ export const formatSnapshot = (snap: NotebookContextSnapshot): string => {
   }
   lines.push(
     `  maximized_cell_id: ${
-      snap.maximized_cell_id ? JSON.stringify(snap.maximized_cell_id) : "null"
+      snap.maximized_cell_id
+        ? stringifyForPromptContext(snap.maximized_cell_id)
+        : "null"
     }`,
   )
   lines.push(
@@ -464,23 +610,44 @@ export const formatSnapshot = (snap: NotebookContextSnapshot): string => {
   if (snap.read_withheld) lines.push(`  read_withheld: ${snap.read_withheld}`)
   if (snap.chart_sync)
     lines.push(`  chart_sync: ${stringifyForPromptContext(snap.chart_sync)}`)
+  if (snap.time_range) {
+    lines.push(
+      `  time_range: ${stringifyForPromptContext(snap.time_range.from)} .. ${stringifyForPromptContext(snap.time_range.to)}`,
+    )
+  }
   if (snap.variables && snap.variables.length > 0) {
     lines.push("  variables:")
     for (const variable of snap.variables) {
-      const text =
-        variable.value == null
-          ? "(keep the current value)"
-          : JSON.stringify(sanitizeForPromptContext(variable.value))
-      lines.push(`    ${sanitizeForPromptContext(variable.name)}: ${text}`)
+      lines.push(
+        `    ${sanitizeForPromptContext(variable.name)}: ${describeVariable(variable)}`,
+      )
+    }
+  }
+  if (snap.global_variables && snap.global_variables.length > 0) {
+    lines.push(
+      "  global_variables (shared by every notebook; to edit them, use get_global_variables / apply_global_variables if you have them):",
+    )
+    for (const variable of snap.global_variables) {
+      lines.push(
+        `    ${sanitizeForPromptContext(variable.name)}: ${describeVariable(variable)}`,
+      )
     }
   }
   if (snap.current_variable_values)
     lines.push(
       `  current_variable_values: ${stringifyForPromptContext(snap.current_variable_values)}`,
     )
+  if (snap.variable_values)
+    lines.push(
+      `  variable_values: ${stringifyForPromptContext(snap.variable_values)}`,
+    )
+  if (snap.current_global_variable_values)
+    lines.push(
+      `  current_global_variable_values: ${stringifyForPromptContext(snap.current_global_variable_values)}`,
+    )
   lines.push("  cells:")
   for (const c of snap.cells) {
-    lines.push(`    - id: ${c.id}`)
+    lines.push(`    - id: ${stringifyForPromptContext(c.id)}`)
     lines.push(
       `      preview: ${JSON.stringify(sanitizeForPromptContext(c.preview))}`,
     )
@@ -496,6 +663,9 @@ export const formatSnapshot = (snap: NotebookContextSnapshot): string => {
     lines.push(`      mode: ${c.mode}`)
     if (c.auto_refresh !== undefined)
       lines.push(`      auto_refresh: ${c.auto_refresh}`)
+    if (c.time_range)
+      lines.push(`      time_range: ${stringifyForPromptContext(c.time_range)}`)
+    if (c.time_shift) lines.push(`      time_shift: ${c.time_shift}`)
     lines.push(`      editor_height: ${c.editor_height}`)
     lines.push(`      result_height: ${c.result_height}`)
     lines.push(`      view: ${c.view}`)
@@ -538,6 +708,8 @@ export const formatSnapshot = (snap: NotebookContextSnapshot): string => {
       )
     if (c.auto_refresh_blocked)
       lines.push(`      auto_refresh_blocked: ${c.auto_refresh_blocked}`)
+    if (c.refreshed_at !== undefined)
+      lines.push(`      refreshed_at: ${c.refreshed_at}`)
     if (c.grid) {
       lines.push(
         `      grid: { x: ${c.grid.x}, y: ${c.grid.y}, w: ${c.grid.w} }`,
@@ -656,11 +828,14 @@ export type NotebookCellSummary = {
   position: number
   type?: "sql" | "markdown"
   mode: "run" | "draw" | null
+  time_range?: TimeRange
+  time_shift?: string
   last_run_status?: RunStatus
   // Live-only (mounted notebook); see NotebookContextCell.
   refreshing?: true
   last_refresh_error?: string
   auto_refresh_blocked?: "contains_write"
+  refreshed_at?: number
 }
 
 export type NotebookCellDetails = {
@@ -674,6 +849,8 @@ export type NotebookCellDetails = {
   type?: "sql" | "markdown"
   mode: "run" | "draw" | null
   auto_refresh?: AutoRefresh
+  time_range?: TimeRange
+  time_shift?: string
   editor_height: number | "auto"
   result_height: number | "auto" | null
   view: AgentCellView | null
@@ -691,6 +868,7 @@ export type NotebookCellDetails = {
   refreshing?: true
   last_refresh_error?: string
   auto_refresh_blocked?: "contains_write"
+  refreshed_at?: number
 }
 
 export const summarizeCells = (
@@ -714,10 +892,12 @@ export const summarizeCells = (
       ...readResult(canReadResults, () => ({
         last_run_status: runStatusOf(cell).status,
         ...refreshFields(refreshState?.get(cell.id)),
+        ...drawFrameFields(cell),
       })),
     }
     if (cell.name) summary.name = cell.name
     if (cell.type === "markdown") summary.type = "markdown"
+    Object.assign(summary, cellTimeWire(cell))
     return summary
   })
 
@@ -730,7 +910,8 @@ export const serializeCell = (
   resultStatus: CellResultStatus,
   // Guides and render reports may contain selected result values.
   canReadResults: boolean,
-  variables?: NotebookVariable[],
+  // The values the cell's statements are sent now, for its render report.
+  entries?: DeclareEntry[],
   savedFrameVersion?: ReportFrameVersion,
 ): NotebookCellDetails => {
   const cell = cells.find((c) => c.id === cellId)
@@ -763,6 +944,7 @@ export const serializeCell = (
         last_run_status: run.status,
         last_run_error: run.error,
         ...refreshFields(refreshState?.get(cell.id)),
+        ...drawFrameFields(cell),
         ...currentProtectedChartSettings(cell.chartConfig),
       }
     }),
@@ -777,6 +959,7 @@ export const serializeCell = (
   if (cell.name != null) out.name = cell.name
   if (cell.type === "markdown") out.type = "markdown"
   if (cell.autoRefresh !== undefined) out.auto_refresh = cell.autoRefresh
+  Object.assign(out, cellTimeWire(cell))
   if (cell.chartConfig && Array.isArray(cell.chartConfig.queries))
     out.chart_config = toChartConfigWire(cell.chartConfig)
   const highlightConfig = highlightConfigWire(cell)
@@ -786,7 +969,7 @@ export const serializeCell = (
     const report = currentRenderReport(
       bufferId,
       cell,
-      variables,
+      entries,
       savedFrameVersion,
       refreshState?.get(cellId)?.heldStatements,
     )

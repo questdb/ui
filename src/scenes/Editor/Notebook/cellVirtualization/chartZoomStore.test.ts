@@ -8,6 +8,7 @@ import {
   clearNotebookChartZooms,
   resetChartZoom,
   resetOwnChartZoom,
+  resetZoomsOfRange,
   setChartZoom,
   setChartZoomAxes,
   setLinkedZoom,
@@ -108,6 +109,36 @@ describe("chartZoomStore", () => {
       expect(chartZoomState(fresh, "x0")).toEqual({ mode: "default" })
     },
   )
+
+  it("leaves the linked window to the charts whose time range stayed", () => {
+    // Given linked time charts, one of them not drawn yet
+    const below = { bufferId: BUFFER, cellId: "below" }
+    const fresh = { bufferId: BUFFER, cellId: "new" }
+    const ids = ["c1", "c2", "below"]
+    const shown = () =>
+      [c1, c2, below, fresh].map((scope) => chartZoomState(scope, "x0", TIME))
+    const none: ZoomState = { mode: "default" }
+    setChartSync(BUFFER, { crosshair: "off", zoom: true })
+    setChartZoomAxes(c1, TIME)
+    setChartZoomAxes(c2, TIME)
+    setLinkedZoom(BUFFER, pinned(20, 60))
+
+    // When all but one read another range, and a chart is added
+    resetZoomsOfRange(BUFFER, new Set(["c1", "below"]), ids)
+    setChartZoomAxes(below, TIME)
+    setChartZoomAxes(fresh, TIME)
+
+    // Then only that one keeps the window, until the next gesture on any chart
+    expect(shown()).toEqual([none, pinned(20, 60), none, none])
+    setLinkedZoom(BUFFER, pinned(30, 50))
+    expect(shown()).toEqual(Array(4).fill(pinned(30, 50)))
+
+    // And unlinking gives it to no other chart either
+    resetZoomsOfRange(BUFFER, new Set(["c1"]), ids)
+    resetZoomsOfRange(BUFFER, new Set(["below"]), ids)
+    setChartSync(BUFFER, undefined)
+    expect(shown()).toEqual([none, pinned(30, 50), none, none])
+  })
 
   it("drops a time window once its axis holds other units", () => {
     setChartZoomAxes(c1, TIME)

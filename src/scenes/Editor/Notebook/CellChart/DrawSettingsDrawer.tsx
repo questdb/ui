@@ -25,9 +25,9 @@ import {
 import type { ChartSettingsTelemetry } from "./chartSettingsTelemetry"
 import {
   clickSourcesOf,
+  placeQuery,
   resolveDraw,
   successResults,
-  sharesXAxis,
   xRoleOf,
   type QueryTab,
 } from "../DrawCanvas/drawCanvasUtils"
@@ -41,7 +41,7 @@ import {
   chartSaveProblem,
   savePayloadOf,
 } from "./ChartSettingsDrawer"
-import { chartTypePatch } from "./QueryControls"
+import { chartTypePatch, nameAfterEdit } from "./QueryControls"
 import {
   VISUAL_CATALOG,
   isHierarchyVisual,
@@ -71,10 +71,10 @@ import {
   type VariableSlot,
 } from "../interactions/InteractionsEditor"
 import { QuestContext } from "../../../../providers/QuestProvider"
+import { useDeclaredVariables } from "../variables/useDeclaredVariables"
 import { useNotebookSettings } from "../NotebookProvider"
-import { normalizeVariables } from "../declareUtils"
 import { classifyColumn, guessRoleColumns } from "./inferChartConfig"
-import type { NotebookVariable } from "../../../../store/notebook"
+import type { DeclareEntry } from "../../../../store/notebook"
 import {
   draftOf,
   editPreset,
@@ -148,9 +148,13 @@ type Props = {
   saved: DrawSettings
   effective: ChartConfig
   statements: (StatementRows | null)[]
-  onSave: (next: DrawSettings, newVariables: NotebookVariable[]) => void
+  onSave: (next: DrawSettings, newVariables: DeclareEntry[]) => void
+  // The values the cell's statements are sent now, to check a new variable.
+  getDeclareEntries?: () => DeclareEntry[]
   telemetry?: ChartSettingsTelemetry
 }
+
+const NO_ENTRIES = (): DeclareEntry[] => []
 
 /** A draw cell's settings: a preset chart, a component or a custom option. */
 export const DrawSettingsDrawer: React.FC<Props> = ({
@@ -165,6 +169,7 @@ export const DrawSettingsDrawer: React.FC<Props> = ({
   effective,
   statements,
   onSave,
+  getDeclareEntries = NO_ENTRIES,
   telemetry,
 }) => {
   const { color } = useTheme()
@@ -182,11 +187,8 @@ export const DrawSettingsDrawer: React.FC<Props> = ({
     Record<VariableSlot, string>
   > | null>(null)
   const { quest } = useContext(QuestContext)
+  const variables = useDeclaredVariables()
   const settings = useNotebookSettings()
-  const variables = useMemo(
-    () => normalizeVariables(settings.variables),
-    [settings.variables],
-  )
   const visual = draft.kind === "component" ? draft.visual : null
   const visualSource = visual?.source ?? 0
   const visualColumns = statements[visualSource]?.columns ?? []
@@ -267,17 +269,6 @@ export const DrawSettingsDrawer: React.FC<Props> = ({
   )
   const standalone = draft.chart.singleQuery
   const guideOnly = guideOnlyMask(draft, queries.length)
-  const controlQueries = useMemo(
-    () => queriesForControls(draft.chart.queries, guideOnly),
-    [draft.chart.queries, guideOnly],
-  )
-  const chartControls = useMemo(
-    () =>
-      controlQueries === draft.chart.queries
-        ? draft.chart
-        : { ...draft.chart, queries: controlQueries },
-    [draft.chart, controlQueries],
-  )
   const seriesTabs = tabs.filter(
     (t) =>
       draft.chart.queries[t.index]?.type !== "events" &&
@@ -288,7 +279,40 @@ export const DrawSettingsDrawer: React.FC<Props> = ({
       ? seriesTabs[0]
       : tabs.find((t) => t.index === standalone)
   const anchorIndex = standalone ?? anchorTab?.index ?? 0
-  const mainQuery = draft.chart.queries[anchorIndex]
+  const { overlayTabs, projectedQueries, controlQueries } = useMemo(() => {
+    const anchorX = draft.chart.xColumn ?? anchorTab?.inferredX ?? null
+    const anchorKind = xRoleOf(anchorTab?.columns ?? [], anchorX)
+    const projectedQueries = [...draft.chart.queries]
+    const overlayTabs = tabs.map((tab) => {
+      if (draft.chart.queries[tab.index]?.type === "events")
+        return { ...tab, compatible: anchorKind === "temporal" }
+      const placement = placeQuery(anchorTab, draft.chart.xColumn, tab, {
+        chart: draft.authoredQueries[tab.index] ?? tab.inferredChart,
+        rows: statements[tab.index]?.rows ?? [],
+      })
+      if (!draft.authoredQueries[tab.index] && projectedQueries[tab.index])
+        projectedQueries[tab.index] = placement.inferredChart
+      return { ...tab, ...placement }
+    })
+    return {
+      overlayTabs,
+      projectedQueries,
+      controlQueries: queriesForControls(projectedQueries, guideOnly),
+    }
+  }, [
+    anchorTab,
+    draft.chart.queries,
+    draft.chart.xColumn,
+    draft.authoredQueries,
+    guideOnly,
+    tabs,
+    statements,
+  ])
+  const chartControls = useMemo(
+    () => ({ ...draft.chart, queries: controlQueries }),
+    [draft.chart, controlQueries],
+  )
+  const mainQuery = projectedQueries[anchorIndex]
   const anchorColumns =
     statements[anchorIndex]?.columns ?? anchorTab?.columns ?? []
   const ownType =
@@ -304,19 +328,10 @@ export const DrawSettingsDrawer: React.FC<Props> = ({
         )
   const timelineSelected = mainQuery?.type === "rangeBar" && ownType
   const single = standalone ?? (ownType ? anchorIndex : undefined)
-  const tabAt = (index: number) => tabs.find((t) => t.index === index)
-  const anchorKind = xRoleOf(anchorTab?.columns ?? [], draft.chart.xColumn)
-  const overlayTabs = tabs.map((t) => ({
-    ...t,
-    compatible:
-      t.index === anchorIndex ||
-      (draft.chart.queries[t.index]?.type === "events"
-        ? anchorKind === "temporal"
-        : sharesXAxis(anchorKind, xRoleOf(t.columns, t.xColumn))),
-  }))
+  const tabAt = (index: number) => overlayTabs.find((t) => t.index === index)
   const fieldTabs =
     single !== undefined
-      ? tabs
+      ? overlayTabs
           .filter((t) => t.index === single)
           .map((t) => ({ ...t, compatible: true }))
       : overlayTabs.filter((t) => t.compatible)
@@ -413,7 +428,7 @@ export const DrawSettingsDrawer: React.FC<Props> = ({
     const tab = tabAt(index)
     const columns = tab?.columns ?? statements[index]?.columns ?? []
     const prev = (forceSingle ? mainQuery : undefined) ??
-      draft.chart.queries[index] ??
+      projectedQueries[index] ??
       tab?.inferredChart ?? { type: "line" as const, yColumns: [] }
     const laneColumns = columns.filter(
       (column) => classifyColumn(column) === "categorical",
@@ -426,7 +441,12 @@ export const DrawSettingsDrawer: React.FC<Props> = ({
         : index === anchorIndex
           ? draft.chart.xColumn
           : (tab?.xColumn ?? null)
-    const patch = chartTypePatch(type, prev, columns, xColumn)
+    const patch = chartTypePatch(
+      type,
+      prev,
+      columns,
+      xColumn ?? tab?.inferredX ?? null,
+    )
     const changes: Partial<QueryChart> = { ...patch, enabled: undefined }
 
     if (!forceSingle && type === "rangeBar") {
@@ -447,6 +467,10 @@ export const DrawSettingsDrawer: React.FC<Props> = ({
         ) as QueryChart["range"]
       }
     }
+    changes.name = nameAfterEdit(projectedQueries[index], {
+      ...prev,
+      ...changes,
+    })
     const alone =
       forceSingle || timeline || ["pie", "heatmap", "boxplot"].includes(type)
     const chart = { ...draft.chart, queries: [...draft.chart.queries], xColumn }
@@ -490,6 +514,7 @@ export const DrawSettingsDrawer: React.FC<Props> = ({
     const selected = index === undefined ? seriesTabs[0] : tabAt(index)
     if (
       selected &&
+      chart.xColumn !== null &&
       !selected.columns.some(({ name }) => name === chart.xColumn)
     )
       chart.xColumn = selected.xColumn
@@ -574,7 +599,8 @@ export const DrawSettingsDrawer: React.FC<Props> = ({
     }
   }
   const interactionProblems = interactionsChecked
-    ? (interactionErrors(draft, variables) ?? serverProblems)
+    ? (interactionErrors(draft, variables, saved.interactions, settings) ??
+      serverProblems)
     : null
 
   const pieSource =
@@ -657,20 +683,18 @@ export const DrawSettingsDrawer: React.FC<Props> = ({
 
   // A save that waits on the database check belongs to this session, and
   // to the draft and variables it checked.
-  const variablesKey = useMemo(
-    () => JSON.stringify(variables.map((v) => [v.name, v.value])),
-    [variables],
-  )
+  const variablesKey = useMemo(() => JSON.stringify(variables), [variables])
   const session = useDraftSession({
     open,
     config: saved,
     sameConfig: sameDrawSettings,
-    inputs: [draft, variablesKey, clickColumnInvalid],
+    inputs: [draft, variablesKey, settings.timeRange, clickColumnInvalid],
     live: {
       draft,
       variables,
+      settings,
       saved,
-      tabs,
+      overlayTabs,
       telemetry,
       onSave,
       onClose,
@@ -686,6 +710,8 @@ export const DrawSettingsDrawer: React.FC<Props> = ({
     const {
       draft: original,
       variables,
+      settings,
+      saved: { interactions: savedInteractions },
       clickColumnInvalid,
       chartControls,
       fieldTabs,
@@ -709,7 +735,10 @@ export const DrawSettingsDrawer: React.FC<Props> = ({
       }
     }
     setInteractionsChecked(true)
-    if (clickColumnInvalid || interactionErrors(draft, variables)) {
+    if (
+      clickColumnInvalid ||
+      interactionErrors(draft, variables, savedInteractions, settings)
+    ) {
       setSection("interactions")
       return
     }
@@ -717,7 +746,7 @@ export const DrawSettingsDrawer: React.FC<Props> = ({
     if (newVariablesInUse(draft).length > 0) {
       const server = await session.wait(
         ticket,
-        serverInteractionErrors(draft, variables, (q) =>
+        serverInteractionErrors(draft, getDeclareEntries(), (q) =>
           quest.validateQuery(q),
         ),
       )
@@ -732,8 +761,14 @@ export const DrawSettingsDrawer: React.FC<Props> = ({
       }
     }
     // Only what the user changed is saved; the rest stays as saved.
-    const { saved, tabs, telemetry: track, onSave, onClose } = session.read()
-    const result = settingsOf(original, saved, tabs)
+    const {
+      saved,
+      overlayTabs,
+      telemetry: track,
+      onSave,
+      onClose,
+    } = session.read()
+    const result = settingsOf(original, saved, overlayTabs)
     if (!result.ok) {
       setSaveError(result.error)
       setSection(
@@ -744,7 +779,7 @@ export const DrawSettingsDrawer: React.FC<Props> = ({
       return
     }
     track?.onSave?.({
-      ...savePayloadOf(draft.chart, tabs),
+      ...savePayloadOf(draft.chart, overlayTabs),
       kind: draft.kind,
     })
     onSave(result.settings, newVariablesInUse(draft))
@@ -908,7 +943,7 @@ export const DrawSettingsDrawer: React.FC<Props> = ({
                     return draft.chart.queries[i]
                   if (
                     q?.enabled === false &&
-                    chartControls.queries[i] !== draft.chart.queries[i]
+                    chartControls.queries[i] !== projectedQueries[i]
                   ) {
                     const { enabled: _guideOnly, ...edited } = q
                     return edited

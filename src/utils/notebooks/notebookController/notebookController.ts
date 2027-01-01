@@ -1,5 +1,17 @@
+import { refuseIfStopped, storeChange } from "../../../store/storeChange"
+import { notebookOptionsOwner } from "../../../store/notebookOptions"
+import { TIME_VARIABLE_NAMES } from "../../../scenes/Editor/Notebook/variables/timeRange"
+import {
+  keepFreshListValues,
+  keepNotebookListValues,
+} from "../../../scenes/Editor/Notebook/variables/keepListValues"
+import { requireNotAborted } from "../../../scenes/Editor/Notebook/variables/prepareVariables"
 import type { ColumnFormats } from "../../formats/columnFormat"
-import type { CellInteractions, ChartSync } from "../../../store/notebook"
+import type {
+  CellInteractions,
+  ChartSync,
+  DeclareEntry,
+} from "../../../store/notebook"
 import type {
   AgentCellView,
   AutoRefresh,
@@ -7,6 +19,7 @@ import type {
   NotebookCell,
   NotebookMode,
   NotebookVariable,
+  TimeRange,
   NotebookViewState,
 } from "../../../store/notebook"
 import type { ChartConfig } from "../../../scenes/Editor/Notebook/CellChart/chartTypes"
@@ -43,6 +56,7 @@ import {
 import { getQueriesFromText } from "../../../scenes/Editor/Monaco/utils"
 import { loadPassiveResultStatusReader } from "../notebookResultStatus"
 import { NotebookToolError } from "../notebookToolError"
+import { refusalError } from "../refusalError"
 import { enqueueBufferTask } from "../notebookBufferQueue"
 import { emitAgentEdit } from "../agentActivity"
 import {
@@ -51,21 +65,40 @@ import {
   partsOf,
   readNotebookView,
   requireCellIn,
+  requireCommitted,
   type ViewParts,
 } from "../notebookDexieView"
 import {
   __resetNotebookHeadlessRunsForTests,
   cancelHeadlessCellRuns,
+  cellChangedBeforeRunSummary,
   runHeadlessCell,
   type DexieControllerDeps,
 } from "../notebookHeadlessRun"
 import type { RunCellGate, RunDenialCode } from "../../tools/permissions"
-import type { NotebookTransitionResult } from "./notebookTransitions"
+import type {
+  ListValues,
+  VariableValuesEntry,
+} from "../../../scenes/Editor/Notebook/variables/options/fetchVariableOptions"
+import {
+  readStoredGlobals,
+  prepareNotebookVariables,
+  preparedForSettings,
+  type PreparedNotebookVariables,
+} from "../notebookVariableOptions"
+import type {
+  NotebookTransitionResult,
+  VariableSettingsDiff,
+} from "./notebookTransitions"
 import {
   clearNotebookUndoHistory,
   recordUndoEntry,
 } from "../../../scenes/Editor/Notebook/undo/notebookUndoHistory"
 import { getMountEpoch, mountOpenerSince } from "./bufferOwnership"
+import {
+  getController,
+  MountClaimReleasedError,
+} from "./notebookControllerUtils"
 
 // The two NotebookController implementations, side by side. Both expose the same
 // tiny interface — `mutate` runs a transition, `readView` reads the document,
@@ -99,7 +132,16 @@ export type RunCellSummary = {
 // `initiator: "user"` marks an edit the console makes for the user (a query
 // added to a notebook): like a run with that initiator, it is not reported as
 // an agent change. Agent edits leave it unset.
-type NotebookMutateOptions = { initiator?: "user" }
+// The signal cancels an edit still waiting for its variables' values.
+export type NotebookMutateOptions = {
+  initiator?: "user"
+  signal?: AbortSignal
+  onMutated?: () => void
+  // Gets the variable values that went into use with the change. The ones the
+  // transition brought are replaced when they no longer fit what is stored.
+  onStored?: (prepared: PreparedNotebookVariables) => void
+  validateVariables?: (prepared: PreparedNotebookVariables) => void
+}
 
 // Runs a transition against the bound document and resolves its result. A
 // transition's typed throw (unknown_cell, last_cell, …) surfaces as a rejection,
@@ -117,6 +159,7 @@ export type NotebookMutateWithResultStatus = <T>(
     parts: ViewParts,
     resultStatusOf: CellResultStatusReader,
   ) => NotebookTransitionResult<T>,
+  options?: NotebookMutateOptions,
 ) => Promise<T>
 
 // Live-only refresh state, read straight off the refresh engine. Absent for
@@ -140,6 +183,10 @@ export type NotebookController = {
   readView: () => Promise<NotebookViewState>
   readLiveView?: () => NotebookViewState
   readRefreshState?: () => ReadonlyMap<string, CellRefreshView>
+  // Live-only: what a query list has now. Loads nothing and waits for nothing.
+  readVariableValues?: (name: string) => ListValues
+  // Live-only: the values a cell's statements are sent now.
+  readDeclareEntries?: (cellId: string) => DeclareEntry[]
   // Live-only, like readRefreshState: the snapshot-load status of one cell,
   // read off the provider's hydration engine (mount-independent). Passive
   // transitions receive their IndexedDB-backed reader through
@@ -150,7 +197,9 @@ export type NotebookController = {
     signal?: AbortSignal,
     sql?: string,
     gate?: RunCellGate,
+    onCommitted?: () => void,
   ) => Promise<RunCellSummary>
+  waitForVariableOptions: () => Promise<VariableValuesEntry[]>
   flushChartSnapshots?: () => Promise<void>
 }
 
@@ -161,6 +210,8 @@ export type NotebookController = {
 // ref snapshots.
 export type NotebookControllerActions = {
   readRefreshState: () => ReadonlyMap<string, CellRefreshView>
+  readVariableValues?: (name: string) => ListValues
+  readDeclareEntries?: (cellId: string) => DeclareEntry[]
   readResultStatus: (cellId: string) => CellResultStatus
   noteResultMissing: (cellId: string) => void
   runCell: (
@@ -172,10 +223,12 @@ export type NotebookControllerActions = {
   ) => Promise<CellRunOutcome>
   applyTransition: <T>(
     run: (parts: ViewParts) => NotebookTransitionResult<T>,
+    options?: NotebookMutateOptions,
   ) => Promise<T>
   getCellsSnapshot: () => NotebookCell[]
   readDocument: () => Omit<ViewParts, "cells">
   flushChartSnapshots: () => Promise<void>
+  settleVariableOptions: () => Promise<VariableValuesEntry[]>
 }
 
 // Wire shape accepted by `applyNotebookState`. The fields are camelCase here
@@ -189,6 +242,8 @@ export type ApplyNotebookStateCellRequest = {
   type?: CellType | null
   mode?: "run" | "draw" | null
   autoRefresh?: AutoRefresh | null
+  timeRange?: TimeRange | null
+  timeShift?: string | null
   editorHeight?: AgentHeightValue
   resultHeight?: AgentHeightValue
   view?: AgentCellView | null
@@ -205,6 +260,7 @@ export type ApplyNotebookStateRequest = {
   maximizedCellId?: string | null
   notebookMode?: NotebookMode | null
   variables?: NotebookVariable[] | null
+  timeRange?: TimeRange | null
   // Null or omitted keeps the notebook's current value.
   chartSync?: ChartSync | null
   cells: ApplyNotebookStateCellRequest[]
@@ -280,15 +336,16 @@ export const createNotebookController = (
   liveActionsRef: { current: NotebookControllerActions },
 ): NotebookController => {
   // The live surface's transition runner: apply the transition to React state
-  // via the provider's applyTransition, which settles once the document is
-  // durable. A result held only in a snapshot (a released cell) is checked
-  // after that, and an outdated one is dropped like on the passive route.
+  // via the provider, which settles once the document is durable. A result
+  // held only in a snapshot (a released cell) is checked after that, and an
+  // outdated one is dropped like on the passive route.
   const applyMutation = async <T>(
     run: (parts: ViewParts) => NotebookTransitionResult<T>,
+    options?: NotebookMutateOptions,
   ): Promise<T> => {
     let snapshotEdits: SqlEdit[] = []
     let withSnapshotsCleared: ((cellIds: string[]) => T) | undefined
-    const result = await liveActionsRef.current.applyTransition((parts) => {
+    const tracked = (parts: ViewParts): NotebookTransitionResult<T> => {
       const out = run(parts)
       if (out.parts === parts) return out
       snapshotEdits = sqlEditsOf(parts.cells, out.parts.cells).filter(
@@ -296,7 +353,19 @@ export const createNotebookController = (
       )
       withSnapshotsCleared = out.withSnapshotsCleared
       return out
-    })
+    }
+    const result = await liveActionsRef.current
+      .applyTransition(tracked, options)
+      .catch((error: unknown) => {
+        // Leaving the notebook unregisters its controller, and stops an edit
+        // that still waits there: nothing of it is on screen or stored. So it
+        // is made where the notebook is now.
+        const isLeft =
+          (error as Error).name === "AbortError" &&
+          !options?.signal?.aborted &&
+          getController(bufferId) !== controller
+        throw isLeft ? new MountClaimReleasedError(bufferId) : error
+      })
     if (!withSnapshotsCleared) return result
     const outdatedSnapshots = await snapshotsOutdatedBy(bufferId, snapshotEdits)
     for (const cellId of outdatedSnapshots) {
@@ -309,10 +378,15 @@ export const createNotebookController = (
     )
     return withSnapshotsCleared(outdatedSnapshots)
   }
-  const mutate: NotebookMutate = (transition) => applyMutation(transition)
-  const mutateWithResultStatus: NotebookMutateWithResultStatus = (transition) =>
-    applyMutation((parts) =>
-      transition(parts, liveActionsRef.current.readResultStatus),
+  const mutate: NotebookMutate = (transition, options) =>
+    applyMutation(transition, options)
+  const mutateWithResultStatus: NotebookMutateWithResultStatus = (
+    transition,
+    options,
+  ) =>
+    applyMutation(
+      (parts) => transition(parts, liveActionsRef.current.readResultStatus),
+      options,
     )
 
   const readLiveView = (): NotebookViewState => {
@@ -325,7 +399,7 @@ export const createNotebookController = (
       fullscreen: document.fullscreen,
     }
   }
-  return {
+  const controller: NotebookController = {
     bufferId,
     kind: "live",
     mutate,
@@ -333,11 +407,19 @@ export const createNotebookController = (
     readLiveView,
     readView: () => Promise.resolve(readLiveView()),
     readRefreshState: () => liveActionsRef.current.readRefreshState(),
+    ...(liveActionsRef.current.readVariableValues && {
+      readVariableValues: (name: string) =>
+        liveActionsRef.current.readVariableValues?.(name) ?? {},
+    }),
+    ...(liveActionsRef.current.readDeclareEntries && {
+      readDeclareEntries: (cellId: string) =>
+        liveActionsRef.current.readDeclareEntries?.(cellId) ?? [],
+    }),
     readResultStatus: (cellId) =>
       liveActionsRef.current.readResultStatus(cellId),
     // runCell is not a transition, so it does not inherit requireCellIn — guard
     // it here, matching the passive route's requireCellIn in runHeadlessCell.
-    runCell: async (cellId, signal, sql, gate) => {
+    runCell: async (cellId, signal, sql, gate, onCommitted) => {
       const cellBefore = requireCellIn(
         liveActionsRef.current.getCellsSnapshot(),
         cellId,
@@ -345,12 +427,7 @@ export const createNotebookController = (
       )
 
       if (sql !== undefined && sql !== cellBefore.value) {
-        return {
-          ...summarizeCellResults(undefined),
-          unverified: true,
-          interruption: "cell_changed",
-          note: CELL_CHANGED_BEFORE_RUN_NOTE,
-        }
+        return cellChangedBeforeRunSummary()
       }
 
       const outcome = await liveActionsRef.current.runCell(
@@ -380,12 +457,15 @@ export const createNotebookController = (
         result,
       } = outcome
 
+      if (result) onCommitted?.()
+
       if (cancelled !== undefined && notStarted) {
         return cancelledBeforeLaunchSummary(cancelled)
       }
       if (superseded || cellChanged || resultCleared) {
-        // Every run the runner did not record names why: a newer run or a
-        // cleared result when nothing aborted it, or its changed SQL.
+        // Every superseded, cleared, or SQL-changed run names why; a run with
+        // `superseded && result` was stopped after recording its frame and has
+        // already signaled `onCommitted` above.
         const cause =
           cancelled ??
           (superseded
@@ -417,22 +497,24 @@ export const createNotebookController = (
 
       return summarizeCellResults(freshCell)
     },
+    waitForVariableOptions: () =>
+      liveActionsRef.current.settleVariableOptions(),
     flushChartSnapshots: () => liveActionsRef.current.flushChartSnapshots(),
   }
+  return controller
 }
 
 // A stateless NotebookController over the persisted buffer: each op is a
 // queued read→transition→write on the buffer's Dexie row, so agent edits to
 // unmounted notebooks are durable without ever mounting them.
 
-const notebookGone = (bufferId: number): NotebookToolError =>
-  new NotebookToolError("deleted", `Notebook ${bufferId} no longer exists.`)
-
-const notebookArchivedMidEdit = (bufferId: number): NotebookToolError =>
-  new NotebookToolError(
-    "archived",
-    `Notebook ${bufferId} was archived while this edit was in flight; nothing was changed. Call get_notebook_state to re-sync, then retry.`,
-  )
+const changesVariables = (
+  diff: VariableSettingsDiff | undefined,
+): diff is VariableSettingsDiff =>
+  diff !== undefined &&
+  (diff.changed.length > 0 ||
+    diff.redefined.length > 0 ||
+    diff.timeRangeChanged)
 
 export const __resetNotebookDexieControllerForTests = (): void => {
   __resetNotebookDexieViewForTests()
@@ -444,12 +526,6 @@ export const createDexieNotebookController = (
   deps: DexieControllerDeps,
   signal?: AbortSignal,
 ): NotebookController => {
-  const requireActive = (): void => {
-    if (signal?.aborted) {
-      throw new DOMException("Aborted", "AbortError")
-    }
-  }
-
   // Refuses the write if the buffer is being mounted. A mount claims the buffer
   // synchronously, then enqueues its seed read; so a claim already visible here
   // means the seed is queued ahead of this write and won't see it — the mounted
@@ -472,25 +548,99 @@ export const createDexieNotebookController = (
   }
 
   const runMutation = async <T>(
-    produce: (parts: ViewParts) => Promise<NotebookTransitionResult<T>>,
-    { initiator }: NotebookMutateOptions = {},
+    // Reads what the transition needs besides the notebook, which has to be
+    // done before the edit's transaction.
+    loadTransition: () => Promise<
+      (parts: ViewParts) => NotebookTransitionResult<T>
+    >,
+    {
+      initiator,
+      signal: mutateSignal,
+      onMutated,
+      onStored,
+      validateVariables,
+    }: NotebookMutateOptions = {},
   ): Promise<T> => {
-    requireActive()
-    requireUnclaimed()
-    const { result, touchedCellId, changed } = await enqueueBufferTask(
-      bufferId,
-      async () => {
-        const view = await readNotebookView(bufferId)
-        const parts = partsOf(view)
-        const out = await produce(parts)
-        requireActive()
-        if (out.parts === parts) return { result: out.result, changed: false }
-        const commit = await commitView(bufferId, out.parts, signal)
-        if (commit === "deleted") {
-          throw notebookGone(bufferId)
-        }
-        if (commit === "archived") {
-          throw notebookArchivedMidEdit(bufferId)
+    const operationSignal =
+      mutateSignal ?? signal ?? new AbortController().signal
+    const authorSignal = signal ?? mutateSignal
+    let prepared: PreparedNotebookVariables | undefined
+    // Stores the edit, or changes nothing and tells how to load the variable
+    // values it lacks. Each attempt runs the transition on what is stored then.
+    const attempt = async () => {
+      requireNotAborted(operationSignal)
+      requireUnclaimed()
+      return enqueueBufferTask(bufferId, async () => {
+        const transition = await loadTransition()
+        // The transaction assigns both, unless its outcome is a refusal.
+        let before!: ViewParts
+        let out!: NotebookTransitionResult<T>
+        let values: PreparedNotebookVariables | undefined
+        let globalsRevision: number | undefined
+        let prepare: (() => Promise<PreparedNotebookVariables>) | undefined
+        // Another browser tab does not wait in this queue. The read and the
+        // write are one transaction, so that nothing it stores in between is
+        // lost.
+        const outcome = await storeChange(async () => {
+          before = partsOf(await readNotebookView(bufferId))
+          out = transition(before)
+          refuseIfStopped(operationSignal)
+          if (out.parts === before) return
+          if (changesVariables(out.variables)) {
+            const diff = out.variables
+            const storedGlobals = await readStoredGlobals()
+            const { variables: globals } = storedGlobals
+            globalsRevision = storedGlobals.revision
+            values = preparedForSettings(
+              prepared ?? out.preparedVariables,
+              out.parts.settings,
+              globals,
+            )
+            if (!values) {
+              prepare = async () => {
+                const next = await prepareNotebookVariables(
+                  {
+                    quest: deps.getQuest(),
+                    signal: operationSignal,
+                    validateAll: true,
+                    force: new Set(
+                      [
+                        ...diff.changed,
+                        ...diff.redefined,
+                        ...(diff.timeRangeChanged ? TIME_VARIABLE_NAMES : []),
+                      ].map((name) => name.toLowerCase()),
+                    ),
+                  },
+                  bufferId,
+                  out.parts.settings,
+                  globals,
+                )
+                validateVariables?.(next)
+                return next
+              }
+              return
+            }
+            requireUnclaimed()
+          }
+          requireCommitted(
+            await commitView(bufferId, out.parts, operationSignal),
+          )
+        }, operationSignal)
+        if (outcome.kind !== "stored")
+          throw refusalError(bufferId, outcome, { isOpen: false })
+        if (prepare) return { prepare }
+        if (out.parts === before) return { result: out.result, changed: false }
+        onMutated?.()
+        if (values) {
+          await keepNotebookListValues(bufferId, values, false, {
+            expectedGlobalsRevision: globalsRevision,
+          })
+          onStored?.(values)
+        } else if (out.preparedVariables) {
+          await keepFreshListValues(
+            notebookOptionsOwner(bufferId),
+            out.preparedVariables.notebook,
+          )
         }
         if (out.clearUndoHistory) clearNotebookUndoHistory(bufferId)
         recordCommittedInsertion(bufferId, out)
@@ -520,7 +670,7 @@ export const createDexieNotebookController = (
         }
         const outdatedSnapshots = await snapshotsOutdatedBy(
           bufferId,
-          sqlEditsOf(view.cells, out.parts.cells),
+          sqlEditsOf(before.cells, out.parts.cells),
         )
         const snapshotsToDelete = new Set([
           ...(out.deleteSnapshots?.cellIds ?? []),
@@ -540,19 +690,34 @@ export const createDexieNotebookController = (
           touchedCellId: out.touchedCellId,
           changed: true,
         }
-      },
-    )
-    if (changed && initiator !== "user") {
-      emitAgentEdit({ bufferId, cellId: touchedCellId }, signal)
+      })
     }
-    return result
+    for (;;) {
+      const outcome = await attempt()
+      if (!outcome.prepare) {
+        const { result, touchedCellId, changed } = outcome
+        if (changed && initiator !== "user") {
+          emitAgentEdit({ bufferId, cellId: touchedCellId }, authorSignal)
+        }
+        return result
+      }
+      // Outside the queue: opening the notebook waits in it, and list queries
+      // can be slow. The next attempt lacks values again only if the globals or
+      // this notebook's variables changed meanwhile. An abort ends the wait,
+      // and an opened notebook the next attempt.
+      prepared = await outcome.prepare()
+    }
   }
   const mutate: NotebookMutate = (transition, options) =>
-    runMutation((parts) => Promise.resolve(transition(parts)), options)
-  const mutateWithResultStatus: NotebookMutateWithResultStatus = (transition) =>
-    runMutation(async (parts) =>
-      transition(parts, await loadPassiveResultStatusReader(bufferId)),
-    )
+    runMutation(() => Promise.resolve(transition), options)
+  const mutateWithResultStatus: NotebookMutateWithResultStatus = (
+    transition,
+    options,
+  ) =>
+    runMutation(async () => {
+      const resultStatusOf = await loadPassiveResultStatusReader(bufferId)
+      return (parts) => transition(parts, resultStatusOf)
+    }, options)
 
   return {
     bufferId,
@@ -561,7 +726,8 @@ export const createDexieNotebookController = (
     mutateWithResultStatus,
     readView: () =>
       enqueueBufferTask(bufferId, () => readNotebookView(bufferId)),
-    runCell: (cellId, signal, sql, gate) =>
-      runHeadlessCell(bufferId, deps, cellId, signal, sql, gate),
+    runCell: (cellId, signal, sql, gate, onCommitted) =>
+      runHeadlessCell(bufferId, deps, cellId, signal, sql, gate, onCommitted),
+    waitForVariableOptions: () => Promise.resolve([]),
   }
 }

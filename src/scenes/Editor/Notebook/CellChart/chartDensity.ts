@@ -45,16 +45,22 @@ const plotWidthOf = (
   containerWidthPx: number,
 ): number => {
   const grid = firstOf(option.grid) as
-    | { left?: number; right?: number }
+    | { left?: number; right?: number; containLabel?: boolean }
     | undefined
   const yAxisCount = Array.isArray(option.yAxis)
-    ? option.yAxis.filter((axis) => axis != null && axis.show !== false).length
+    ? option.yAxis.filter(
+        (axis) =>
+          axis != null && axis.show !== false && (axis.gridIndex ?? 0) === 0,
+      ).length
     : 1
+  // `containLabel` puts the labels between the margins and the plot. Without
+  // it, the margins of a grid already hold them.
+  const labelsInMargins = grid !== undefined && !grid.containLabel
   return (
     containerWidthPx -
     (grid?.left ?? 0) -
     (grid?.right ?? 0) -
-    Y_AXIS_LABEL_WIDTH_PX * yAxisCount
+    (labelsInMargins ? 0 : Y_AXIS_LABEL_WIDTH_PX * yAxisCount)
   )
 }
 

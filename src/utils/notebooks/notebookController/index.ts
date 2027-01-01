@@ -26,23 +26,26 @@ import {
 // immediately; anything else gets a Dexie controller whose queued ops surface
 // deleted/archived/non-notebook buffers as typed errors — and NEVER steal
 // focus. The optional `signal` rejects a pending `waitForController` and skips
-// `fn` when the user aborts the AI turn.
+// `fn` when the user aborts the AI turn. `fn` runs again only after a
+// MountClaimReleasedError, which says that it changed nothing.
 export const withBoundNotebook = async <T>(
   bufferId: number,
   fn: (controller: NotebookController) => Promise<T>,
   signal?: AbortSignal,
 ): Promise<T> => {
-  if (signal?.aborted) {
-    throw new DOMException("Aborted", "AbortError")
-  }
-  if (isBufferClaimed(bufferId)) {
+  for (;;) {
+    if (signal?.aborted) {
+      throw new DOMException("Aborted", "AbortError")
+    }
+    if (!isBufferClaimed(bufferId)) break
     try {
       const controller = await waitForController(bufferId, 3000, signal)
-      return fn(controller)
+      return await fn(controller)
     } catch (error) {
-      // The claim was released before a controller appeared (tab switched
-      // away mid-mount, or the buffer was deleted): the Dexie route below is
-      // valid again, so serve the op there instead of failing it.
+      // The notebook closed (tab switched away, or the buffer was deleted)
+      // before a controller appeared, or while an edit waited there for its
+      // variables' values: serve the op where the notebook is now, which is
+      // the Dexie route below unless it was opened again.
       if (!(error instanceof MountClaimReleasedError)) throw error
     }
   }
@@ -53,6 +56,8 @@ export const withBoundNotebook = async <T>(
         isBufferClaimed: () => isBufferClaimed(bufferId),
         getQuest: getAgentQuest,
         getBufferSeq: () => getBufferActionSeq(bufferId),
+        readView: () =>
+          withBoundNotebookReadOnly(bufferId, (view) => Promise.resolve(view)),
       },
       signal,
     ),

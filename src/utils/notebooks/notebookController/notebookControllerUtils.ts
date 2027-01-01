@@ -101,13 +101,15 @@ const releaseMountPin = (bufferId: number): void => {
   release()
 }
 
-// Thrown into pending waiters when a claim is released without a controller —
-// withBoundNotebook catches it and falls back to the Dexie route.
+// The open notebook let go of an op before the op changed anything: its claim
+// was released without a controller, or it was left while an edit waited for
+// its variables' values or for earlier writes. withBoundNotebook catches it and
+// serves the op again, so never throw it for an edit that can have been stored.
 export class MountClaimReleasedError extends NotebookToolError {
   constructor(bufferId: number) {
     super(
       "activation_failed",
-      `Notebook ${bufferId} closed before it finished mounting. Retry this tool.`,
+      `Notebook ${bufferId} closed before it could serve this call. Retry this tool.`,
     )
   }
 }

@@ -3,10 +3,11 @@ import type { ChartRoam } from "../cellVirtualization/chartZoomStore"
 import type { EChartsOption } from "echarts"
 import type { ZoomControl } from "./liveZoom"
 
-// A chart's zoom is held per dataZoom control, and a control is known by the
-// axis it moves: "x0" is x axis 0, "y1" y axis 1, "single0" single axis 0.
-// The same key comes from an option (before ECharts reads it) and from a live
-// control, so a window survives a redraw that rebuilds the controls.
+// A chart's zoom is held per window, and a window is known by the axis it
+// shows: "x0" is x axis 0, "y1" y axis 1, "single0" single axis 0. ECharts
+// moves the controls that share an axis together, so they share one window.
+// The same key comes from an option (before ECharts reads it) and from the
+// live controls, so a window survives a redraw that rebuilds the controls.
 
 export type AxisKey = string
 
@@ -97,33 +98,57 @@ const referredAxes = (option: Part, zoom: Part, dim: Dim): number[] | null => {
 }
 
 /**
- * The axis a dataZoom entry of `option` moves, resolved as ECharts resolves
- * it (DataZoomModel._resetTarget): the first axis it names, else the first
- * axis parallel to its orientation, else the first category axis.
+ * The axes a dataZoom entry of `option` moves, resolved as ECharts resolves
+ * them (DataZoomModel._resetTarget): the axes it names, else the first axis
+ * parallel to its orientation and the others of its grid, else the first
+ * category axis. One window cannot fit axes of two dimensions, so an entry
+ * that names both counts for the first.
  */
-export const zoomKeyOf = (option: Part, zoom: Part): AxisKey | undefined => {
+const axesOfZoom = (option: Part, zoom: Part): AxisKey[] => {
   let named = false
   for (const dim of DIMS) {
     const axes = referredAxes(option, zoom, dim)
     if (axes === null) continue
     named = true
-    if (axes.length > 0) return `${dim}${axes[0]}`
+    if (axes.length > 0) return axes.map((index) => `${dim}${index}`)
   }
-  if (named) return undefined
+  if (named) return []
   const orient = zoom.orient ?? "horizontal"
   const parallel = orient === "vertical" ? "y" : "x"
-  if (axesOf(option, parallel).length > 0) return `${parallel}0`
+  const grids = axesOf(option, parallel).map((axis) => axis.gridIndex ?? 0)
+  if (grids.length > 0)
+    return grids.flatMap((grid, index) =>
+      grid === grids[0] ? [`${parallel}${index}`] : [],
+    )
   const single = axesOf(option, "single").findIndex(
     (axis) => axis.orient === orient,
   )
-  if (single >= 0) return `single${single}`
+  if (single >= 0) return [`single${single}`]
   for (const dim of DIMS) {
     const index = axesOf(option, dim).findIndex(
       (axis) => axis.type === "category",
     )
-    if (index >= 0) return `${dim}${index}`
+    if (index >= 0) return [`${dim}${index}`]
   }
-  return undefined
+  return []
+}
+
+/**
+ * The key of each control's window, from the axes each control moves. ECharts
+ * moves controls that share an axis together (findEffectedDataZooms), so they
+ * get one key: the axis a linked time zoom moves when it is among theirs,
+ * else the first axis named.
+ */
+const windowKeysOf = (moves: AxisKey[][]): (AxisKey | undefined)[] => {
+  const keyOfAxis = new Map<AxisKey, AxisKey>()
+  for (const axes of moves) {
+    const keys = axes.map((axis) => keyOfAxis.get(axis) ?? axis)
+    const key = keys.includes(LINKED_AXIS) ? LINKED_AXIS : keys[0]
+    for (const [axis, old] of keyOfAxis)
+      if (keys.includes(old)) keyOfAxis.set(axis, key)
+    for (const axis of axes) keyOfAxis.set(axis, key)
+  }
+  return moves.map(([axis]) => keyOfAxis.get(axis))
 }
 
 const AXIS_TYPES: AxisType[] = ["time", "value", "log", "category"]
@@ -145,11 +170,14 @@ const axisTypeOf = (option: Part, key: AxisKey): AxisType | undefined => {
 
 const zoomsOf = (option: EChartsOption) => partsOf(option.dataZoom)
 
+/** The key of the window each dataZoom entry of `option` shows. */
+export const zoomKeysOf = (option: EChartsOption) =>
+  windowKeysOf(zoomsOf(option).map((zoom) => axesOfZoom(option as Part, zoom)))
+
 export const zoomAxesOf = (option: EChartsOption): ZoomAxes => {
   const raw = option as Part
   const axes: Record<AxisKey, AxisType> = {}
-  for (const zoom of zoomsOf(option)) {
-    const key = zoomKeyOf(raw, zoom)
+  for (const key of zoomKeysOf(option)) {
     const type = key && axisTypeOf(raw, key)
     if (key && type) axes[key] = type
   }
@@ -201,13 +229,13 @@ export const withViewState = (
   legendSelected: Record<string, boolean> | undefined,
   roam?: ChartRoam,
 ): { option: EChartsOption; states: Map<AxisKey, ZoomState> } => {
-  const raw = option as Part
   const states = new Map<AxisKey, ZoomState>()
   let next = option
   if (option.dataZoom != null) {
-    const zooms = listOf(option.dataZoom).map((zoom) => {
+    const keys = zoomKeysOf(option)
+    const zooms = listOf(option.dataZoom).map((zoom, index) => {
       if (typeof zoom !== "object" || zoom === null) return zoom
-      const key = zoomKeyOf(raw, zoom as Part)
+      const key = keys[index]
       if (!key) return zoom
       const state = states.get(key) ?? stateOf(key)
       states.set(key, state)
@@ -271,13 +299,25 @@ export const withViewState = (
 
 // ── Live controls ────────────────────────────────────────────────────────
 
-/** The axis a live control moves: the first it targets, as ECharts lists. */
-export const controlKeyOf = (control: ZoomControl): AxisKey | undefined => {
-  let key: AxisKey | undefined
-  control.eachTargetAxis((dim, index) => {
-    key ??= `${dim}${index}`
-  })
-  return key
+/** The key of the window each live control shows. */
+export const controlKeysOf = (controls: ZoomControl[]) =>
+  windowKeysOf(
+    controls.map((control) => {
+      const axes: [string, number][] = []
+      control.eachTargetAxis((dim, index) => axes.push([dim, index]))
+      return axes
+        .filter(([dim]) => dim === axes[0][0])
+        .map(([dim, index]) => `${dim}${index}`)
+    }),
+  )
+
+/** The live control of a window: the first that moves the window's axis. */
+export const controlOfKey = (
+  controls: ZoomControl[],
+  key: AxisKey,
+): ZoomControl | undefined => {
+  const at = parseKey(key)
+  return at && controls.find((control) => control.getAxisModel(at[0], at[1]))
 }
 
 const EDGE = 1e-6

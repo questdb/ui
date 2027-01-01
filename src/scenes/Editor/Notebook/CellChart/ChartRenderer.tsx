@@ -255,15 +255,23 @@ export const ChartRenderer = ({
     return bound
   }, [extraEvents])
 
-  const measureDensity = useCallback((width: number, height: number) => {
-    if (width <= 0) return
-    const next = chartZoomDensity(optionRef.current, width, height)
-    setZoomDensity((previous) =>
-      previous?.slider === next.slider && previous.wheel === next.wheel
-        ? previous
-        : next,
-    )
-  }, [])
+  const measureDensity = useCallback(
+    (width: number, height: number) => {
+      if (width <= 0) return
+      // The plot is measured with the margins it is drawn with at this size.
+      const measured =
+        zoomable && typeof fit === "function"
+          ? fit(optionRef.current, { width, height })
+          : optionRef.current
+      const next = chartZoomDensity(measured, width, height)
+      setZoomDensity((previous) =>
+        previous?.slider === next.slider && previous.wheel === next.wheel
+          ? previous
+          : next,
+      )
+    },
+    [fit, zoomable],
+  )
 
   const handleChartReady = useCallback<
     NonNullable<React.ComponentProps<typeof ReactECharts>["onChartReady"]>
@@ -348,7 +356,7 @@ export const ChartRenderer = ({
       if (!instance || instance.isDisposed()) return
       const bounds = instance.getDom().getBoundingClientRect()
       if (
-        !instance.containPixel({ gridIndex: 0 }, [
+        !instance.containPixel({ gridIndex: "all" }, [
           down.clientX - bounds.left,
           down.clientY - bounds.top,
         ])

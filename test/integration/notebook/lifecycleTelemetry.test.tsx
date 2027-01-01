@@ -26,7 +26,7 @@ vi.mock("../../../src/providers/AIStatusProvider", async (importOriginal) => ({
   ...(await importOriginal<
     typeof import("../../../src/providers/AIStatusProvider")
   >()),
-  useAIStatus: () => ({ canUse: false, status: null }),
+  useAIStatus: () => ({ canUse: false, unavailableReason: "", status: null }),
 }))
 
 vi.mock("@monaco-editor/react", () => ({
@@ -42,9 +42,6 @@ vi.mock("../../../src/modules/ConsoleEventTracker", () => ({
 vi.mock("../../../src/components/Toast", () => ({ toast: { error: vi.fn() } }))
 // Toolbar decoration is outside this contract. The toolbar's duplicate handler,
 // EditorProvider operations and IndexedDB writes remain real.
-vi.mock("../../../src/scenes/Editor/Notebook/globals/VariablesPopover", () => ({
-  VariablesPopover: () => null,
-}))
 vi.mock("../../../src/scenes/Editor/Notebook/NotebookRefreshControl", () => ({
   NotebookRefreshControl: () => null,
 }))

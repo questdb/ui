@@ -32,6 +32,7 @@ import { signalUserEdit } from "../../../../utils/notebooks/notebookAIBridge"
 import { copyToClipboard } from "../../../../utils/copyToClipboard"
 import { CellIconButton } from "./CellToolbar"
 import { REFRESH_BUSY_MIN_MS } from "./CellRefreshButton"
+import { CellTimeControl } from "./time/CellTimeControl"
 import { useChartZoomed } from "./useChartZoomed"
 import { resetChartZoom } from "../cellVirtualization/chartZoomStore"
 
@@ -216,6 +217,7 @@ type Props = {
   showsSql: boolean
   isMaximized: boolean
   isRunning: boolean
+  iconOnly: boolean
   headerRef: RefObject<HTMLDivElement | null>
   freshnessRef: Ref<HTMLSpanElement>
 }
@@ -226,11 +228,13 @@ export const PreviewCellHeader = ({
   showsSql,
   isMaximized,
   isRunning,
+  iconOnly,
   headerRef,
   freshnessRef,
 }: Props) => (
   <Header ref={headerRef} data-hook="notebook-preview-cell-header">
     {cell.name && <Name title={cell.name}>{cell.name}</Name>}
+    <CellTimeControl cell={cell} iconOnly={iconOnly} />
     {resolveCellView(cell) !== "none" && (
       <RefreshStatus
         cell={cell}

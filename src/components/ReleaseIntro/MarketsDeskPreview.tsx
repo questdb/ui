@@ -500,7 +500,7 @@ export const MarketsDeskPreview = () => {
               read={statRead}
               visual={STAT_VISUAL}
               formats={STAT_FORMATS}
-              selectedValue={activeSymbol.symbol}
+              selectedValues={[activeSymbol.symbol]}
               pickLiteral={pickStatLiteral}
               onSelect={noopSelect}
             />

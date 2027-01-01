@@ -1,7 +1,6 @@
 import { useCallback, useEffect, useRef } from "react"
 import type { Monaco } from "@monaco-editor/react"
 import type { editor } from "monaco-editor"
-import type * as QuestDB from "../../../../utils/questdb"
 import {
   clearModelMarkers,
   clearValidationMarkers,
@@ -9,6 +8,11 @@ import {
   pinMonacoContextMenu,
   validateQueryJIT,
 } from "../../Monaco/utils"
+import {
+  registerVariableModel,
+  type VariableSuggestion,
+} from "../../Monaco/questdb-sql/variableCompletion"
+import type { CellValidation } from "../variables/useValidateWithGlobals"
 
 const VALIDATION_DEBOUNCE_MS = 300
 const VIEW_STATE_SAVE_DEBOUNCE_MS = 300
@@ -34,16 +38,10 @@ const forceEagerTokenization = (ed: editor.IStandaloneCodeEditor) => {
   }
 }
 
-type ValidateFn = (
-  sql: string,
-  signal?: AbortSignal,
-) => ReturnType<QuestDB.Client["validateQuery"]>
-
 export type UseMonacoCellEditorOptions = {
   cellId: string
   editorMounted: boolean
   editorViewState?: editor.ICodeEditorViewState
-  quest: QuestDB.Client
   onFocus: () => void
   onSaveViewState: (state: editor.ICodeEditorViewState) => void
   onRunAtCursor: () => void
@@ -53,26 +51,26 @@ export type UseMonacoCellEditorOptions = {
   // limited by Monaco to per-line-count changes; no debouncing needed
   // here. Caller is responsible for guarding on cell.topResized.
   onContentHeightChange?: (px: number) => void
-  // Optional override for the JIT validator. Notebook passes a wrapped
-  // function that sends the notebook variables so `@symbol` references
-  // resolve. Falls back to quest.validateQuery if absent.
-  validate?: ValidateFn
+  validation: CellValidation
+  getVariableSuggestions: () => VariableSuggestion[]
 }
 
 export const useMonacoCellEditor = ({
   cellId,
   editorMounted,
   editorViewState,
-  quest,
   onFocus,
   onSaveViewState,
   onRunAtCursor,
   onRunAll,
   onContentHeightChange,
-  validate,
+  validation,
+  getVariableSuggestions,
 }: UseMonacoCellEditorOptions) => {
   const editorRef = useRef<editor.IStandaloneCodeEditor | null>(null)
   const monacoRef = useRef<Monaco | null>(null)
+  const getVariableSuggestionsRef = useRef(getVariableSuggestions)
+  const variableModelCleanupRef = useRef<(() => void) | null>(null)
   const validationTimeoutRef = useRef<number | null>(null)
   const viewStateSaveTimeoutRef = useRef<number | null>(null)
   const pendingViewStateRef = useRef<editor.ICodeEditorViewState | null>(null)
@@ -120,8 +118,8 @@ export const useMonacoCellEditor = ({
   onRunAllRef.current = onRunAll
   const onContentHeightChangeRef = useRef(onContentHeightChange)
   onContentHeightChangeRef.current = onContentHeightChange
-  const validateRef = useRef<ValidateFn | undefined>(validate)
-  validateRef.current = validate
+  const validationRef = useRef(validation)
+  validationRef.current = validation
   const onSaveViewStateRef = useRef(onSaveViewState)
   onSaveViewStateRef.current = onSaveViewState
 
@@ -149,18 +147,23 @@ export const useMonacoCellEditor = ({
   }, [flushViewStateSave])
 
   const triggerValidation = useCallback(() => {
-    if (!monacoRef.current || !editorRef.current) return
+    const ed = editorRef.current
+    const mon = monacoRef.current
+    if (!mon || !ed) return
+    // A list can take long to answer, or never do. The mark of the last check
+    // goes before the wait, and with it the cache that would skip this check.
+    const query = getQueryFromCursor(ed)
+    if (query && validationRef.current.mustWait(query.query)) {
+      clearValidationMarkers(mon, ed, cellId)
+    }
     validateQueryJIT(
-      monacoRef.current,
-      editorRef.current,
+      mon,
+      ed,
       cellId,
       () => ({}),
-      (q, signal) =>
-        validateRef.current
-          ? validateRef.current(q, signal)
-          : quest.validateQuery(q, signal),
+      (q, signal) => validationRef.current.validate(q, signal),
     )
-  }, [cellId, quest])
+  }, [cellId])
 
   const scheduleValidation = useCallback(() => {
     if (validationTimeoutRef.current) {
@@ -191,6 +194,12 @@ export const useMonacoCellEditor = ({
       reportHeight()
 
       contextMenuCleanupRef.current = pinMonacoContextMenu(ed)
+      const model = ed.getModel()
+      if (model) {
+        variableModelCleanupRef.current = registerVariableModel(model, () =>
+          getVariableSuggestionsRef.current(),
+        )
+      }
 
       ed.onDidFocusEditorWidget(onFocus)
       ed.onDidChangeCursorPosition(() => {
@@ -243,11 +252,26 @@ export const useMonacoCellEditor = ({
   }, [])
 
   useEffect(() => {
+    getVariableSuggestionsRef.current = getVariableSuggestions
+  }, [getVariableSuggestions])
+
+  useEffect(
+    () =>
+      validation.onOutdated(() => {
+        clearValidationMarkers(monacoRef.current, editorRef.current, cellId)
+        scheduleValidation()
+      }),
+    [validation, cellId, scheduleValidation],
+  )
+
+  useEffect(() => {
     if (editorMounted) return
     clearPendingTimers()
     flushViewStateSave()
     contextMenuCleanupRef.current?.()
     contextMenuCleanupRef.current = null
+    variableModelCleanupRef.current?.()
+    variableModelCleanupRef.current = null
     if (editorRef.current && monacoRef.current) {
       clearModelMarkers(monacoRef.current, editorRef.current)
       clearValidationMarkers(monacoRef.current, editorRef.current, cellId)
@@ -261,6 +285,8 @@ export const useMonacoCellEditor = ({
       clearPendingTimers()
       contextMenuCleanupRef.current?.()
       contextMenuCleanupRef.current = null
+      variableModelCleanupRef.current?.()
+      variableModelCleanupRef.current = null
       if (editorRef.current && monacoRef.current) {
         clearModelMarkers(monacoRef.current, editorRef.current)
         clearValidationMarkers(monacoRef.current, editorRef.current, cellId)

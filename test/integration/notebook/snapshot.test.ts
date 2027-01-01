@@ -5,6 +5,7 @@ import {
   buildSnapshot,
   formatSnapshot,
   serializeCell,
+  summarizeCells,
 } from "../../../src/utils/ai/notebookSnapshot"
 import { __resetNotebookAIBridgeForTests } from "../../../src/utils/notebooks/notebookAIBridge"
 import {
@@ -15,7 +16,16 @@ import {
 } from "../../../src/utils/notebooks/notebookController"
 import { __resetNotebookBufferQueuesForTests } from "../../../src/utils/notebooks/notebookBufferQueue"
 import { db } from "../../../src/store/db"
+import { replaceNotebookGlobals } from "../../../src/store/notebookGlobals"
+import {
+  GLOBAL_OPTIONS_OWNER,
+  notebookOptionsOwner,
+  saveStoredOptions,
+  type StoredVariableOptions,
+} from "../../../src/store/notebookOptions"
 import { saveCellSnapshot } from "../../../src/store/notebookResults"
+import { variableOptionsContext } from "../../../src/scenes/Editor/Notebook/variables/options/fetchVariableOptions"
+import type { ChartConfig } from "../../../src/scenes/Editor/Notebook/CellChart/chartTypes"
 import type {
   NotebookCell,
   NotebookSettings,
@@ -33,6 +43,39 @@ const sql = (
   ...overrides,
 })
 
+const queryList = (name: string) => ({
+  name,
+  kind: "list" as const,
+  source: {
+    type: "query" as const,
+    query: "SELECT DISTINCT symbol FROM fx_trades",
+  },
+  sort: "none" as const,
+  multi: true,
+  includeAll: true,
+  all: { mode: "list" as const },
+  selected: "all" as const,
+})
+
+// What its stored values were read with: no variable is in its query.
+const READ_WITH = variableOptionsContext(queryList(""), [])
+
+// The wire shape apply_notebook_state accepts: every field, null when unused.
+const expressionWire = (name: string, value: string | null) => ({
+  name,
+  kind: "expression",
+  label: null,
+  description: null,
+  value,
+  source: null,
+  sort: null,
+  multi: null,
+  include_all: null,
+  all: null,
+  selected: null,
+  authored: null,
+})
+
 const makeController = (
   bufferId: number,
   cells: NotebookCell[],
@@ -42,6 +85,7 @@ const makeController = (
 ): NotebookController => ({
   bufferId,
   kind: "live",
+  waitForVariableOptions: () => Promise.resolve([]),
   mutate: (transition) =>
     Promise.resolve(
       transition({
@@ -101,6 +145,293 @@ beforeEach(async () => {
 })
 
 describe("buildSnapshot", () => {
+  it("reports a cell's time range, shift and header flag only when set, never on markdown", async () => {
+    // Given
+    const cells = [
+      sql("a", "SELECT 1", {
+        timeRange: { from: "now-15m", to: "now" },
+        timeShift: "-1d",
+      }),
+      sql("b", "SELECT 2"),
+      sql("c", "# note", {
+        type: "markdown",
+        timeRange: { from: "now-15m", to: "now" },
+      }),
+    ]
+    const id = await seedNotebook({ cells })
+
+    // When
+    const snap = await buildSnapshot(id)
+    const summaries = summarizeCells(cells, undefined, () => "unrequested")
+    const details = serializeCell(
+      cells,
+      "a",
+      id,
+      false,
+      undefined,
+      "unrequested",
+      true,
+    )
+
+    // Then
+    expect(snap?.status).toBe("ok")
+    if (snap?.status === "ok") {
+      expect(snap.cells[0]).toMatchObject({
+        time_range: { from: "now-15m", to: "now" },
+        time_shift: "-1d",
+      })
+      expect(snap.cells[1].time_range).toBeUndefined()
+      expect(snap.cells[1].time_shift).toBeUndefined()
+      expect(snap.cells[2].time_range).toBeUndefined()
+      expect(formatSnapshot(snap)).toContain("time_shift: -1d")
+    }
+    expect(summaries[0].time_shift).toBe("-1d")
+    expect(summaries[1].time_shift).toBeUndefined()
+    expect(details.time_range).toEqual({ from: "now-15m", to: "now" })
+    expect(details.time_shift).toBe("-1d")
+  })
+
+  it("reports stored values for notebook lists only, never for globals", async () => {
+    // Given a notebook list and a global list, both with stored values
+    await replaceNotebookGlobals([queryList("venue")])
+    const id = await seedNotebook({
+      cells: [sql("a", "SELECT 1")],
+      settings: { variables: [queryList("pair")] },
+    })
+    await saveStoredOptions({
+      owner: notebookOptionsOwner(id),
+      name: "pair",
+      options: [
+        { value: "'EURUSD'", label: "EURUSD" },
+        { value: "'GBPUSD'", label: "GBPUSD" },
+      ],
+      fetchedAt: Date.UTC(2026, 8, 10, 12, 0, 0),
+      truncated: true,
+      context: READ_WITH,
+    })
+    await saveStoredOptions({
+      owner: GLOBAL_OPTIONS_OWNER,
+      name: "venue",
+      options: [{ value: "'LSE'", label: "LSE" }],
+      fetchedAt: Date.UTC(2026, 8, 10, 12, 0, 0),
+    })
+
+    // When
+    const snap = await buildSnapshot(id, true)
+    await replaceNotebookGlobals([])
+    await db.notebook_options
+      .where("owner")
+      .equals(GLOBAL_OPTIONS_OWNER)
+      .delete()
+
+    // Then
+    if (snap?.status !== "ok") throw new Error("expected an ok snapshot")
+    expect(snap.variable_values).toEqual([
+      {
+        name: "pair",
+        count: 2,
+        fetched_at: Date.UTC(2026, 8, 10, 12, 0, 0),
+        truncated: true,
+      },
+    ])
+    const text = formatSnapshot(snap)
+    expect(text).toContain("pair: list all (multi)\n")
+    expect(text).toContain("venue: list all (multi)\n")
+  })
+
+  const FETCHED_AT = Date.UTC(2026, 8, 10, 12, 0, 0)
+  const NO_ROWS = "The query returned no values."
+  const EURUSD = { value: "'EURUSD'", label: "EURUSD" }
+  const live = { options: [EURUSD], fetchedAt: FETCHED_AT }
+  const READ_WITH_ANOTHER = variableOptionsContext(
+    { ...queryList(""), sort: "alphaAsc" },
+    [],
+  )
+  type LiveValues = ReturnType<
+    NonNullable<NotebookController["readVariableValues"]>
+  >
+
+  it.each<
+    [
+      state: string,
+      values:
+        | { live: LiveValues }
+        | { stored?: Partial<StoredVariableOptions> },
+      entry: object,
+    ]
+  >([
+    ["open: loaded", { live }, { count: 1, fetched_at: FETCHED_AT }],
+    [
+      "open: loaded without the NULL of its query",
+      { live: { ...live, skippedNulls: 3 } },
+      { count: 1, fetched_at: FETCHED_AT, nulls_skipped: true },
+    ],
+    [
+      "open: loaded, but the last refresh failed",
+      {
+        live: { ...live, error: `<b>${"x".repeat(300)}`, stale: true },
+      },
+      {
+        count: 1,
+        fetched_at: FETCHED_AT,
+        last_refresh_error: `<b>${"x".repeat(194)}...`,
+      },
+    ],
+    [
+      "open: loaded, but nothing is picked",
+      { live: { ...live, error: "Select at least one value." } },
+      {
+        count: 1,
+        fetched_at: FETCHED_AT,
+        error: "Select at least one value.",
+      },
+    ],
+    [
+      "open: loaded with no rows",
+      { live: { options: [], error: NO_ROWS } },
+      { error: NO_ROWS },
+    ],
+    [
+      "open: being loaded",
+      { live: { refreshing: true } },
+      { refreshing: true },
+    ],
+    [
+      "open: failed and never loaded",
+      { live: { options: [], error: "no table", stale: true } },
+      { error: "no table" },
+    ],
+    ["open: never read", { live: {} }, {}],
+    [
+      "closed: loaded, but the last refresh failed",
+      { stored: { stale: true } },
+      {
+        count: 2,
+        fetched_at: FETCHED_AT,
+        last_refresh_error: "The last refresh failed. Its error is not stored.",
+      },
+    ],
+    [
+      "closed: cut, and without the NULL of its query",
+      { stored: { truncated: true, skippedNulls: 1 } },
+      {
+        count: 2,
+        fetched_at: FETCHED_AT,
+        truncated: true,
+        nulls_skipped: true,
+      },
+    ],
+    [
+      "closed: loaded with no rows",
+      { stored: { options: [] } },
+      { count: 0, fetched_at: FETCHED_AT },
+    ],
+    ["closed: nothing stored", {}, {}],
+    [
+      "closed: loaded for another query or input",
+      { stored: { context: READ_WITH_ANOTHER } },
+      {},
+    ],
+    [
+      "closed: loaded for another one, and the last refresh failed",
+      { stored: { context: READ_WITH_ANOTHER, stale: true } },
+      {},
+    ],
+    [
+      "closed: loaded by a version that did not say for what",
+      { stored: { context: undefined } },
+      {},
+    ],
+  ])("tells what a query list has, %s", async (_, values, entry) => {
+    // Given a notebook with a query list. An open one has older values stored
+    const cells = [sql("a", "SELECT 1")]
+    const settings = { variables: [queryList("pair")] }
+    const id = await seedNotebook({ cells, settings })
+    const stored = "live" in values ? {} : values.stored
+    if (stored)
+      await saveStoredOptions({
+        owner: notebookOptionsOwner(id),
+        name: "pair",
+        options: [EURUSD, { value: "'GBPUSD'", label: "GBPUSD" }],
+        fetchedAt: FETCHED_AT,
+        context: READ_WITH,
+        ...stored,
+      })
+    if ("live" in values)
+      registerController({
+        ...makeController(id, cells, settings),
+        readVariableValues: () => values.live,
+      })
+
+    // When an agent reads it with and without Read
+    const snap = await buildSnapshot(id, true)
+    const withheld = await buildSnapshot(id, false)
+
+    // Then the state and the chat context say the same, and nothing without Read
+    if (snap?.status !== "ok" || withheld?.status !== "ok")
+      throw new Error("expected ok snapshots")
+    expect(snap.variable_values).toEqual([{ name: "pair", ...entry }])
+    const [, line] = /^ {2}variable_values: (.*)$/m.exec(formatSnapshot(snap))!
+    expect(JSON.parse(line)).toEqual(snap.variable_values)
+    // Which could otherwise end the block that the context is in.
+    expect(line).not.toMatch(/[<>]/)
+    expect(withheld.variable_values).toBeUndefined()
+    expect(formatSnapshot(withheld)).not.toContain("variable_values")
+  })
+
+  it("keeps global variables visible when saved local names conflict", async () => {
+    // Given
+    await replaceNotebookGlobals([
+      { name: "sym", kind: "expression", value: "'EURUSD'" },
+      { name: "venue", kind: "expression", value: "'LSE'" },
+    ])
+    const id = await seedNotebook({
+      cells: [sql("a", "SELECT @sym FROM trades")],
+      settings: {
+        variables: [{ name: "sym", kind: "expression", value: "'GBPUSD'" }],
+      },
+    })
+
+    // When
+    const snap = await buildSnapshot(id, true)
+    await replaceNotebookGlobals([])
+
+    // Then
+    if (snap?.status !== "ok") throw new Error("expected an ok snapshot")
+    expect(snap.global_variables).toEqual([
+      expressionWire("sym", null),
+      expressionWire("venue", null),
+    ])
+    expect(snap.current_global_variable_values).toEqual({
+      sym: "'EURUSD'",
+      venue: "'LSE'",
+    })
+    expect(formatSnapshot(snap)).toContain("global_variables")
+  })
+
+  it("carries a candlestick volume column in the wire shape", async () => {
+    // Given
+    const ohlc = { open: "o", high: "h", low: "l", close: "c" }
+    const cell = sql("a", "SELECT 1", {
+      mode: "draw",
+      chartConfig: {
+        xColumn: "ts",
+        queries: [{ type: "candlestick", yColumns: [], ohlc, volume: "v" }],
+      },
+    })
+    const id = await seedNotebook({ cells: [cell] })
+    // When
+    const snap = await buildSnapshot(id)
+    // Then
+    if (snap?.status !== "ok") throw new Error("expected ok snapshot")
+    expect(snap.cells[0].chart_config?.queries[0]).toEqual({
+      type: "candlestick",
+      y_columns: [],
+      ohlc,
+      volume: "v",
+    })
+  })
+
   it("reports a run-marked cell's stored view when the snapshot index is unavailable", async () => {
     // Given a background notebook whose run-marked cell has no snapshot row,
     // and an index that rejects every read
@@ -163,6 +494,125 @@ describe("buildSnapshot", () => {
     if (snap?.status === "ok") {
       expect(snap.cells.map((c) => c.id)).toEqual(["b"])
     }
+  })
+
+  it("reports when a drawn chart's data was fetched and never counts the chart as a run", async () => {
+    // Given a mounted draw cell showing a two-statement chart, never run
+    const drawn = sql("a", "SELECT 1;\nSELECT 2", {
+      mode: "draw",
+      result: {
+        results: [
+          {
+            type: "dql",
+            query: "SELECT 1",
+            columns: [],
+            dataset: [],
+            count: 0,
+            fetchedAt: 5,
+          },
+          {
+            type: "dql",
+            query: "SELECT 2",
+            columns: [],
+            dataset: [],
+            count: 0,
+            fetchedAt: 9,
+          },
+        ],
+        activeResultIndex: 0,
+        timestamp: 9,
+      },
+    })
+    const id = await seedNotebook({ cells: [drawn] })
+    registerController(makeController(id, [drawn]))
+
+    // When every read path reports it
+    const snap = await buildSnapshot(id, true)
+    const summary = summarizeCells(
+      [drawn],
+      undefined,
+      () => "unrequested",
+      true,
+    )[0]
+    const details = serializeCell(
+      [drawn],
+      "a",
+      id,
+      false,
+      undefined,
+      "unrequested",
+      true,
+    )
+
+    // Then each one gives the latest fetch time and no run status
+    const cell = snap?.status === "ok" ? snap.cells[0] : undefined
+    expect(cell).toMatchObject({ refreshed_at: 9, last_run_status: "none" })
+    expect(summary).toMatchObject({ refreshed_at: 9, last_run_status: "none" })
+    expect(details).toMatchObject({ refreshed_at: 9, last_run_status: "none" })
+    if (snap?.status === "ok")
+      expect(formatSnapshot(snap)).toContain("refreshed_at: 9")
+  })
+
+  it("dates all chart reads from the oldest plotted query, not the last fetch", async () => {
+    // Given two prices, a newer empty query, and a still newer unplottable result
+    const results = [1, 2, undefined, null].map((price, i) => ({
+      type: "dql" as const,
+      query: `SELECT ts, price FROM prices${i}`,
+      columns: [
+        { name: "ts", type: "TIMESTAMP" },
+        { name: "price", type: "DOUBLE" },
+      ],
+      dataset: price === undefined ? [] : [[1000, price]],
+      count: price === undefined ? 0 : 1,
+      fetchedAt: [5, 9, 12, 15][i],
+    }))
+    const value = results.map((r) => r.query).join("; ")
+    const result = { results, activeResultIndex: 0, timestamp: 15 }
+    const series = ["q0", "q1"].map((datasetId) => ({
+      type: "line",
+      datasetId,
+      encode: { x: "ts", y: "price" },
+    }))
+    const charts: [
+      refreshedAt: number | undefined,
+      config: Partial<ChartConfig>,
+      loaded?: false,
+    ][] = [
+      [5, {}],
+      [5, { singleQuery: 0 }],
+      [9, { singleQuery: 1 }],
+      // Loaded, but no mark is drawn: no values, no rows, a wrong column
+      [undefined, { singleQuery: 3 }],
+      [undefined, { singleQuery: 2 }],
+      [
+        undefined,
+        { singleQuery: 0, queries: [{ type: "line", yColumns: ["prise"] }] },
+      ],
+      // Loaded, but a custom chart's marks come from two statements
+      [undefined, { custom: { option: { series } } }],
+      [undefined, {}, false],
+    ]
+    const cells = charts.map(([, config, loaded = true], i) =>
+      sql(`c${i}`, value, {
+        mode: "draw",
+        chartConfig: { xColumn: "ts", queries: [], ...config },
+        ...(loaded && { result }),
+      }),
+    )
+    const id = await seedNotebook({ cells })
+    registerController(makeController(id, cells))
+    // When the agent reads them
+    const snap = await buildSnapshot(id, true)
+    const summaries = summarizeCells(cells, undefined, () => "loaded", true)
+    const details = cells.map((cell) =>
+      serializeCell(cells, cell.id, id, false, undefined, "loaded", true),
+    )
+    // Then none borrows the fetch time of a query that gives it no marks
+    if (snap?.status !== "ok") throw new Error("expected ok snapshot")
+    for (const read of [snap.cells, summaries, details])
+      expect(read.map((cell) => cell.refreshed_at)).toEqual(
+        charts.map(([refreshedAt]) => refreshedAt),
+      )
   })
 
   it("reports editor when the mounted cell's saved result is known missing", async () => {
@@ -454,8 +904,8 @@ describe("buildSnapshot", () => {
       cells,
       settings: {
         variables: [
-          { name: "x", value: "10" },
-          { name: "sym", value: "'BTC'" },
+          { name: "x", kind: "expression", value: "10" },
+          { name: "sym", kind: "expression", value: "'BTC'" },
         ],
       },
     })
@@ -464,8 +914,8 @@ describe("buildSnapshot", () => {
     const b = await buildSnapshot(withoutVarsId)
     if (a?.status === "ok" && b?.status === "ok") {
       expect(a.variables).toEqual([
-        { name: "x", value: null },
-        { name: "sym", value: null },
+        expressionWire("x", null),
+        expressionWire("sym", null),
       ])
       expect(a.current_variable_values).toEqual({ x: "10", sym: "'BTC'" })
       expect(b.variables).toBeUndefined()
@@ -513,6 +963,7 @@ describe("buildSnapshot", () => {
       name: "Trades",
       chartConfig: {
         xColumn: "ts",
+        leftAxis: { min: 0, max: 100 },
         queries: [{ type: "line", yColumns: ["price", "volume"] }],
       },
     })
@@ -532,6 +983,7 @@ describe("buildSnapshot", () => {
         x_column: "ts",
         fit_x_axis_to_data: false,
         queries: [{ type: "line", y_columns: ["price", "volume"] }],
+        left_axis: { min: 0, max: 100 },
       })
       expect(snap.cells[0].name).toBe("Trades")
       expect(snap.cells[0].mode).toBe("draw")
@@ -576,7 +1028,7 @@ describe("formatSnapshot", () => {
     // Then the block lists the notebook, the cell and its grid placement
     expect(out).toContain(`buffer_id: ${id}`)
     expect(out).toContain("layout_mode: grid")
-    expect(out).toContain("- id: a")
+    expect(out).toContain('- id: "a"')
     expect(out).toContain("editor_height: auto")
     expect(out).toContain("result_height: auto")
     expect(out).toContain("mode: null")
@@ -625,6 +1077,34 @@ describe("formatSnapshot", () => {
     })
     expect(out).toContain('highlight_config: {"identity_columns":["symbol"]')
   })
+
+  it.each<[string, string, Partial<NotebookCell>, unknown]>([
+    ["cell id", "- id:", { id: "<a>" }, "<a>"],
+    ["maximized cell id", "maximized_cell_id:", { id: "<a>" }, "<a>"],
+    [
+      "cell time range",
+      "      time_range:",
+      { timeRange: { from: "2026-01-01 (<a>)", to: "now" } },
+      { from: "2026-01-01 (<a>)", to: "now" },
+    ],
+  ])(
+    "keeps angle brackets in a %s across a copy back",
+    async (_, key, patch, value) => {
+      // Given a notebook from an edited file
+      const cell = sql("a", "SELECT 1", patch)
+      const id = await seedNotebook({ cells: [cell], maximizedCellId: cell.id })
+
+      // When the snapshot is formatted and the model copies the JSON back
+      const out = formatSnapshot((await buildSnapshot(id))!)
+      const line = out.split("\n").find((l) => l.includes(key))!
+
+      // Then the prompt shows no raw tag characters and the text is unchanged
+      expect(line).not.toMatch(/[<>]/)
+      expect(JSON.parse(line.slice(line.indexOf(key) + key.length))).toEqual(
+        value,
+      )
+    },
+  )
 
   it("keeps angle brackets in highlight rule text across a copy back", async () => {
     // Given a contains rule whose text carries angle brackets
@@ -679,8 +1159,8 @@ describe("formatSnapshot", () => {
       cells: [sql("a", "SELECT @x")],
       settings: {
         variables: [
-          { name: "x", value: "10" },
-          { name: "sym", value: "'BTC'" },
+          { name: "x", kind: "expression", value: "10" },
+          { name: "sym", kind: "expression", value: "'BTC'" },
         ],
       },
     })

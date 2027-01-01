@@ -3,6 +3,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest"
 import type { QueryExecResult } from "../../../hooks/useQueryExecution"
 import type {
   CellResult,
+  DqlQueryResult,
   NotebookCell,
   NotebookSettings,
   NotebookViewState,
@@ -13,6 +14,7 @@ import {
   MAX_NOTEBOOK_CELLS,
 } from "../../../store/notebook"
 import type { CellResultStatusReader } from "./cellSizing"
+import { savedVariablesParameter } from "./declareUtils"
 import type { ViewParts } from "../../../utils/notebooks/notebookDexieView"
 import {
   cellModeChangePatch,
@@ -36,6 +38,7 @@ import {
   cellIdsInViewOrder,
   cellToolbarMenuFlags,
   cellToolbarTier,
+  isPreviewCellTimeCompact,
   clearCellAutoRefresh,
   cloneNotebookViewState,
   cloneNotebookViewStateWithCellIdMap,
@@ -183,6 +186,35 @@ describe("singleResultFromExec", () => {
     })
   })
 
+  it.each(["SELECT @x", "SELECT @x;", "-- the latest\nSELECT @x ;\n"])(
+    "keeps the variables that %j was read with",
+    (text) => {
+      // Given the result of a cell's whole text, read with a variable
+      const exec: QueryExecResult = {
+        type: "dql",
+        query: text,
+        effectiveQuery: `DECLARE @x := 1\n${text}`,
+        columns: [{ name: "x", type: "INT" }],
+        dataset: [[1]],
+        count: 1,
+      }
+
+      // When it is recorded for the text's statement
+      const result = singleResultFromExec(exec, "SELECT @x")
+
+      // Then a download of the rows on screen finds the variable
+      expect(result).toMatchObject({
+        effectiveQuery: "DECLARE @x := 1\nSELECT @x",
+      })
+      expect(
+        savedVariablesParameter(
+          "SELECT @x",
+          (result as DqlQueryResult).effectiveQuery,
+        ),
+      ).toBe("@x := 1")
+    },
+  )
+
   it("maps error exec to ErrorQueryResult with error message", () => {
     // Given an error exec with a message
     const exec: QueryExecResult = {
@@ -266,6 +298,7 @@ describe("isUnverifiableExecError", () => {
     for (const error of [
       "Cancelled by user",
       "An error occurred, please try again",
+      "The request is probably too long: the server gave no answer. Shorten the SQL or select fewer values.",
       "Failed to read response: TypeError",
       "Invalid JSON response from the server: x",
       "QuestDB is not reachable [504]",
@@ -2293,7 +2326,7 @@ describe("cloneNotebookViewState", () => {
         { i: "a", x: 0, y: 0, w: 6, h: 4 },
         { i: "b", x: 6, y: 0, w: 6, h: 4 },
       ],
-      variables: [{ name: "x", value: "1" }],
+      variables: [{ name: "x", kind: "expression", value: "1" }],
     },
   })
 
@@ -2391,7 +2424,9 @@ describe("cloneNotebookViewState", () => {
   it("copies variables by value, not by reference", () => {
     const src = source()
     const out = cloneNotebookViewState(src, seqIds())
-    expect(out.settings?.variables).toEqual([{ name: "x", value: "1" }])
+    expect(out.settings?.variables).toMatchObject([
+      { name: "x", kind: "expression", value: "1" },
+    ])
     expect(out.settings?.variables).not.toBe(src.settings?.variables)
   })
 
@@ -2416,11 +2451,13 @@ describe("cloneNotebookViewState", () => {
   it("handles settings without a layout", () => {
     const src: NotebookViewState = {
       cells: [{ id: "a", position: 0, value: "x" }],
-      settings: { variables: [{ name: "v", value: "1" }] },
+      settings: { variables: [{ name: "v", kind: "expression", value: "1" }] },
     }
     const out = cloneNotebookViewState(src, seqIds())
     expect(out.settings?.layout).toBeUndefined()
-    expect(out.settings?.variables).toEqual([{ name: "v", value: "1" }])
+    expect(out.settings?.variables).toMatchObject([
+      { name: "v", kind: "expression", value: "1" },
+    ])
   })
 })
 
@@ -2754,6 +2791,20 @@ describe("cellToolbarTier", () => {
     // Then maximized forces the expanded toolbar
     expect(cellToolbarTier(0, true)).toBe("expanded")
     expect(cellToolbarTier(479, true)).toBe("expanded")
+  })
+})
+
+describe("isPreviewCellTimeCompact", () => {
+  it("collapses to an icon only below 320px when not maximized", () => {
+    // Given narrow preview cards under 320px and half-width cards at or above 320px
+    // When checking whether preview cell time collapses to an icon
+    // Then only narrow unmaximized cards collapse
+    expect(isPreviewCellTimeCompact(0, false)).toBe(true)
+    expect(isPreviewCellTimeCompact(319, false)).toBe(true)
+    expect(isPreviewCellTimeCompact(320, false)).toBe(false)
+    expect(isPreviewCellTimeCompact(465, false)).toBe(false)
+    expect(isPreviewCellTimeCompact(0, true)).toBe(false)
+    expect(isPreviewCellTimeCompact(319, true)).toBe(false)
   })
 })
 
@@ -3496,7 +3547,9 @@ describe("buildAppliedNotebookState", () => {
   it("variables: set when provided, cleared on null, untouched when omitted", () => {
     const current = {
       cells: [cell("a", "SELECT 1")],
-      settings: { variables: [{ name: "x", value: "1" }] },
+      settings: {
+        variables: [{ name: "x", kind: "expression" as const, value: "1" }],
+      },
       maximizedCellId: null,
     }
     const request = { cells: [{ id: "a", preserveValue: true as const }] }
@@ -3504,7 +3557,7 @@ describe("buildAppliedNotebookState", () => {
     expect(
       buildAppliedNotebookState(current, request, unrequested).settings
         .variables,
-    ).toEqual([{ name: "x", value: "1" }])
+    ).toEqual([{ name: "x", kind: "expression", value: "1" }])
     // When variables are null → cleared
     expect(
       buildAppliedNotebookState(
@@ -3519,11 +3572,11 @@ describe("buildAppliedNotebookState", () => {
         current,
         {
           ...request,
-          variables: [{ name: "y", value: "2" }],
+          variables: [{ name: "y", kind: "expression", value: "2" }],
         },
         unrequested,
       ).settings.variables,
-    ).toEqual([{ name: "y", value: "2" }])
+    ).toEqual([{ name: "y", kind: "expression", value: "2" }])
   })
 })
 

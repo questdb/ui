@@ -12,6 +12,12 @@ import {
   saveCellSnapshot,
 } from "../../../src/store/notebookResults"
 import {
+  GLOBAL_OPTIONS_OWNER,
+  loadStoredOptions,
+  notebookOptionsOwner,
+  saveStoredOptions,
+} from "../../../src/store/notebookOptions"
+import {
   listNotebookCellLayoutIds,
   saveNotebookColumnLayout,
 } from "../../../src/scenes/Editor/Notebook/notebookColumnLayoutStore"
@@ -63,7 +69,9 @@ beforeEach(async () => {
   __resetNotebookUndoHistoryForTests()
   localStorage.clear()
   await db.buffers.clear()
+  await db.notebook_globals.clear()
   await db.notebook_results.clear()
+  await db.notebook_options.clear()
 })
 
 describe("deleteOrphanCellResults", () => {
@@ -131,5 +139,76 @@ describe("deleteOrphanCellResults", () => {
     // Then an undo of the delete still finds b's rows and layout
     expect(await loadSnapshotCellIds(x)).toEqual(["a", "b"])
     expect(listNotebookCellLayoutIds(x)).toEqual(["a", "b"])
+  })
+
+  it("sweeps stored variable options of deleted notebooks and undeclared variables while keeping declared query lists", async () => {
+    // Given a live notebook with one query list and one expression, globals with
+    // one query list, plus orphan rows for deleted notebooks and undeclared variables
+    const liveId = await db.buffers.add({
+      label: "nb",
+      value: "",
+      position: 0,
+      notebookViewState: {
+        cells: [cell("a")],
+        settings: {
+          variables: [
+            {
+              name: "sym",
+              kind: "list",
+              source: { type: "query", query: "SELECT s FROM t" },
+              sort: "none",
+              multi: false,
+              includeAll: true,
+              all: { mode: "list" },
+              selected: "all",
+            },
+            { name: "fixed", kind: "expression", value: "1" },
+          ],
+        },
+      },
+    })
+    await db.notebook_globals.put({
+      id: "globals",
+      revision: 1,
+      variables: [
+        {
+          name: "venue",
+          kind: "list",
+          source: { type: "query", query: "SELECT v FROM t" },
+          sort: "none",
+          multi: false,
+          includeAll: true,
+          all: { mode: "list" },
+          selected: "all",
+        },
+      ],
+    })
+    const deletedOwner = notebookOptionsOwner(liveId + 100)
+    const optionRow = (owner: string, name: string) => ({
+      owner,
+      name,
+      options: [{ value: "'LSE'", label: "LSE" }],
+      fetchedAt: 1,
+    })
+    await saveStoredOptions(optionRow(notebookOptionsOwner(liveId), "sym"))
+    await saveStoredOptions(optionRow(notebookOptionsOwner(liveId), "removed"))
+    await saveStoredOptions(optionRow(notebookOptionsOwner(liveId), "fixed"))
+    await saveStoredOptions(optionRow(deletedOwner, "sym"))
+    await saveStoredOptions(optionRow(GLOBAL_OPTIONS_OWNER, "venue"))
+    await saveStoredOptions(optionRow(GLOBAL_OPTIONS_OWNER, "removed_global"))
+
+    // When the orphan sweep runs
+    await deleteOrphanCellResults()
+
+    // Then only declared query-list option rows remain
+    expect(
+      (await loadStoredOptions(notebookOptionsOwner(liveId))).map(
+        (r) => r.name,
+      ),
+    ).toEqual(["sym"])
+    expect(await loadStoredOptions(deletedOwner)).toEqual([])
+    expect(
+      (await loadStoredOptions(GLOBAL_OPTIONS_OWNER)).map((r) => r.name),
+    ).toEqual(["venue"])
   })
 })

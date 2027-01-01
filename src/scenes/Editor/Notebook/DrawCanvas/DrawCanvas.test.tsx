@@ -16,11 +16,12 @@ import { eventBus } from "../../../../modules/EventBus"
 import { EventType } from "../../../../modules/EventBus/types"
 import { applyCellSettings } from "../cellSettings"
 import type { DrawSettings } from "../CellChart/drawSettings"
+import { CHART_TYPES } from "../CellChart/chartTypes"
 import {
   CellOverlayProvider,
   CellOverlaySlot,
 } from "../settingsDrawer/CellOverlayContext"
-import { resultOf, testChartInstance } from "./chartTestHarness"
+import { resultOf, sqlOf, testChartInstance } from "./chartTestHarness"
 
 const BUFFER_ID = 46
 
@@ -69,6 +70,8 @@ const actions = {
   updateCell: vi.fn(),
   updateSettings: () => undefined,
   getVariables: () => [],
+  declareVariables: () => undefined,
+  getCellDeclareEntries: () => [],
 }
 const state = { settings: {} }
 vi.mock("../NotebookProvider", () => ({
@@ -76,6 +79,7 @@ vi.mock("../NotebookProvider", () => ({
   useNotebookBufferId: () => 46,
   useNotebookMode: () => "edit",
   useNotebookSettings: () => state.settings,
+  useNotebookVariablesState: () => undefined,
 }))
 vi.mock("../CellChart/lazyCharts", () => ({
   ChartSuspense: ({ children }: { children: React.ReactNode }) => (
@@ -88,7 +92,11 @@ vi.mock("../CellChart/lazyCharts", () => ({
     option: unknown
     onInstance: (instance: EChartsType) => void
   }) => {
-    useLayoutEffect(() => onInstance(testChartInstance), [onInstance])
+    useLayoutEffect(() => {
+      onInstance(
+        Object.assign({}, testChartInstance, { getModel: () => undefined }),
+      )
+    }, [onInstance])
     return (
       <div aria-label="Renderer option" data-hook="stub-chart">
         {JSON.stringify(option)}
@@ -98,13 +106,13 @@ vi.mock("../CellChart/lazyCharts", () => ({
   LazyCustomChart: () => <div />,
   LazyVisualCanvas: (props: {
     events?: Record<string, unknown>
-    clickVariableValue?: string
+    clickVariableValues?: readonly string[]
   }) => {
     ;(globalThis as unknown as { __visualEvents?: unknown }).__visualEvents =
       props.events
     return (
       <output aria-label="Selected expression">
-        {props.clickVariableValue}
+        {props.clickVariableValues}
       </output>
     )
   },
@@ -342,6 +350,188 @@ it.each([
 )
 
 describe("DrawCanvas render report", () => {
+  it.each(CHART_TYPES.filter((type) => type !== "pie" && type !== "events"))(
+    "warns about the capped query drawn as %s in the chart and report",
+    (type) => {
+      // Given a complete query and a partial result, overlaid by default for scatter
+      const names =
+        type === "scatter"
+          ? ["x", "price"]
+          : ["x", "price", "open", "high", "low", "close"]
+      const statements = ["a", "b"].map((table) => ({
+        query: `SELECT * FROM ${table}`,
+        columns: names.map((name) => ({ name, type: "DOUBLE" })),
+        rows: [1, 2].map((x) => [x, 3, 2, 5, 1, 4].slice(0, names.length)),
+      }))
+      const frame = resultOf(statements)
+      const [first, second] = frame.results
+      if (first.type !== "dql" || second.type !== "dql")
+        throw new Error("Expected rows")
+      first.fetchedAt = 20
+      second.fetchedAt = 10
+      second.count = 3
+      const cell = { ...cellWith(frame), value: sqlOf(statements) }
+      if (type !== "scatter")
+        cell.chartConfig = {
+          singleQuery: 1,
+          xColumn: "x",
+          queries: [
+            null,
+            {
+              type,
+              yColumns: ["price"],
+              band: { lower: "low", upper: "high" },
+              range: { start: "low", end: "high" },
+              heatmap: { y: "low", value: "high" },
+              box: {
+                min: "low",
+                q1: "open",
+                median: "price",
+                q3: "close",
+                max: "high",
+              },
+            },
+          ],
+        }
+      vi.stubGlobal("__sql", cell.value)
+      // When the chart can still draw the returned prefix
+      const view = renderComponent(ui(cell))
+      // Then the chart and report identify only the incomplete query
+      const message =
+        "Query 2: Results were truncated. The chart uses only the first 2 rows."
+      expect(screen.getByText(message)).toBeVisible()
+      const problems = [{ severity: "warning", message }]
+      expect(getCell(cell)).toMatchObject({
+        refreshed_at: 10,
+        render_report: {
+          status: "drawn",
+          ...(type === "scatter" && { drawn: { series: 2, points: 4 } }),
+          problems,
+        },
+      })
+      if (type !== "scatter") return
+
+      // When the same overlay's first reading falls beyond the fetched prefix
+      const empty = {
+        ...second,
+        dataset: second.dataset.map(([x]) => [x, null]),
+      }
+      const next = {
+        ...cell,
+        result: { ...frame, timestamp: 2, results: [first, empty] },
+      }
+      // Then only the baseline's marks date the chart before and after mount.
+      expect(getCell(next).refreshed_at).toBe(20)
+      view.rerender(ui(next))
+      expect(screen.getByText(message)).toBeVisible()
+      expect(getCell(next)).toMatchObject({
+        refreshed_at: 20,
+        render_report: {
+          status: "drawn",
+          drawn: { series: 1, points: 2 },
+          problems,
+        },
+      })
+      const alone = {
+        ...next,
+        chartConfig: { xColumn: "x", singleQuery: 0, queries: [] },
+      }
+      view.rerender(ui(alone))
+      expect(screen.queryByText(message)).toBeNull()
+      expect(getCell(alone)).toMatchObject({
+        refreshed_at: 20,
+        render_report: { status: "drawn", problems: [] },
+      })
+    },
+  )
+
+  it("explains why a categorical X hides inferred candle volume", async () => {
+    // Given a time chart with inferred volume
+    vi.stubGlobal("matchMedia", () => ({ matches: true }))
+    const query = "SELECT * FROM candles"
+    const columns = [
+      { name: "ts", type: "TIMESTAMP" },
+      { name: "ticker", type: "STRING" },
+      ...["open", "high", "low", "close", "volume"].map((name) => ({
+        name,
+        type: "DOUBLE",
+      })),
+    ]
+    const rows = [[1000, "ABC", 10, 12, 9, 11, 500]]
+    const cell = {
+      ...cellWith(resultOf([{ query, columns, rows }])),
+      value: query,
+    }
+    vi.stubGlobal("__sql", query)
+    const save = vi.fn<[Partial<DrawSettings>], void>()
+    const view = renderComponent(ui(cell, save))
+    act(() =>
+      eventBus.publish(EventType.NOTEBOOK_CELL_OPEN_CHART_SETTINGS, {
+        cellId: cell.id,
+      }),
+    )
+    const drawer = within(
+      await screen.findByRole("dialog", { name: "Chart settings" }),
+    )
+    const volume = drawer.getByRole("button", { name: "Volume column: volume" })
+    expect(volume).toBeEnabled()
+    // When the author switches X to a ticker
+    await userEvent.click(drawer.getByRole("button", { name: "X-axis: ts" }))
+    await userEvent.click(screen.getByRole("menuitemradio", { name: "ticker" }))
+    // Then the disabled picker, chart and report explain the missing bars
+    const reason = "Volume bars require a time or numeric X-axis."
+    expect(volume).toBeDisabled()
+    expect(drawer.getByText(reason)).toBeVisible()
+    await userEvent.click(drawer.getByRole("button", { name: "Save" }))
+    const saved = applyCellSettings(cell, save.mock.calls[0][0])
+    view.rerender(ui(saved))
+    const message = `Query 1: ${reason}`
+    expect(screen.getByText(message)).toBeVisible()
+    expect(getCell(saved).render_report).toMatchObject({
+      status: "drawn",
+      drawn: { series: 1, points: 1 },
+      problems: [{ severity: "warning", message }],
+    })
+  })
+
+  it.each([
+    [
+      "elapsed_ms",
+      "size",
+      "its x-axis (elapsed_ms) does not match the first query's.",
+    ],
+    ["price", "price", 'no series to draw against the x-axis "price".'],
+  ])(
+    "explains the omitted %s overlay in the chart and report",
+    (axis, measure, reason) => {
+      // Given an overlay that lacks the chosen X or has only that X selected as Y.
+      const statements = ["price", axis].map((name, i) => ({
+        query: `SELECT ${name}, size FROM book${i}`,
+        columns: [name, "size"].map((name) => ({ name, type: "DOUBLE" })),
+        rows: [[10, 5]],
+      }))
+      const cell: NotebookCell = {
+        ...cellWith(resultOf(statements)),
+        value: sqlOf(statements),
+        chartConfig: {
+          xColumn: "price",
+          queries: [null, { type: "scatter", yColumns: [measure] }],
+        },
+      }
+      vi.stubGlobal("__sql", cell.value)
+      // When the first series can still be drawn.
+      renderComponent(ui(cell))
+      // Then the user and the agent see the same reason for omitting the second.
+      const message = `Query 2 was left out: ${reason}`
+      expect(screen.getByText(message)).toBeVisible()
+      expect(getCell(cell).render_report).toMatchObject({
+        status: "drawn",
+        drawn: { series: 1, points: 1 },
+        problems: [{ severity: "warning", message }],
+      })
+    },
+  )
+
   it.each([undefined, 0])(
     "names the missing Gantt field as shown in settings (singleQuery %s)",
     (singleQuery) => {

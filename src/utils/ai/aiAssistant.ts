@@ -81,9 +81,15 @@ export interface GeneratedSQL {
 }
 
 export interface ModelToolsClient extends WorkspaceTabActions {
-  validateQuery: (query: string) => Promise<AiAssistantValidateQueryResult>
+  validateQuery: (
+    query: string,
+    signal?: AbortSignal,
+  ) => Promise<AiAssistantValidateQueryResult>
   // The AI-flavored `validateQuery` above lacks queryType needed to classify DDL/DML.
-  validateSqlRaw: (query: string) => Promise<ValidateQueryResult>
+  validateSqlRaw: (
+    query: string,
+    signal?: AbortSignal,
+  ) => Promise<ValidateQueryResult>
   runQueryRaw: (
     sql: string,
     requestedLimit: number,
@@ -181,9 +187,13 @@ export function createModelToolsClient(
   return {
     async validateQuery(
       query: string,
+      signal?: AbortSignal,
     ): Promise<AiAssistantValidateQueryResult> {
       try {
-        const response = await questClient.validateQuery(query)
+        const response = await questClient.validateQuery(
+          query,
+          signal ?? abortSignal,
+        )
         if ("error" in response) {
           const errorResponse = response as {
             error: string
@@ -212,8 +222,11 @@ export function createModelToolsClient(
         }
       }
     },
-    validateSqlRaw(query: string): Promise<ValidateQueryResult> {
-      return questClient.validateQuery(query)
+    validateSqlRaw(
+      query: string,
+      signal?: AbortSignal,
+    ): Promise<ValidateQueryResult> {
+      return questClient.validateQuery(query, signal ?? abortSignal)
     },
     runQueryRaw(
       sql: string,

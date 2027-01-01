@@ -9,7 +9,7 @@ import { EventType } from "../../../modules/EventBus/types"
 import type { HighlightConfig } from "../../../components/ResultGrid/highlight"
 import { loadRe2 as loadRealRe2 } from "../../../components/ResultGrid/highlight/pattern"
 import { questClient } from "../../../utils/questdb/queryClient"
-import type { NotebookVariable } from "../../../store/notebook"
+import type { DeclareEntry, NotebookVariable } from "../../../store/notebook"
 import type { ChartConfig } from "./CellChart/chartTypes"
 import { DrawSettingsDrawer } from "./CellChart/DrawSettingsDrawer"
 import {
@@ -32,7 +32,9 @@ import {
   sameGridSettings,
   type GridSettings,
 } from "./result-table/highlightConfig"
-import { withNewVariables } from "./interactions/InteractionsEditor"
+import { withCreatedVariables } from "./variables/variableSelection"
+import { heldValues } from "./variables/variableSelection"
+import { expressions } from "../../../test/variables"
 import { sameVariableName } from "./variableName"
 import { createSettingsDrawerSessionStore } from "./settingsDrawer/settingsDrawerSessionStore"
 import { useSettingsDrawerSession } from "./settingsDrawer/useSettingsDrawerSession"
@@ -61,8 +63,8 @@ import {
 const live = vi.hoisted(() => {
   const listeners = new Set<() => void>()
   const state = {
-    variables: [] as { name: string; value: string }[],
-    set: (variables: { name: string; value: string }[]) => {
+    variables: [] as NotebookVariable[],
+    set: (variables: NotebookVariable[]) => {
       state.variables = variables
       listeners.forEach((l) => l())
     },
@@ -159,7 +161,7 @@ type ModelDraft = {
   flag: boolean | null
   // The variable a click sets, and the new variable the drawer created.
   click: string | null
-  created: NotebookVariable | null
+  created: DeclareEntry | null
 }
 
 type Pending = {
@@ -184,7 +186,7 @@ type Model = {
 type Step = { kind: string; pending?: Pending }
 
 const variablesKey = (variables: NotebookVariable[]) =>
-  JSON.stringify(variables.map((v) => [v.name, v.value]))
+  JSON.stringify(variables.map((v) => [v.name, heldValues(v)]))
 
 const harnessOf = (seed: number) => {
   const r = rngOf(seed)
@@ -293,7 +295,7 @@ const checkSave = (
     decimals: number | undefined
     flag: boolean | null
     click: string | null
-    newVariables: NotebookVariable[]
+    newVariables: DeclareEntry[]
     cleared?: boolean
   },
 ) => {
@@ -336,7 +338,7 @@ const checkSave = (
     )
   // The owner merges the new variables into the live ones, and the drawer
   // closes.
-  live.set(withNewVariables(live.variables, written.newVariables))
+  live.set(withCreatedVariables(live.variables, [], written.newVariables))
   model.open = false
 }
 
@@ -470,7 +472,7 @@ const changeVariables = (h: Harness) => {
     !live.variables.some((v) => sameVariableName(v.name, created.name)) &&
     h.r.chance(0.3)
   const next = taken
-    ? [...live.variables, { name: created.name, value: "'theirs'" }]
+    ? [...live.variables, ...expressions({ [created.name]: "'theirs'" })]
     : live.variables.map((v) =>
         v.name === "sym" ? { ...v, value: h.nextValue() } : v,
       )
@@ -565,6 +567,7 @@ const tabs: QueryTab[] = [
     query: "SELECT ts, symbol, price FROM trades",
     columns,
     xColumn: "ts",
+    inferredX: "ts",
     compatible: true,
     inferredChart: { type: "line", yColumns: ["price"] },
   },
@@ -601,7 +604,7 @@ const DrawOwner = ({
   onSave,
   onDraft,
 }: {
-  onSave: (next: DrawSettings, newVariables: NotebookVariable[]) => void
+  onSave: (next: DrawSettings, newVariables: DeclareEntry[]) => void
   onDraft: (draft: DrawDraft) => void
 }) => {
   const saved = useSyncExternalStore(
@@ -656,7 +659,7 @@ const drawDraftOf = (draft: DrawDraft): ModelDraft => ({
 const runDraw = async (seed: number) => {
   const h = harnessOf(seed)
   const { r, model } = h
-  live.set([{ name: "sym", value: "'BTC'" }])
+  live.set(expressions({ sym: "'BTC'" }))
   drawWorld.set({ chartConfig: BARS, formats: { price: { decimals: 1 } } })
   let lastDraft: ModelDraft | null = null
   const view = renderComponent(
@@ -917,7 +920,7 @@ const gridDraftOf = (draft: HighlightDraft): ModelDraft => ({
 const runGrid = async (seed: number) => {
   const h = harnessOf(seed)
   const { r, model } = h
-  live.set([{ name: "sym", value: "'BTC'" }])
+  live.set(expressions({ sym: "'BTC'" }))
   drawWorld.set({ highlightConfig: RULES, formats: { v: { decimals: 1 } } })
   let lastDraft: ModelDraft | null = null
   const view = renderComponent(

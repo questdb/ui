@@ -269,6 +269,8 @@ export default defineConfig(({ mode }) => {
       include: ["src/**/*.test.{ts,tsx,js,jsx}", integrationTests],
       ...(testSuite ? testSuites[testSuite as keyof typeof testSuites] : {}),
       globals: true,
+      // Only a process of its own can change its time zone (process.env.TZ).
+      poolMatchGlobs: [["**/*.zone.test.{ts,tsx}", "forks"]],
       server: {
         deps: {
           inline: [/@radix-ui\//, /react-grid-layout/],

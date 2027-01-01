@@ -14,39 +14,71 @@ import { columnIndexOf } from "../../../../utils/questdb/columnBindings"
 // it was drawn from, and the column it is drawn from. `pickLiteral` turns a
 // pick into the value a click writes.
 
-const INTEGER_TYPES = new Set(["BYTE", "SHORT", "INT", "LONG"])
+const FLOATING = /^-?\d+(\.\d+)?(e[+-]?\d+)?$/i
 
-const numericArray = (value: unknown[]): boolean =>
+// The server takes some whole numbers of 20 digits and more for a LONG, which
+// overflows into another number. One with an exponent is always a DOUBLE.
+const doubleText = (text: string): string =>
+  text.replace(/(?<![\d.])\d{20,}/g, (digits) => Number(digits).toExponential())
+
+// The types written without quotes: the text each of them takes, and the
+// literal that equals the column. A bare 0.1 is a DOUBLE, which equals no FLOAT
+// and which a DECIMAL column refuses. `0.1::float` is a DOUBLE as well. The bits
+// of a GEOHASH in quotes would be read as its characters.
+const BARE_TYPES: {
+  type: RegExp
+  text: RegExp
+  literal: (text: string) => string
+}[] = [
+  { type: /^(BYTE|SHORT|INT|LONG)$/, text: /^-?\d+$/, literal: (n) => n },
+  { type: /^DOUBLE$/, text: FLOATING, literal: doubleText },
+  { type: /^FLOAT$/, text: FLOATING, literal: (n) => `${n}f` },
+  { type: /^DECIMAL/, text: /^-?\d+(\.\d+)?$/, literal: (n) => `${n}m` },
+  { type: /^GEOHASH\(\d+b\)$/, text: /^[01]+$/, literal: (b) => `##${b}` },
+  { type: /^BOOLEAN$/, text: /^(true|false)$/, literal: (b) => b },
+]
+
+const bareTypeOf = (type: string | undefined) =>
+  type === undefined
+    ? undefined
+    : BARE_TYPES.find((bare) => bare.type.test(type))
+
+/** Whether the server sent NULL, which for two types is an empty text. */
+export const isNullValue = (value: unknown, type?: string): boolean =>
+  value === null ||
+  value === undefined ||
+  (value === "" && (type === "CHAR" || type === "LONG256"))
+
+/** Whether a text is a value of the type, and not just a part of one. */
+export const isWholeValue = (text: string, type: string): boolean =>
+  !isNullValue(text, type) && (bareTypeOf(type)?.text.test(text) ?? true)
+
+export const isNumericArray = (value: unknown): value is unknown[] =>
+  Array.isArray(value) &&
   value.every((element) =>
     Array.isArray(element)
-      ? numericArray(element)
+      ? isNumericArray(element)
       : element === null || typeof element === "number",
   )
 
 /**
- * A value as a SQL literal: numbers as they are, text quoted. LONG and
- * DECIMAL values arrive as decimal text, so the column's SQL type, when
- * known, keeps them numbers: `42`, and `1.50m` for a DECIMAL.
+ * A value as a SQL literal that equals the column it was read from: the one
+ * rule for a click and for the values of a list, which a click finds by this
+ * text. LONG and DECIMAL values arrive as text, so the column's SQL type, when
+ * known, keeps them numbers.
  */
 export const sqlLiteral = (
   value: unknown,
   type?: string,
   dim?: number,
 ): string => {
-  if (value === null || value === undefined) return "null"
-  if (typeof value === "number")
-    return Number.isFinite(value) ? String(value) : "null"
-  if (typeof value === "boolean") return value ? "true" : "false"
-  if (typeof value === "string" && type !== undefined) {
-    if (INTEGER_TYPES.has(type) && /^-?\d+$/.test(value)) return value
-    if (type.startsWith("DECIMAL") && /^-?\d+(\.\d+)?$/.test(value))
-      return `${value}m`
-  }
   // QuestDB sends DOUBLE arrays as nested JSON numbers or null. The cast
-  // supplies the dimensions even when the server sends [] for an empty array.
-  if (type === "ARRAY" && Array.isArray(value) && numericArray(value)) {
-    const literal = `ARRAY${JSON.stringify(value)}`
-    const dimensions = dim ?? (value.length === 0 ? 1 : undefined)
+  // supplies the dimensions even when the server sends [] for an empty array,
+  // and to a NULL, which no array can be compared with otherwise.
+  if (type === "ARRAY" && (value === null || isNumericArray(value))) {
+    const literal =
+      value === null ? "null" : `ARRAY${doubleText(JSON.stringify(value))}`
+    const dimensions = dim ?? (value?.length === 0 ? 1 : undefined)
     return dimensions !== undefined &&
       Number.isInteger(dimensions) &&
       dimensions >= 1 &&
@@ -54,8 +86,14 @@ export const sqlLiteral = (
       ? `${literal}::double${"[]".repeat(dimensions)}`
       : literal
   }
+  if (isNullValue(value, type)) return "null"
+  if (typeof value === "number" && !Number.isFinite(value)) return "null"
   const text = typeof value === "string" ? value : JSON.stringify(value)
-  return `'${text.replace(/'/g, "''")}'`
+  const bare = bareTypeOf(type)
+  if (bare?.text.test(text)) return bare.literal(text)
+  return typeof value === "number" || typeof value === "boolean"
+    ? text
+    : `'${text.replace(/'/g, "''")}'`
 }
 
 /**

@@ -136,7 +136,7 @@ export const NotebookWorkspaceBridge: React.FC = () => {
   ) => {
     signal?.throwIfAborted()
     assertCanSwitchTo(target.id as number)
-    await setActiveBuffer(target, { initiator, signal })
+    return setActiveBuffer(target, { initiator, signal })
   }
 
   useEffect(() => {
@@ -250,7 +250,8 @@ export const NotebookWorkspaceBridge: React.FC = () => {
             return false
           }
           if (getActiveBufferId() !== bufferId) {
-            await switchTo(target, initiator, signal)
+            const switched = await switchTo(target, initiator, signal)
+            if (!switched) return initiator === "user"
           }
           const cells =
             (await getController(bufferId)?.readView())?.cells ??
@@ -307,8 +308,10 @@ export const NotebookWorkspaceBridge: React.FC = () => {
           return buffer
         })
         if (!target) return false
-        await switchTo(target, initiator, signal)
-        return true
+        // A user who left the tab while it opened needs no message.
+        return (
+          (await switchTo(target, initiator, signal)) || initiator === "user"
+        )
       },
     })
     return () => unregisterWorkspace()

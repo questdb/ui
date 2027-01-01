@@ -6,7 +6,7 @@ import { emitUserAction } from "../../../utils/notebooks/notebookAIBridge"
 import { eventBus } from "../../../modules/EventBus"
 import { EventType } from "../../../modules/EventBus/types"
 import { ConsoleEvent } from "../../../modules/ConsoleEventTracker/events"
-import { useNotebookActions, useNotebookState } from "./NotebookProvider"
+import { useNotebookActions, useNotebookCellsState } from "./NotebookProvider"
 import { useNotebookTelemetry } from "./useNotebookTelemetry"
 import { useCellResultHydrationEngine } from "./resultHydration/CellResultHydrationContext"
 import {
@@ -29,7 +29,7 @@ export const useGridLayoutGestures = (
   currentLayout: LayoutItem[],
   onDragEnd: () => void,
 ): GridLayoutGestures => {
-  const { cells } = useNotebookState()
+  const { cells } = useNotebookCellsState()
   const resultHydration = useCellResultHydrationEngine()
   const { updateSettings, updateCell, arrange } = useNotebookActions()
   const { activeBuffer } = useEditor()

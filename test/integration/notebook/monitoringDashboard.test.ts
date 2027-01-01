@@ -1,3 +1,4 @@
+import { buildDeclareEntries } from "../../../src/test/variables"
 import "../../../src/test/stubBrowserGlobals"
 import { afterEach, describe, expect, it, vi } from "vitest"
 import { buildMonitoringDashboard } from "../../../src/utils/monitoring/dashboard"
@@ -68,15 +69,15 @@ describe("monitoring template execution integration", () => {
           const result = await executeSingleRaw(
             client,
             query,
-            dashboard.settings?.variables,
+            buildDeclareEntries(dashboard.settings ?? {}),
           )
           const params = requestParams(transport.mock.calls[queried][0])
           const sent = params.get("query")!
-          const variables = params.get("variables")!
+          const variables = params.get("variables")
           queried++
 
-          // Then the statement goes as written, its variables in the
-          // `variables` parameter, and results keep the columns needed by
+          // Then the statement goes as written, the dashboard's variables in
+          // the `variables` parameter, and results keep the columns needed by
           // charts and grid highlights
           const label = `${variant.label}: ${cell.name} [${index}]`
           expect(result.type, label).toBe("dql")
@@ -85,12 +86,17 @@ describe("monitoring template execution integration", () => {
           expect(sent, label).toContain("'trades'")
           expect(sent, label).not.toContain("__TARGET")
           expect(sent, label).not.toMatch(/\bDECLARE\b/)
-          expect(variables, label).toMatch(/^@window_minutes := 30\b/)
-          if (variant.kind === "matview" && variant.telemetryEnabled)
-            expect(variables, label).toContain("\n, @incident_hours := 24")
-          else expect(variables, label).not.toContain("@incident_hours")
+          const defined = dashboard.settings?.variables?.map(({ name }) => name)
+          const declared = ["window_minutes := 30", "incident_hours := 24"]
+            .filter((assignment) => {
+              const [name] = assignment.split(" ")
+              return defined?.includes(name) || query.includes(`@${name}`)
+            })
+            .map((assignment) => `@${assignment}`)
+            .join("\n, ")
+          expect(variables, label).toBe(declared)
           expect(result.effectiveQuery, label).toBe(
-            `DECLARE ${variables}\n${query}`,
+            `DECLARE ${declared}\n${query}`,
           )
           // View refresh telemetry follows the setting; WAL telemetry does not.
           if (!variant.telemetryEnabled)
@@ -151,7 +157,7 @@ describe("monitoring template execution integration", () => {
     const result = await executeSingleRaw(
       new Client(),
       health.value,
-      dashboard.settings?.variables,
+      buildDeclareEntries(dashboard.settings ?? {}),
     )
 
     expect(requestQuery(transport.mock.calls[0][0])).toContain(
@@ -178,7 +184,7 @@ describe("monitoring template execution integration", () => {
     const result = await executeSingleRaw(
       new Client(),
       cell.value,
-      dashboard.settings?.variables,
+      buildDeclareEntries(dashboard.settings ?? {}),
     )
 
     expect(result).toMatchObject({
@@ -213,7 +219,7 @@ describe("monitoring template execution integration", () => {
     const result = await executeSingleRaw(
       new Client(),
       cell.value,
-      dashboard.settings?.variables,
+      buildDeclareEntries(dashboard.settings ?? {}),
     )
 
     expect(result).toMatchObject({

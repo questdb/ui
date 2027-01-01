@@ -1,23 +1,39 @@
-// Escape in a code editor field, shared by the settings drawer and dialogs.
+// The way out of a code editor field by keyboard, shared by the settings drawer
+// and dialogs: Escape leaves the editor for its frame, and Tab goes on from there.
+import { claimEscape } from "../../../../utils/escapeKey"
 
-// Monaco widgets that Escape closes before it leaves the editor.
-export const MONACO_OPEN_WIDGET =
-  ".suggest-widget.visible, .find-widget.visible, .parameter-hints-widget.visible"
+// Monaco widgets that Escape closes before it leaves the editor. The context
+// menu and the command palette stay in the page once closed, but hold the
+// focus while they are open.
+const MONACO_OPEN_WIDGET =
+  ".suggest-widget.visible, .find-widget.visible, .parameter-hints-widget.visible, " +
+  ".monaco-menu-container:focus-within, .quick-input-widget:focus-within"
 
 // A code editor field's frame, focusable so Escape can leave the editor.
 export const CODE_EDITOR_FRAME = "[data-hook='code-editor-field']"
 
 /**
- * Escape pressed at `target`: inside a code editor it first closes the
- * editor's own widgets (Monaco does that), then leaves the editor for its
- * frame. True when the key was the editor's, so a dialog stays open.
+ * Handles an unclaimed Escape in the code editor of `frame`: it closes the open
+ * widget of the editor, which Monaco does, or leaves the editor for the frame.
+ * False when the key is not the editor's. Monaco can draw its widgets in a node
+ * outside the frame, `widgets`.
  */
-export const escapeInCodeEditor = (target: EventTarget | null): boolean => {
-  const editor =
-    target instanceof Element ? target.closest(".monaco-editor") : null
-  if (!editor) return false
-  if (!editor.querySelector(MONACO_OPEN_WIDGET))
-    editor.closest<HTMLElement>(CODE_EDITOR_FRAME)?.focus()
+export const escapeCodeEditor = (
+  event: KeyboardEvent,
+  frame: HTMLElement | null | undefined,
+  widgets?: HTMLElement,
+): boolean => {
+  const { target } = event
+  const nodes = [frame, widgets]
+  if (
+    !frame ||
+    target === frame ||
+    !(target instanceof Node && nodes.some((node) => node?.contains(target)))
+  )
+    return false
+  claimEscape(event)
+  if (!nodes.some((node) => node?.querySelector(MONACO_OPEN_WIDGET)))
+    frame.focus()
   return true
 }
 

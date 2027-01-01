@@ -1,7 +1,15 @@
 import "../../test/stubBrowserGlobals"
 import { describe, expect, it } from "vitest"
-import type { NotebookCell, NotebookViewState } from "../../store/notebook"
-import { migratePersistedNotebookView } from "./notebookDexieView"
+import { db } from "../../store/db"
+import type {
+  NotebookCell,
+  NotebookViewState,
+  TimeRange,
+} from "../../store/notebook"
+import {
+  migratePersistedNotebookView,
+  updateNotebookView,
+} from "./notebookDexieView"
 import { MAX_PANE_HEIGHT_PX } from "../../scenes/Editor/Notebook/cellSizing"
 
 const legacyView = (isViewMaximized?: boolean): NotebookViewState =>
@@ -407,6 +415,53 @@ describe("migratePersistedNotebookView", () => {
     },
   )
 
+  it.each([
+    ["now-1h", true],
+    ["2026-09-07T00:00:00.123456Z", true],
+    ["9/7/26", false],
+    ["now-7", false],
+  ])("keeps a stored time range from %s: %s", (from, isKept) => {
+    // Given a notebook and a cell with this range, and a shift of the cell
+    const timeRange = { from, to: "now" } as TimeRange
+    const shifted = { ...cell("c", undefined), timeRange, timeShift: "-1d" }
+
+    // When the notebook is opened
+    const { settings, cells } = migratePersistedNotebookView({
+      cells: [shifted],
+      settings: { layoutMode: "grid", timeRange },
+    })
+
+    // Then only a range that the console can show is still there
+    const kept = isKept ? { timeRange } : {}
+    expect(settings).toStrictEqual({ layoutMode: "grid", ...kept })
+    expect(cells[0].timeRange).toEqual(kept.timeRange)
+    expect(cells[0].timeShift).toBe("-1d")
+  })
+
+  it("strips extra properties from a stored settings.timeRange on load", () => {
+    // Given a persisted notebook whose settings.timeRange carries extra properties
+    const stored = {
+      cells: [cell("c", undefined)],
+      settings: {
+        layoutMode: "grid" as const,
+        timeRange: {
+          from: "now-1h",
+          to: "now",
+          extraField: "foo",
+        } as unknown as TimeRange,
+      },
+    }
+
+    // When the persisted view is migrated
+    const { settings } = migratePersistedNotebookView(stored)
+
+    // Then only from and to survive on settings.timeRange
+    expect(settings).toStrictEqual({
+      layoutMode: "grid",
+      timeRange: { from: "now-1h", to: "now" },
+    })
+  })
+
   it("drops a malformed highlight config on load and keeps a valid one", () => {
     // Given a persisted view with one valid config and one with an unknown rule
     const valid = {
@@ -438,4 +493,38 @@ describe("migratePersistedNotebookView", () => {
     expect(view.cells[0].highlightConfig).toEqual(valid)
     expect("highlightConfig" in view.cells[1]).toBe(false)
   })
+})
+
+describe("updateNotebookView", () => {
+  it.each([
+    { intoArchived: false, outcome: "archived", value: "SELECT 1" },
+    { intoArchived: true, outcome: "committed", value: "SELECT 2" },
+  ])(
+    "writes into a closed notebook only when told to ($intoArchived)",
+    async ({ intoArchived, outcome, value }) => {
+      // Given a notebook that was just closed
+      const view = legacyView()
+      const buffer = { id: 1, label: "nb", value: "", position: 0 }
+      await db.buffers.put({
+        ...buffer,
+        archived: true,
+        notebookViewState: view,
+      })
+
+      // When an edit is stored
+      const cells = [{ ...view.cells[0], value: "SELECT 2" }]
+      const stored = await updateNotebookView(
+        1,
+        () => ({ cells }),
+        intoArchived,
+      )
+
+      // Then it goes in or not, and the notebook stays closed
+      expect(stored).toBe(outcome)
+      expect(await db.buffers.get(1)).toMatchObject({
+        archived: true,
+        notebookViewState: { cells: [{ value }] },
+      })
+    },
+  )
 })

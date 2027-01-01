@@ -13,7 +13,7 @@ import {
   useNotebookActions,
   useCanEditStructure,
   useNotebookBufferId,
-  useNotebookState,
+  useNotebookCellsState,
 } from "../NotebookProvider"
 import { emitUserAction } from "../../../../utils/notebooks/notebookAIBridge"
 import { useNotebookTelemetry } from "../useNotebookTelemetry"
@@ -138,7 +138,7 @@ const BetweenButtons = styled.div`
 // User-origin only: tool-driven add_cell goes through NotebookController directly and doesn't emit here.
 const useUserAddCell = () => {
   const { addCell } = useNotebookActions()
-  const { cells } = useNotebookState()
+  const { cells } = useNotebookCellsState()
   const bufferId = useNotebookBufferId()
   const trackEvent = useNotebookTelemetry()
   const atLimit = cells.length >= MAX_NOTEBOOK_CELLS

@@ -14,7 +14,7 @@ import { CellBottomContent } from "./CellBottomContent"
 import { CellWrapper } from "./CellWrapper"
 import { PreviewCellHeader } from "./PreviewCellHeader"
 import { ReadOnlyCellSql } from "./ReadOnlyCellSql"
-import { useCellToolbarTier } from "./useCellToolbarTier"
+import { usePreviewCellHeaderLayout } from "./useCellToolbarTier"
 import { useCellWrapperInteractions } from "./useCellWrapperInteractions"
 
 const noop = () => undefined
@@ -47,7 +47,10 @@ const PreviewCellInner = ({
   const headerRef = useRef<HTMLDivElement>(null)
   const [freshnessTarget, setFreshnessTarget] =
     useState<HTMLSpanElement | null>(null)
-  const toolbarTier = useCellToolbarTier(headerRef, isMaximized)
+  const { toolbarTier, compactTime } = usePreviewCellHeaderLayout(
+    headerRef,
+    isMaximized,
+  )
   const contentMode = useCellContentMode(cell.id)
   const resultStatus = useCellResultStatus(cell.id)
 
@@ -79,6 +82,7 @@ const PreviewCellInner = ({
         showsSql={showsSql}
         isMaximized={isMaximized}
         isRunning={isRunning}
+        iconOnly={compactTime}
         headerRef={headerRef}
         freshnessRef={setFreshnessTarget}
       />

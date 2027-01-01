@@ -827,6 +827,18 @@ describe("TabsPanel filtering and sorting", () => {
     await waitFor(() => expect(trigger).toHaveFocus())
     expect(screen.queryByRole("menu")).not.toBeInTheDocument()
   })
+
+  it("sizes the fixed-width sort trigger label at 1.2rem so default labels fit", () => {
+    // Given the Tabs panel in List view with the default sort label
+    renderComponent(<TabsPanel open />)
+    switchTo("List")
+
+    // When inspecting the rendered label inside the fixed-width sort trigger
+    const label = within(getSort()).getByText("Alphabetical (A-Z)")
+
+    // Then the label keeps its 1.2rem font size
+    expect(window.getComputedStyle(label).fontSize).toBe("1.2rem")
+  })
 })
 
 describe("TabsPanel empty messages", () => {

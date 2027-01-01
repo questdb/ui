@@ -4,7 +4,7 @@ import type { CalendarProps } from "react-calendar"
 
 type Props = {
   className?: string
-  min: Date
+  min?: Date
   max: Date
   value: CalendarProps["value"]
   selectRange: boolean

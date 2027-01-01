@@ -50,6 +50,7 @@ const openNotebook = (
   mutate: () => Promise.reject(new Error("not used")),
   mutateWithResultStatus: () => Promise.reject(new Error("not used")),
   readView: () => Promise.reject(new Error("not used")),
+  waitForVariableOptions: () => Promise.resolve([]),
   runCell,
 })
 

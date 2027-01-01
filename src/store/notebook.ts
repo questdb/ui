@@ -74,6 +74,8 @@ export type NotebookCell = {
   // edit to the SQL never touches it.
   highlightConfig?: HighlightConfig
   autoRefresh?: AutoRefresh
+  timeRange?: TimeRange
+  timeShift?: string
   // How the cell's columns read, by column name: number formats, colour
   // thresholds and in-cell visuals. Shared by its grid, chart and visual.
   formats?: ColumnFormats
@@ -113,6 +115,7 @@ export type DdlDmlQueryResult = {
 export type ErrorQueryResult = SessionFailure & {
   type: "error"
   query: string
+  effectiveQuery?: string
   error: string
   stoppedByUser?: true
   fetchedAt?: number
@@ -185,19 +188,77 @@ export type ChartSync = {
   zoom: boolean
 }
 
-export type NotebookVariable = {
+export type TimeRange = {
+  from: string
+  to: string
+}
+
+// A name and the SQL text it stands for: what the server, the binding keys and
+// the grid's selection read. Only `appendDeclaration` turns the stored
+// variables into entries.
+export type DeclareEntry = {
   name: string
   value: string
-  // Only an explicitly authored expression can be shared without read access.
-  // Dashboard selections and older assignments of unknown origin omit this.
+}
+
+export type VariableOption = {
+  value: string
+  label: string
+}
+
+type VariableBase = {
+  name: string
+  label?: string
+  description?: string
+  // Only an explicitly authored value or selection can be shared without read
+  // access. Dashboard selections and older assignments of unknown origin omit
+  // this.
   valueAuthored?: true
 }
+
+export type ExpressionVariable = VariableBase & {
+  kind: "expression"
+  value: string
+}
+
+export type TextVariable = VariableBase & {
+  kind: "text"
+  value: string
+}
+
+export type ListSource =
+  | {
+      type: "query"
+      query: string
+      labelColumn?: string
+      regex?: string
+    }
+  | { type: "custom"; entries: string }
+
+export type ListSort = "none" | "alphaAsc" | "alphaDesc" | "numAsc" | "numDesc"
+
+export type AllMode = { mode: "list" } | { mode: "custom"; value: string }
+
+export type ListVariable = VariableBase & {
+  kind: "list"
+  source: ListSource
+  sort: ListSort
+  multi: boolean
+  includeAll: boolean
+  all: AllMode
+  selected: "all" | VariableOption[]
+}
+
+export type NotebookVariable = ExpressionVariable | TextVariable | ListVariable
+
+export type VariableKind = NotebookVariable["kind"]
 
 export type NotebookSettings = {
   layoutMode?: NotebookLayoutMode
   layout?: CellLayoutItem[]
   previewMarkdownFillGrid?: boolean
   variables?: NotebookVariable[]
+  timeRange?: TimeRange
   autoRefreshDefault?: AutoRefresh
   chartSync?: ChartSync
 }

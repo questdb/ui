@@ -57,7 +57,10 @@ export type DispatchContext = {
   freshness: NotebookFreshness
   metaToolContext: MetaToolContext
   permissions: PermissionsRefs
-  validateSql: (sql: string) => Promise<ValidateQueryResult>
+  validateSql: (
+    sql: string,
+    signal?: AbortSignal,
+  ) => Promise<ValidateQueryResult>
   // Receives the tool's progress status, as the in-app assistant shows it.
   setStatus?: StatusCallback
   // Shows a suggest_query as the suggested change of the chat answer the call
@@ -303,7 +306,7 @@ const dispatchInner = async (
     ctx.validateSql,
     ctx.signal,
     undefined,
-    call.conversationId,
+    call.conversationId ?? ctx.freshness.writer,
   )
   if (!out.is_error) {
     if (fullReadTarget !== null && seqBeforeFullRead !== null) {

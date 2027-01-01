@@ -1,5 +1,5 @@
 // @vitest-environment jsdom
-import React, { useRef, useState } from "react"
+import React, { useEffect, useRef, useState } from "react"
 import { Provider } from "react-redux"
 import { createStore } from "redux"
 import { act, screen } from "@testing-library/react"
@@ -11,6 +11,7 @@ import rootReducer from "../../../src/store/reducers"
 import { Button } from "../../../src/components/Button"
 import { Dialog } from "../../../src/components/Dialog"
 import { Drawer } from "../../../src/components/Drawer"
+import { SqlInput } from "../../../src/components/SqlInput"
 import { useGridKeyboardNav } from "../../../src/components/ResultGrid/useGridKeyboardNav"
 import { useCellWrapperInteractions } from "../../../src/scenes/Editor/Notebook/cells/useCellWrapperInteractions"
 import { DrawerHost } from "../../../src/scenes/Schema/TableDetailsDrawer/test/DrawerHost"
@@ -30,6 +31,36 @@ vi.mock("../../../src/modules/ConsoleEventTracker", () => ({
 }))
 vi.mock("../../../src/utils/notebooks/notebookAIBridge", () => ({
   emitUserAction: vi.fn(),
+}))
+vi.mock("../../../src/utils/monacoInit", () => ({
+  monacoPromise: Promise.resolve(),
+  getMonacoThemeName: () => "",
+  getMonacoThemeClassName: () => "",
+}))
+// Monaco draws its suggestions in the node it is given, outside the editor and
+// outside React, and closes them on Escape.
+vi.mock("@monaco-editor/react", () => ({
+  Editor: ({
+    options,
+  }: {
+    options: { ariaLabel: string; overflowWidgetsDomNode: HTMLElement }
+  }) => {
+    const { ariaLabel, overflowWidgetsDomNode } = options
+    const inputRef = useRef<HTMLTextAreaElement>(null)
+    useEffect(() => {
+      const list = document.createElement("div")
+      list.className = "suggest-widget visible"
+      overflowWidgetsDomNode.append(list)
+      inputRef.current?.addEventListener("keydown", ({ key }) => {
+        if (key === "Escape") list.remove()
+      })
+    }, [overflowWidgetsDomNode])
+    return (
+      <div className="monaco-editor">
+        <textarea ref={inputRef} aria-label={ariaLabel} />
+      </div>
+    )
+  },
 }))
 
 const getData = () => 42
@@ -225,6 +256,46 @@ describe("Escape focus hierarchy", () => {
     ).not.toBeInTheDocument()
     expect(cell()).toHaveAttribute("data-focused", "true")
     expect(drawer()).toBeInTheDocument()
+  })
+
+  it("closes the suggestions of a SQL field, leaves the field and closes the dialog, one per Escape", async () => {
+    // Given a dialog with a SQL field that shows suggestions
+    renderComponent(
+      <Dialog.Root defaultOpen>
+        <Dialog.Content>
+          <Dialog.Title>List values</Dialog.Title>
+          <SqlInput value="" ariaLabel="Query" onChange={() => undefined} />
+          <Button>Run query</Button>
+          <Button>Apply</Button>
+        </Dialog.Content>
+      </Dialog.Root>,
+    )
+    const field = await screen.findByRole("textbox", { name: "Query" })
+    const suggestions = () => document.querySelector(".suggest-widget")
+
+    // When the user presses the mouse on them
+    await userEvent.click(suggestions()!)
+
+    // Then the dialog stays, and Escape only closes them
+    expect(suggestions()).toBeInTheDocument()
+    field.focus()
+    await userEvent.keyboard("{Escape}")
+    expect(suggestions()).toBeNull()
+    expect(screen.getByRole("dialog")).toBeInTheDocument()
+    expect(field).toHaveFocus()
+
+    // When the user presses Escape again, and Tab
+    await userEvent.keyboard("{Escape}")
+    expect(screen.getByRole("dialog")).toBeInTheDocument()
+    await userEvent.tab()
+
+    // Then the focus is past the field, and an Escape after the one that leaves
+    // the field closes the dialog
+    expect(screen.getByRole("button", { name: "Run query" })).toHaveFocus()
+    field.focus()
+    await userEvent.keyboard("{Escape}{Escape}")
+    expect(screen.queryByRole("dialog")).toBeNull()
+    expect(document.querySelector(".monaco-editor")).toBeNull()
   })
 
   it("allows fields inside the drawer to clear before the drawer closes", async () => {

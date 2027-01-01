@@ -1,3 +1,5 @@
+import { isReservedClick } from "../../scenes/Editor/Notebook/interactions/interactionsToSave"
+import { NotebookToolError } from "../notebooks/notebookToolError"
 import { READ_DETAILS_WITHHELD, settingChange } from "./agentReadPolicy"
 import {
   sanitizeInteractions,
@@ -38,6 +40,7 @@ import type {
   CellInteractions,
   ChartSync,
   NotebookCell,
+  NotebookSettings,
 } from "../../store/notebook"
 import {
   copyPlainOption,
@@ -572,6 +575,22 @@ export const parseInteractions = (
     fail(`${at}.click.variable must be a variable name (letters, digits, _).`)
   const { column } = wire.click
   return { click: { variable, ...(column ? { column } : {}) } }
+}
+
+// Check the binding in the transition, against the cell and locals being saved.
+export const assertClickTarget = (
+  interactions: CellInteractions | null | undefined,
+  saved: CellInteractions | undefined,
+  settings: NotebookSettings,
+  at: string,
+  before = settings,
+) => {
+  const click = interactions?.click
+  if (click && isReservedClick(click, saved, settings, before))
+    throw new NotebookToolError(
+      "validation",
+      `${at}.click.variable "${click.variable}" is declared by the notebook time range. A click cannot set it.`,
+    )
 }
 
 export const interactionsToWire = (i: CellInteractions) => ({

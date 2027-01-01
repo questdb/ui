@@ -24,7 +24,6 @@ const fetchState = (over: Partial<CellFetchState> = {}): CellFetchState => ({
   fetching: false,
   settledKey: null,
   classifyBlock: null,
-  classifiedKey: null,
   slotFetching: new Set(),
   manualGridRefresh: false,
   slotErrors: new Map(),

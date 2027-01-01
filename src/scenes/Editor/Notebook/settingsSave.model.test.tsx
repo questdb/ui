@@ -60,11 +60,13 @@ import {
 //   (b) One edit in one section, then Save: only that section's fields may
 //       differ; every other field is deep-equal to before.
 
-const VARIABLES = vi.hoisted(() => [
-  { name: "sym_v", value: "'BTC'" },
-  { name: "t_from", value: "now()" },
-  { name: "t_to", value: "now()" },
-])
+const VARIABLES = vi.hoisted(() =>
+  [
+    ["sym_v", "'BTC'"],
+    ["t_from", "now()"],
+    ["t_to", "now()"],
+  ].map(([name, value]) => ({ name, kind: "expression" as const, value })),
+)
 
 vi.mock("./NotebookProvider", async (importOriginal) => ({
   ...(await importOriginal<typeof import("./NotebookProvider")>()),

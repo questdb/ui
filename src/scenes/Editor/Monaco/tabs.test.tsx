@@ -232,9 +232,28 @@ const CONFIRMATIONS = {
   }
 >
 
-const confirmationCases = Object.entries(CONFIRMATIONS).map(
-  ([confirmation, row]) => ({ confirmation, ...row }),
-)
+const confirmationCases = [
+  ...Object.entries(CONFIRMATIONS).map(([confirmation, row]) => ({
+    confirmation,
+    ...row,
+  })),
+  {
+    ...CONFIRMATIONS.summary,
+    confirmation: "summary of the variables alone",
+    rows: [
+      {
+        ...NOTEBOOK_ROW,
+        notebookViewState: {
+          ...NOTEBOOK_ROW.notebookViewState,
+          settings: {
+            globals: [{ name: "venue", kind: "text", value: "'LSE'" }],
+          },
+        },
+      },
+    ],
+    dialog: ["1 tab imported", "Imported as notebook variables: @venue"],
+  },
+]
 
 beforeEach(async () => {
   clearStatementClassCache()
@@ -260,6 +279,10 @@ describe("importing tabs", () => {
       if (dialog) {
         const summary = await findHook("import-summary-dialog")
         for (const text of dialog) expect(summary).toHaveTextContent(text)
+        expect(summary.querySelector("p div")).toBeNull()
+        expect(summary.textContent?.includes("skipped")).toBe(
+          dialog.includes("1 tab skipped"),
+        )
       } else {
         expect(queryHook("import-summary-dialog")).toBeNull()
       }
@@ -275,6 +298,40 @@ describe("importing tabs", () => {
       expect(toastsShown()).toEqual(toasts)
     },
   )
+
+  it("skips a notebook that cannot keep its variables, and imports the others", async () => {
+    // Given a notebook whose own @base hides a shared one that @derived reads
+    const fixed = (name: string, value: string) => ({
+      name,
+      kind: "expression",
+      value,
+    })
+    const hiding = {
+      ...NOTEBOOK_ROW,
+      label: "Hiding",
+      notebookViewState: {
+        cells: [{ id: "c", position: 0, value: "SELECT @derived" }],
+        settings: {
+          variables: [fixed("base", "2")],
+          globals: [fixed("base", "1"), fixed("derived", "@base + 1")],
+        },
+      },
+    }
+    renderTabs(heldServer())
+
+    // When the file with both is imported
+    await importTabs([hiding, NOTEBOOK_ROW])
+
+    // Then the summary names the one that was left out, and why
+    const dialog = await findHook("import-summary-dialog")
+    expect(dialog).toHaveTextContent("1 tab imported")
+    expect(dialog).toHaveTextContent("Hiding")
+    expect(dialog).toHaveTextContent("@derived needs global @base")
+    expect((await db.buffers.toArray()).map(({ label }) => label)).toEqual([
+      "Imported notebook",
+    ])
+    expect(mocks.toast.error).not.toHaveBeenCalled()
+  })
 
   it("asks no cell to run when the server never answers", async () => {
     // Given a server that accepts the checks and never answers them. Testing

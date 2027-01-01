@@ -37,12 +37,26 @@ const SCHEMA_ACCESS_DENY_MARKER = "requires the 'grantSchemaAccess' permission"
 const WRITE_SQL_DENY_MARKER = "(write operation)"
 const DRAW_WRITE_DENY_PREFIX = "Cannot draw a write query"
 const CLASSIFY_FAILED_DENY_PREFIX = "Cannot classify cell SQL"
+const BLOCK_SEPARATOR = "\n\n"
 
 const firstText = (result: McpToolResultLike): string => {
   for (const item of result.content) {
     if (item.type === "text" && typeof item.text === "string") return item.text
   }
   return ""
+}
+
+const jsonFreshnessReason = (text: string): McpDeniedReasonCode | undefined => {
+  if (!text.startsWith("{")) return undefined
+  const body = text.split(BLOCK_SEPARATOR, 1)[0]
+  try {
+    const parsed = JSON.parse(body) as { error_code?: unknown }
+    if (parsed.error_code === "state_stale") return "stale"
+    if (parsed.error_code === "state_not_fetched") return "not_fetched"
+  } catch {
+    return undefined
+  }
+  return undefined
 }
 
 export const classifyToolResult = (
@@ -76,7 +90,11 @@ export const classifyToolResult = (
   if (text.startsWith(CLASSIFY_FAILED_DENY_PREFIX)) {
     return { outcome: "denied", reasonCode: "classify_failed" }
   }
-  return result.isError ? { outcome: "tool_error" } : { outcome: "ok" }
+  if (!result.isError) return { outcome: "ok" }
+  const reasonCode = jsonFreshnessReason(text)
+  return reasonCode
+    ? { outcome: "denied", reasonCode }
+    : { outcome: "tool_error" }
 }
 
 export const applyNotebookStateLayoutMode = (

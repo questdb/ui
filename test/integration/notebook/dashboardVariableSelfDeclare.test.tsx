@@ -1,6 +1,7 @@
 // @vitest-environment jsdom
 // A click that sets a new value re-runs the cells that read the variable,
 // except a cell that declares the variable itself: its rows already match.
+import { heldValues } from "../../../src/scenes/Editor/Notebook/variables/variableSelection"
 import React from "react"
 import { Button } from "../../../src/components/Button"
 import { act, fireEvent, screen, waitFor } from "@testing-library/react"
@@ -12,11 +13,10 @@ import type { NotebookViewState } from "../../../src/store/notebook"
 import { Type } from "../../../src/utils/questdb/types"
 import { QuestContext } from "../../../src/providers/QuestProvider"
 import { QueryExecutionManager } from "../../../src/utils/questdb"
-import {
-  NotebookProvider,
-  useNotebookState,
-} from "../../../src/scenes/Editor/Notebook/NotebookProvider"
-import { VariablesPopover } from "../../../src/scenes/Editor/Notebook/globals/VariablesPopover"
+import { NotebookProvider } from "../../../src/scenes/Editor/Notebook/NotebookProvider"
+import { useNotebookState } from "../../../src/test/notebookState"
+import { expressions } from "../../../src/test/variables"
+import { VariablesDialog } from "../../../src/scenes/Editor/Notebook/variables/editor/VariablesDialog"
 import { CellBottomContent } from "../../../src/scenes/Editor/Notebook/cells/CellBottomContent"
 import { useCellRefresh } from "../../../src/scenes/Editor/Notebook/cellRefresh/CellRefreshContext"
 import { useCellVirtualizationEngine } from "../../../src/scenes/Editor/Notebook/cellVirtualization/CellVirtualizationContext"
@@ -52,7 +52,7 @@ vi.hoisted(() => {
 })
 
 const noop = () => undefined
-const initialVars = [{ name: "station", value: "'east'" }]
+const initialVars = expressions({ station: "'east'" })
 const sourceSql =
   "select 'east' as station, 4 as reading union all select 'west', 9 union all select 'north', 6"
 let dependentSql = "select @station as station"
@@ -104,8 +104,10 @@ const MountedCells = () => {
       <Button onClick={reveal(["area", "dependent"])}>Reveal cells</Button>
       <Button onClick={reveal(["area"])}>Reveal chart</Button>
       <Button onClick={reveal(["dependent"])}>Reveal dependent</Button>
-      <VariablesPopover />
-      <output data-testid="binding">{settings.variables?.[0]?.value}</output>
+      <VariablesDialog />
+      <output data-testid="binding">
+        {heldValues(settings.variables?.[0])[0]}
+      </output>
       {cells.map((cell) => (
         <CellBottomContent
           key={cell.id}

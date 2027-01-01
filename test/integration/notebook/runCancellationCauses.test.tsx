@@ -1,7 +1,7 @@
 import { textOf } from "../../../src/utils/mcp/types"
 // @vitest-environment jsdom
 import React from "react"
-import { act, waitFor } from "@testing-library/react"
+import { act, fireEvent, screen, waitFor } from "@testing-library/react"
 import { beforeEach, describe, expect, it, vi } from "vitest"
 
 import { findHook, renderComponent } from "../../../src/test/component"
@@ -13,7 +13,14 @@ import {
 import { SettingContext } from "../../../src/providers/SettingsProvider/context"
 import type { ConsoleConfig } from "../../../src/providers/SettingsProvider/types"
 import { runCellsAutomatically } from "../../../src/providers/EditorProvider/notebookOpeners"
+import { useCellRefresh } from "../../../src/scenes/Editor/Notebook/cellRefresh/CellRefreshContext"
+import { useCellVirtualizationEngine } from "../../../src/scenes/Editor/Notebook/cellVirtualization/CellVirtualizationContext"
+import { Cell } from "../../../src/scenes/Editor/Notebook/cells/Cell"
+import { MaximizedNotebookBatchControls } from "../../../src/scenes/Editor/Notebook/NotebookToolbar"
+import { useNotebookCellsState } from "../../../src/scenes/Editor/Notebook/NotebookProvider"
 import { NotebookWorkspaceBridge } from "../../../src/scenes/Editor/Notebook/NotebookWorkspaceBridge"
+import { statementKeysFor } from "../../../src/scenes/Editor/Notebook/statementIdentity"
+import { createListVariable } from "../../../src/scenes/Editor/Notebook/variables/variableDrafts"
 import type { RunCancellation } from "../../../src/scenes/Editor/Notebook/runCancellation"
 import { authSessionState } from "../../../src/modules/OAuth2/authSessionState"
 import {
@@ -22,6 +29,7 @@ import {
   type Buffer,
 } from "../../../src/store/buffers"
 import { db } from "../../../src/store/db"
+import type { NotebookCell } from "../../../src/store/notebook"
 import { StoreKey } from "../../../src/utils/localStorage/types"
 import { createModelToolsClient } from "../../../src/utils/ai/aiAssistant"
 import { emitAgentEdit } from "../../../src/utils/notebooks/agentActivity"
@@ -43,6 +51,7 @@ import {
   type RunCellSummary,
 } from "../../../src/utils/notebooks/notebookController"
 import type { Client } from "../../../src/utils/questdb/client"
+import { questExecution } from "../../../src/utils/questdb/queryExecution"
 import { dispatchTool } from "../../../src/utils/tools/dispatch"
 import { TOOL_DEADLINE_REASON } from "../../../src/utils/tools/toolStatus"
 import { dispatchMCPTool } from "../../../src/utils/mcp/dispatchMCPTool"
@@ -62,6 +71,7 @@ import {
 
 vi.mock("@monaco-editor/react", () => ({
   loader: { init: () => new Promise(() => undefined), config: () => undefined },
+  Editor: () => null,
 }))
 vi.mock(
   "../../../src/scenes/Editor/Monaco/questdb-sql/useSchemaCompletionProvider",
@@ -213,7 +223,11 @@ const seedTabs = async (notebook: Partial<Buffer> = {}): Promise<Tabs> => {
   return { sql, notebook: notebookId, other, closed }
 }
 
-const openConsole = async (server: HeldServer, tabs: Tabs) => {
+const openConsole = async (
+  server: HeldServer,
+  tabs: Tabs,
+  cells?: React.ReactNode,
+) => {
   const consoleConfig: ConsoleConfig = { exampleDashboards: [example] }
   localStorage.setItem(StoreKey.EXAMPLE_DASHBOARD_AUTO_OPENED, "true")
   const view = renderComponent(
@@ -230,7 +244,7 @@ const openConsole = async (server: HeldServer, tabs: Tabs) => {
       <ServerConnection quest={server.quest}>
         <EditorProvider>
           <NotebookWorkspaceBridge />
-          <OpenNotebook />
+          <OpenNotebook>{cells}</OpenNotebook>
           <Probe />
           <AgentChangesProbe />
         </EditorProvider>
@@ -567,6 +581,427 @@ describe("what a cell and the agent's next read of it say of a stopped run", () 
   )
 })
 
+// A notebook whose cell uses the values of a list.
+const list = "SELECT x FROM symbols"
+const cell = "SELECT @sym AS chosen"
+const seedListTabs = (patch: Partial<NotebookCell> = {}) =>
+  seedTabs({
+    notebookViewState: {
+      cells: [{ id: "c1", position: 0, value: cell, ...patch }],
+      settings: {
+        variables: [
+          {
+            ...createListVariable("sym"),
+            source: { type: "query", query: list },
+          },
+        ],
+      },
+    },
+  })
+
+describe("an agent retrying a failed list before the first cell run", () => {
+  const retryList = async () => {
+    const tabs = await seedListTabs()
+    const server = holdServer()
+    server.answerValidations()
+    const { unmount } = await openConsole(server, tabs)
+    const actions = openNotebookActions.current!
+    const controller = getController(tabs.notebook)!
+    // Keep a usable value from the first load when the second fails.
+    const answerList = async (index: number, error?: string) => {
+      await waitFor(() =>
+        expect(server.queries).toEqual(Array(index + 1).fill(list)),
+      )
+      await act(async () => {
+        server.completeQuery(index, error)
+        await controller.waitForVariableOptions()
+      })
+    }
+    await answerList(0)
+    act(() => actions.refreshVariableOptions("sym"))
+    await answerList(1, "table is busy")
+    expect(actions.getDeclareEntries()).toEqual([{ name: "sym", value: "1" }])
+    const agent = new AbortController()
+    const args = { buffer_id: tabs.notebook, cell_id: "c1" }
+    const run = resultOf(callTool("run_cell", args, agent.signal))
+    await waitFor(() => expect(server.queries).toEqual([list, list, list]))
+    return { actions, agent, answerList, args, run, server, tabs, unmount }
+  }
+
+  it("interrupts the live run on departure and only runs a new background request", async () => {
+    // Given a retry in the open notebook
+    const { args, run, server, tabs, unmount } = await retryList()
+
+    // When the user leaves before it answers
+    await act(async () => {
+      await editor.setActiveBuffer(
+        (await bufferStore.getById(tabs.sql)) as Buffer,
+      )
+    })
+
+    // Then no cell SQL is sent, and no result is claimed or stored
+    expect(server.queries).toEqual([list, list, list])
+    expect(await run).toMatchObject({
+      success: false,
+      cancelled: "notebook_left",
+      queryCount: 0,
+      results: [],
+    })
+    expect(await loadCellSnapshot(tabs.notebook, "c1")).toBeUndefined()
+
+    // A new run deliberately requested in the background records both rows and status.
+    const background = resultOf(callTool("run_cell", args))
+    await waitFor(() =>
+      expect(server.queries).toEqual([list, list, list, list]),
+    )
+    server.completeQuery(3)
+    await waitFor(() =>
+      expect(server.queries).toEqual([list, list, list, list, cell]),
+    )
+    await act(async () => {
+      server.completeQuery(4)
+      expect(await background).toMatchObject({ success: true, queryCount: 1 })
+    })
+    expect(
+      (await db.buffers.get(tabs.notebook))?.notebookViewState?.cells[0]
+        .lastRunStatus,
+    ).toBe("success")
+    expect(await loadCellSnapshot(tabs.notebook, "c1")).toMatchObject({
+      results: [{ query: cell, dataset: [[1]] }],
+    })
+    unmount()
+  })
+
+  it("can be stopped while waiting for the list", async () => {
+    // Given the agent is waiting for the list, not yet validating cell SQL
+    const { actions, answerList, run, server, unmount } = await retryList()
+
+    // When the user stops it
+    await act(async () => {
+      actions.cancelCell("c1")
+      expect(await run).toMatchObject({
+        success: false,
+        cancelled: "cancelled",
+        queryCount: 0,
+      })
+    })
+
+    // Then even a later answer to the shared list cannot launch the cell
+    await answerList(2)
+    expect(server.queries).toEqual([list, list, list])
+    unmount()
+  })
+
+  it("does not submit the agent's old SQL if the cell changes during retry", async () => {
+    // Given a failed list retry for the cell's original SQL
+    const { actions, answerList, run, server, unmount } = await retryList()
+
+    // When the user edits the cell before the list settles
+    act(() => actions.updateCell("c1", { value: "SELECT 2" }))
+    await answerList(2)
+
+    // Then neither validation nor execution submits the stale statement
+    expect(server.validations).not.toContain(cell)
+    expect(server.queries).toEqual([list, list, list])
+    expect(await run).toMatchObject({
+      success: false,
+      interruption: "cell_changed",
+      queryCount: 0,
+    })
+    unmount()
+  })
+
+  it("leaves a confirmed manual run alone when the older request aborts", async () => {
+    // Given a new manual run requested while the agent waits
+    const { actions, agent, answerList, run, server, unmount } =
+      await retryList()
+    let manual!: ReturnType<typeof actions.runCell>
+    act(() => {
+      manual = actions.runCell("c1")
+    })
+
+    // When the user confirms replacing the agent, then cancels the agent request
+    expect(questExecution.isDialogOpen()).toBe(true)
+    await act(() => questExecution.confirmPending())
+    act(() => agent.abort())
+    await answerList(2)
+
+    // Then only the manual run executes and publishes the result
+    expect(await run).toMatchObject({
+      success: false,
+      cancelled: "superseded",
+      queryCount: 0,
+    })
+    await waitFor(() =>
+      expect(server.queries).toEqual([list, list, list, cell]),
+    )
+    await act(async () => {
+      server.completeQuery(3)
+      expect((await manual).ok).toBe(true)
+    })
+    expect(actions.getCellsSnapshot()[0].lastRunStatus).toBe("success")
+    unmount()
+  })
+})
+
+// The open notebook's first cell as the notebook shows it in Edit, and the
+// controls of Run all above it.
+let scrollToFirstCell: () => void
+const FirstCell = () => {
+  const { cells, runningCellIds } = useNotebookCellsState()
+  const refresh = useCellRefresh()!
+  const bands = useCellVirtualizationEngine()!
+  scrollToFirstCell = () => {
+    refresh.setVisible(cells[0].id, true)
+    bands.reportMountBand(cells[0].id, true, 0)
+    bands.reportRetainBand(cells[0].id, true)
+  }
+  return (
+    <>
+      <MaximizedNotebookBatchControls />
+      <Cell
+        cell={cells[0]}
+        index={0}
+        totalCells={cells.length}
+        autoRefreshDefault={false}
+        isFocused={false}
+        isMaximized={false}
+        isRunning={runningCellIds.has(cells[0].id)}
+      />
+    </>
+  )
+}
+
+// A run locks its cell, whoever started it. The cell then offers one Stop, also
+// before a statement is sent, which ends the run.
+describe("a run that waits for a list", () => {
+  const press = (name: string) =>
+    fireEvent.click(screen.getByRole("button", { name }))
+  const byAgent = (tabs: Tabs) =>
+    callTool("run_cell", { buffer_id: tabs.notebook, cell_id: "c1" })
+  const RUNS: {
+    who: string
+    cell?: Partial<NotebookCell>
+    hasRows?: boolean
+    start: (tabs: Tabs) => unknown
+    stop?: string
+  }[] = [
+    { who: "the user's first run", start: () => press("Run cell") },
+    {
+      who: "the user's run of a cell with rows",
+      hasRows: true,
+      start: () => openNotebookActions.current!.runCellFromEdit("c1"),
+    },
+    { who: "the user's Draw", start: () => press("Draw") },
+    { who: "an agent's first run", start: byAgent },
+    {
+      who: "an agent's first run, of a write",
+      cell: { value: "INSERT INTO t SELECT @sym" },
+      start: byAgent,
+    },
+    {
+      who: "an agent's run of a cell with rows",
+      hasRows: true,
+      start: byAgent,
+    },
+    {
+      who: "an agent's run of a chart",
+      cell: { mode: "draw" },
+      start: byAgent,
+    },
+    {
+      who: "the run that a paste starts",
+      start: () =>
+        openNotebookActions.current!.runCell("c1", undefined, undefined, true, {
+          kind: "autoRun",
+          initiator: "user",
+        }),
+    },
+    {
+      who: "Run all",
+      start: async (tabs) =>
+        editor.setActiveBuffer(
+          (await bufferStore.getById(tabs.notebook)) as Buffer,
+          {
+            notebookBatch: {
+              cells: [{ id: "c1", sql: cell }],
+              stopAfterFailure: true,
+            },
+          },
+        ),
+    },
+    {
+      who: "a chart that draws itself",
+      cell: { mode: "draw" },
+      start: () => undefined,
+      stop: "Stop chart loading",
+    },
+  ]
+  it.each(RUNS)(
+    "can be stopped where it is: $who",
+    async ({ cell: patch, hasRows, start, stop = "Stop run" }) => {
+      // Given a cell, and a list it uses that loads
+      vi.spyOn(HTMLCanvasElement.prototype, "getContext").mockReturnValue(null)
+      const tabs = await seedListTabs(patch)
+      const server = holdServer()
+      server.answerValidations()
+      const { unmount } = await openConsole(server, tabs, <FirstCell />)
+      const actions = openNotebookActions.current!
+      const controller = getController(tabs.notebook)!
+      const sent = [list]
+      await waitFor(() => expect(server.queries).toEqual(sent))
+      const answer = (index: number) =>
+        act(async () => {
+          server.completeQuery(index)
+          await controller.waitForVariableOptions()
+        })
+      if (hasRows) {
+        await answer(0)
+        act(() => void actions.runCell("c1"))
+        await waitFor(() => expect(server.queries).toEqual([list, cell]))
+        await answer(1)
+        act(() => actions.refreshVariableOptions("sym"))
+        sent.push(cell, list)
+        await waitFor(() => expect(server.queries).toEqual(sent))
+      }
+      const { result } = actions.getCellsSnapshot()[0]
+      act(() => scrollToFirstCell())
+
+      // When it is run, and the user presses Stop
+      act(() => void start(tabs))
+      const button = await screen.findByRole("button", { name: stop })
+      await act(async () => {
+        fireEvent.click(button)
+        await Promise.resolve()
+      })
+
+      // Then the cell is free again, and nothing is sent when the list answers
+      await waitFor(() =>
+        expect(screen.queryByRole("button", { name: stop })).toBeNull(),
+      )
+      await answer(sent.length - 1)
+      expect(server.queries).toEqual(sent)
+      expect(actions.getCellsSnapshot()[0].result).toBe(result)
+      for (const name of ["Run cell", "Draw", "View table", "View chart"])
+        for (const control of screen.queryAllByRole("button", { name }))
+          expect(control).toHaveAttribute("aria-disabled", "false")
+      unmount()
+    },
+  )
+
+  it("shows no Stop for a wait that is over in a moment", async () => {
+    // Given a cell with an agent's run that waits
+    vi.spyOn(HTMLCanvasElement.prototype, "getContext").mockReturnValue(null)
+    const tabs = await seedListTabs()
+    const server = holdServer()
+    server.answerValidations()
+    const { unmount } = await openConsole(server, tabs, <FirstCell />)
+    await waitFor(() => expect(server.queries).toEqual([list]))
+
+    // When the run starts
+    act(() => void byAgent(tabs))
+    await waitFor(() =>
+      expect(screen.getByRole("button", { name: "Run cell" })).toHaveAttribute(
+        "aria-disabled",
+        "true",
+      ),
+    )
+
+    // Then
+    expect(screen.queryByRole("button", { name: "Stop run" })).toBeNull()
+    unmount()
+  })
+})
+
+// After a page load the console has not checked any statement, and it cannot
+// check one before its list has loaded.
+describe("Refresh of a table right after a page load", () => {
+  const reads = ["SELECT @sym AS a", "SELECT @sym AS b"]
+  const withWrite = ["SELECT @sym AS a", "INSERT INTO t SELECT @sym"]
+  const open = async (tabs: Tabs, failsChecks = false) => {
+    const server = holdServer()
+    server.quest.validateQuery = (query) =>
+      failsChecks && query !== list
+        ? Promise.reject(new TypeError("Failed to fetch"))
+        : Promise.resolve(
+            query.startsWith("INSERT")
+              ? { query, queryType: "INSERT" }
+              : { query, columns: [], timestamp: -1 },
+          )
+    const { unmount } = await openConsole(server, tabs, <FirstCell />)
+    act(() => scrollToFirstCell())
+    const answer = async (...queries: string[]) => {
+      for (const sql of queries) {
+        await waitFor(() => expect(server.queries).toContain(sql))
+        await act(async () => {
+          server.completeQuery(server.queries.lastIndexOf(sql))
+          await Promise.resolve()
+        })
+      }
+    }
+    return { server, answer, unmount }
+  }
+
+  it.each([
+    { what: "reads its statements in place", statements: reads, sent: reads },
+    {
+      what: "sends nothing if one of them writes",
+      statements: withWrite,
+      sent: [],
+      says: "This cell contains DDL/DML, auto-refresh is disabled",
+    },
+    {
+      what: "sends nothing if they cannot be checked",
+      statements: reads,
+      failsChecks: true,
+      sent: [],
+      says: "Refresh failed: Failed to fetch",
+    },
+  ])("$what", async ({ statements, failsChecks, sent, says = "" }) => {
+    // Given a cell with rows that shows its second result
+    vi.spyOn(HTMLCanvasElement.prototype, "getContext").mockReturnValue(null)
+    const tabs = await seedListTabs({ value: statements.join("; ") })
+    const shown = () =>
+      openNotebookActions.current!.getCellsSnapshot()[0].result
+    const before = await open(tabs)
+    await before.answer(list)
+    act(() => void openNotebookActions.current!.runCell("c1"))
+    await before.answer(...statements)
+    const [, second] = statementKeysFor(statements)
+    act(() => openNotebookActions.current!.setActiveStatement("c1", second))
+    await waitFor(async () =>
+      expect(await loadCellSnapshot(tabs.notebook, "c1")).toMatchObject({
+        activeResultIndex: 1,
+      }),
+    )
+    before.unmount()
+    clearStatementClassCache()
+
+    // When the user presses Refresh before the list has loaded
+    const { server, answer, unmount } = await open(tabs, failsChecks)
+    fireEvent.click(await screen.findByRole("button", { name: "Refresh" }))
+    const rows = shown()
+    await answer(list, ...sent)
+
+    // Then the rows stay until the new ones are there, in the same tab. The
+    // button stays busy for at least a second.
+    await waitFor(
+      () =>
+        expect(screen.getByRole("button", { name: "Refresh" })).toHaveAttribute(
+          "aria-busy",
+          "false",
+        ),
+      { timeout: 3000 },
+    )
+    expect(server.queries).toEqual([list, ...sent])
+    expect(rows?.results).toHaveLength(2)
+    expect(shown()?.timestamp).toBe(rows?.timestamp)
+    expect(shown()?.activeResultIndex).toBe(1)
+    expect(document.body.innerHTML).toContain(says)
+    unmount()
+  })
+})
+
 describe("the agent's workspace operations", () => {
   // Each operation, by the stops above it performs on the open notebook; an
   // operation that leaves the open notebook mounted performs none. A new
@@ -853,7 +1288,7 @@ const mcpSucceeded = async (call: ReturnType<typeof callMcpTool>) => {
 // own activate_tab or activate_notebook, and the next tab the console opens
 // after the agent's archive_tab or delete_tab of the tab on screen, from the
 // AI chat or an MCP client, are the agent's openings; any other is the
-// user's (settled.md). `notebook` places the open notebook right after
+// user's. `notebook` places the open notebook right after
 // Other, so that removing it brings Other on screen.
 const OPENINGS: Array<{
   opening: string

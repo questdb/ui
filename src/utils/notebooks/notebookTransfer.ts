@@ -1,5 +1,8 @@
 import type { ChartConfig } from "../../scenes/Editor/Notebook/CellChart/chartTypes"
-import { getQueriesFromPositionInText } from "../../scenes/Editor/Monaco/utils"
+import {
+  getQueriesFromPositionInText,
+  getQueriesFromText,
+} from "../../scenes/Editor/Monaco/utils"
 import {
   computeAgentCellGridH,
   computeCellHeights,
@@ -16,8 +19,8 @@ import {
   type NotebookViewState,
 } from "../../store/notebook"
 import type { QueryRawResult } from "../questdb"
-import { maxOf } from "../values"
 import { Type } from "../questdb"
+import { maxOf } from "../values"
 
 export type NotebookTransferSource =
   | "result_chart"
@@ -44,20 +47,25 @@ export type NotebookBatch = {
 export const toTransferResult = (
   result: Extract<QueryRawResult, { type: Type.DQL }>,
   fetchedAt: number,
-): DqlQueryResult => ({
-  type: "dql",
-  query: result.query,
-  columns: result.columns,
-  dataset: result.dataset,
-  count: result.count,
-  timestamp: result.timestamp,
-  timings: result.timings,
-  fetchedAt,
-  notice: "Loaded rows from editor",
-  // The editor fetches only its first page. A partial frame must not be
-  // drawn as if complete: draw mode refetches truncated frames.
-  ...(result.count > result.dataset.length ? { truncated: true } : {}),
-})
+): DqlQueryResult => {
+  const parsed = getQueriesFromText(result.query)
+  const query = parsed.length === 1 ? parsed[0] : result.query
+  return {
+    type: "dql",
+    query,
+    effectiveQuery: query,
+    columns: result.columns,
+    dataset: result.dataset,
+    count: result.count,
+    timestamp: result.timestamp,
+    timings: result.timings,
+    fetchedAt,
+    notice: "Loaded rows from editor",
+    // The editor fetches only its first page. A partial frame must not be
+    // drawn as if complete: draw mode refetches truncated frames.
+    ...(result.count > result.dataset.length ? { truncated: true } : {}),
+  }
+}
 
 // Use the editor's SQL-aware offsets, but retain the source between statements
 // (comments and delimiters). A statement keeps the rest of its own line when
@@ -146,8 +154,7 @@ export const createTransferView = (
       // Seed both panes from the taller result, without marking this as a
       // manual resize. Subsequent runs retain normal automatic sizing.
       bottomHeight:
-        maxOf(pair.map((c) => computeCellHeights(c).bottomHeight)) ||
-        undefined,
+        maxOf(pair.map((c) => computeCellHeights(c).bottomHeight)) || undefined,
     }
   })
   let y = 0

@@ -2,6 +2,7 @@ import { eventBus } from "../../modules/EventBus"
 import { EventType } from "../../modules/EventBus/types"
 import { db } from "../../store/db"
 import { bufferStore } from "../../store/buffers"
+import { refuse } from "../../store/storeChange"
 import {
   dropLegacyChartConfigs,
   dropMalformedHighlightConfigs,
@@ -22,6 +23,9 @@ import {
   sanitizeVisualConfig,
 } from "../../store/notebookFormat"
 import { NotebookToolError } from "./notebookToolError"
+import { withNormalizedVariables } from "../../scenes/Editor/Notebook/variables/normalizeVariables"
+import { readCellTime } from "../../scenes/Editor/Notebook/variables/cellTime"
+import { isValidTimeRange } from "../../scenes/Editor/Notebook/variables/timeRange"
 import { buildPersistPayload } from "../../scenes/Editor/Notebook/notebookUtils"
 import { foldLegacyMaximizedHeights } from "../../scenes/Editor/Notebook/cellSizing"
 
@@ -49,6 +53,9 @@ const MARKDOWN_FOREIGN_FIELDS = [
   "highlightConfig",
   "gridMode",
   "autoRefresh",
+  "timeRange",
+  "timeShift",
+  "showTimeRange",
   "bottomHeight",
   "bottomResized",
   "result",
@@ -66,8 +73,10 @@ const migrateCellPaneView = (cell: NotebookCell): NotebookCell => {
   const storedView = isCellPaneView(raw.paneView) ? raw.paneView : undefined
   const inferredMaximized =
     storedView === undefined && raw.isViewMaximized === true
+  const { timeRange: _, timeShift: __, showTimeRange: ___, ...rest } = raw
   const next = {
-    ...raw,
+    ...rest,
+    ...readCellTime(raw, cell.type),
     paneView: storedView ?? (inferredMaximized ? "result" : "editor_result"),
   } as NotebookCell & Record<string, unknown>
   if (next.chartConfig?.visual) {
@@ -85,11 +94,31 @@ const migrateCellPaneView = (cell: NotebookCell): NotebookCell => {
     : (next as NotebookCell)
 }
 
+// The label and the declarations of a range throw when it cannot be read.
+const sanitizeSettingsTimeRange = (
+  view: NotebookViewState,
+): NotebookViewState => {
+  if (!view.settings) return view
+  const { timeRange, ...settings } = view.settings
+  if (isValidTimeRange(timeRange)) {
+    return {
+      ...view,
+      settings: {
+        ...settings,
+        timeRange: { from: timeRange.from, to: timeRange.to },
+      },
+    }
+  }
+  return { ...view, settings }
+}
+
 export const migratePersistedNotebookView = (view: NotebookViewState) => {
-  const migrated = dropMalformedHighlightConfigs(
-    dropLegacyChartConfigs(migrateLegacyCellNames(view)),
+  const migrated = withNormalizedVariables(
+    dropMalformedHighlightConfigs(
+      dropLegacyChartConfigs(migrateLegacyCellNames(view)),
+    ),
   )
-  const { state } = migrateNotebookFormat(migrated)
+  const state = sanitizeSettingsTimeRange(migrateNotebookFormat(migrated).state)
   return { ...state, cells: state.cells.map(migrateCellPaneView) }
 }
 
@@ -179,7 +208,12 @@ export const partsOf = (view: NotebookViewState): ViewParts => ({
   fullscreen: view.fullscreen ?? false,
 })
 
-export type CommitOutcome = "committed" | "archived" | "deleted"
+type CommitOutcome = "committed" | "archived" | "deleted"
+
+/** Ends the transaction of `storeChange` when there is no notebook to write. */
+export const requireCommitted = (outcome: CommitOutcome): void => {
+  if (outcome !== "committed") refuse({ kind: outcome })
+}
 
 // Re-reads the row inside the write transaction and rejects an archived or
 // deleted buffer atomically with the update. Archive and delete both bypass the
@@ -187,9 +221,11 @@ export type CommitOutcome = "committed" | "archived" | "deleted"
 // here after the user archived/deleted the notebook; a bare update() would
 // silently overwrite the archived row (or report 0 rows on a deleted one) and
 // pretend it committed, surfacing the hidden edit when the notebook is restored.
-export const commitView = async (
+// `intoArchived` is for an edit the user made before the notebook was closed.
+export const updateNotebookView = async (
   bufferId: number,
-  parts: ViewParts,
+  update: () => NotebookViewState,
+  intoArchived = false,
   signal?: AbortSignal,
 ): Promise<CommitOutcome> => {
   const outcome = await db.transaction(
@@ -199,10 +235,10 @@ export const commitView = async (
       const buffer = await bufferStore.getById(bufferId)
       signal?.throwIfAborted()
       if (!buffer) return "deleted"
-      if (buffer.archived) return "archived"
+      if (buffer.archived && !intoArchived) return "archived"
       const updated = await bufferStore.update(
         bufferId,
-        { notebookViewState: buildPersistPayload(parts) },
+        { notebookViewState: update() },
         signal,
       )
       return updated === 0 ? "deleted" : "committed"
@@ -211,6 +247,13 @@ export const commitView = async (
   if (outcome === "committed") schedulePublishSearchUpdate(bufferId)
   return outcome
 }
+
+export const commitView = (
+  bufferId: number,
+  parts: ViewParts,
+  signal?: AbortSignal,
+): Promise<CommitOutcome> =>
+  updateNotebookView(bufferId, () => buildPersistPayload(parts), false, signal)
 
 export const requireCellIn = (
   cells: NotebookCell[],

@@ -1,14 +1,16 @@
 import React, { useState, useCallback, useEffect, useRef } from "react"
 import styled, { css, useTheme } from "styled-components"
+import { useDelayedFlag } from "../../../../hooks"
 import { color } from "../../../../utils"
 import { Editor } from "@monaco-editor/react"
 import { QuestDBLanguageName, stripSQLComments } from "../../Monaco/utils"
-import { QuestContext } from "../../../../providers/QuestProvider"
 import {
   useNotebookActions,
   useNotebookBufferId,
-  useNotebookState,
+  useNotebookCellsState,
 } from "../NotebookProvider"
+import { useGlobalVariablesActions } from "../variables/globals/GlobalVariablesProvider"
+import { variableSuggestions } from "../variables/variableSuggestions"
 import { CellDragHeader } from "./CellDragHeader"
 import { CellRunDrawToggles } from "./CellRunDrawToggles"
 import { CellWideActions } from "./CellWideActions"
@@ -16,6 +18,8 @@ import { CellViewToggle } from "./CellViewToggle"
 import { CloseResultsButton } from "./CloseResultsButton"
 import { CellStopButton } from "./CellStopButton"
 import { CellNameLabel } from "./CellNameLabel"
+import { CellTimeControl } from "./time/CellTimeControl"
+import { CellTimeDialog } from "./time/CellTimeDialog"
 import { useChartLoading } from "./useChartLoading"
 import { useChartZoomed } from "./useChartZoomed"
 import { useCellToolbarTier } from "./useCellToolbarTier"
@@ -25,6 +29,7 @@ import { CellWrapper } from "./CellWrapper"
 import type { DrawSettings } from "../CellChart/drawSettings"
 import type { AutoRefresh, NotebookCell } from "../../../../store/notebook"
 import { exceedsCellLineLimit } from "../../../../store/notebook"
+import { hasPendingResult } from "../statementIdentity"
 import { useCellSelectionDecoration } from "./useCellSelectionDecoration"
 import { useMonacoCellEditor } from "./useMonacoCellEditor"
 import { useCellReveal } from "./useCellReveal"
@@ -53,7 +58,7 @@ import {
 } from "../cellVirtualization/CellVirtualizationContext"
 import { useCellResultStatus } from "../resultHydration/CellResultHydrationContext"
 import { EditorShimmer } from "../cellVirtualization/EditorShimmer"
-import { useValidateWithGlobals } from "../globals/useValidateWithGlobals"
+import { useValidateWithGlobals } from "../variables/useValidateWithGlobals"
 import { useCellRunActions } from "./useCellRunActions"
 import { useNotebookTelemetry } from "../useNotebookTelemetry"
 import { ConsoleEvent } from "../../../../modules/ConsoleEventTracker/events"
@@ -105,6 +110,9 @@ export const BottomSlot = styled.div<{ $spotlight: boolean }>`
         `}
 `
 
+// Most runs send their statements sooner, and Stop would only flash.
+const RUN_STOP_DELAY_MS = 300
+
 // Wraps the (overflow-clipped) cell card in list mode so the bottom-edge resize
 // handle can straddle the cell border with its chip showing outside the card.
 const CellShell = styled.div`
@@ -143,16 +151,23 @@ const CellInner: React.FC<Props> = ({
   isMaximized,
   isRunning,
 }) => {
-  const { setCellSettings, updateCell, scheduleSqlEditDigest, setFocusedCell } =
-    useNotebookActions()
-  const { batchRun, firstRunCellIds } = useNotebookState()
+  const {
+    setCellSettings,
+    updateCell,
+    scheduleSqlEditDigest,
+    setFocusedCell,
+    getVariables,
+    getCellDeclareEntries,
+  } = useNotebookActions()
+  const { batchRun, firstRunCellIds } = useNotebookCellsState()
   const isGridLoading = firstRunCellIds.has(cell.id)
   const batchIndex = batchRun?.cellIds.indexOf(cell.id) ?? -1
   const inBatch = batchIndex !== -1
+  const globals = useGlobalVariablesActions()
   const theme = useTheme()
-  const { quest } = React.useContext(QuestContext)
   const bufferIdForEvents = useNotebookBufferId()
   const trackEvent = useNotebookTelemetry(cell.id)
+  const [timeRangeOpen, setTimeRangeOpen] = useState(false)
   const isDrawMode = cell.mode === "draw"
 
   const { wrapperRef, wrapperHandlers } = useCellWrapperInteractions({
@@ -184,7 +199,7 @@ const CellInner: React.FC<Props> = ({
     [],
   )
 
-  const validateWithGlobals = useValidateWithGlobals()
+  const validation = useValidateWithGlobals(cell.id)
 
   // A run cell that had a persisted result (lastRunStatus is set, known
   // synchronously from the view state) reserves its result area from the FIRST
@@ -252,7 +267,6 @@ const CellInner: React.FC<Props> = ({
     cellId: cell.id,
     editorMounted: !resultOnly && contentMode === "full",
     editorViewState: cell.editorViewState,
-    quest,
     onFocus: useCallback(
       () => setFocusedCell(cell.id),
       [cell.id, setFocusedCell],
@@ -264,7 +278,13 @@ const CellInner: React.FC<Props> = ({
     onRunAtCursor: () => runSingleFromEditor(),
     onRunAll: () => runAll(),
     onContentHeightChange: handleContentHeightChange,
-    validate: validateWithGlobals,
+    validation,
+    getVariableSuggestions: () =>
+      variableSuggestions(
+        globals.getVariables(),
+        getVariables() ?? [],
+        getCellDeclareEntries(cell.id),
+      ),
   })
 
   const { applyHighlight, clearHighlight } = useCellSelectionDecoration(
@@ -319,10 +339,17 @@ const CellInner: React.FC<Props> = ({
       clearHighlight,
     })
 
-  // Stop exists for the first run or the first chart fetch only: a refresh
-  // keeps its rows or frame on screen and never locks the cell.
-  const showStopButton =
-    !inBatch && (isDrawMode ? chartStopVisible : isGridLoading)
+  // A run locks the cell, whoever started it, also while it waits, e.g. for a
+  // list. In a table, its statements show Stop themselves once they are sent.
+  const isRunWithoutStop = useDelayedFlag(
+    isRunning && (isDrawMode || !hasPendingResult(cell.result)),
+    RUN_STOP_DELAY_MS,
+    0,
+  )
+  const showsRunStop = isGridLoading || isRunWithoutStop
+  // Otherwise Stop exists for the first chart fetch only: a refresh keeps its
+  // rows or frame on screen and never locks the cell.
+  const showStopButton = !inBatch && (showsRunStop || chartStopVisible)
 
   const isExternalSyncRef = useRef(false)
 
@@ -444,19 +471,27 @@ const CellInner: React.FC<Props> = ({
         toolbarTier={toolbarTier}
         paneLayout={paneLayout}
         chartZoomed={chartZoomed}
+        onOpenTimeRange={() => setTimeRangeOpen(true)}
         chartFreshnessRef={setChartFreshnessTarget}
         left={
-          <CellNameLabel
-            name={cell.name}
-            onRename={(name) => {
-              void trackEvent(ConsoleEvent.NOTEBOOK_CELL_RENAME, {
-                cellType: cell.type ?? "sql",
-                hadName: !!cell.name,
-              })
-              updateCell(cell.id, { name: name || undefined })
-              signalUserEdit(bufferIdForEvents)
-            }}
-          />
+          <>
+            <CellNameLabel
+              name={cell.name}
+              onRename={(name) => {
+                void trackEvent(ConsoleEvent.NOTEBOOK_CELL_RENAME, {
+                  cellType: cell.type ?? "sql",
+                  hadName: !!cell.name,
+                })
+                updateCell(cell.id, { name: name || undefined })
+                signalUserEdit(bufferIdForEvents)
+              }}
+            />
+            <CellTimeControl
+              cell={cell}
+              onClick={() => setTimeRangeOpen(true)}
+              iconOnly={toolbarTier === "compact"}
+            />
+          </>
         }
         right={
           <>
@@ -509,13 +544,16 @@ const CellInner: React.FC<Props> = ({
             {showStopButton && (
               <CellStopButton
                 cellId={cell.id}
-                view={isDrawMode ? "chart" : "grid"}
+                view={showsRunStop ? "grid" : "chart"}
                 onUnmountWhileFocused={focusCellToolbar}
               />
             )}
           </>
         }
       />
+      {timeRangeOpen && (
+        <CellTimeDialog cell={cell} onClose={() => setTimeRangeOpen(false)} />
+      )}
       {!resultOnly && (
         <EditorContainer
           ref={editorContainerRef}

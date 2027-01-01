@@ -264,10 +264,14 @@ describe.each([
       }
 
       // When rendering the band, a renamed range, a Gantt and a box
-      chart.setOption(
-        { ...optionOf([band]), animation: false },
-        { notMerge: true },
-      )
+      const option = optionOf([band])
+      chart.setOption({ ...option, animation: false }, { notMerge: true })
+      // Then the legend and tooltip identify the metric separately from the fill
+      expect(seriesOf(option).map((s) => s.name)).toEqual(["Envelope", "price"])
+      expect(modelOf(chart, 1).getDataParams(0)).toMatchObject({
+        seriesName: "price",
+        value: 10,
+      })
       expect(chart.renderToSVGString()).toMatch(
         new RegExp(`fill="${colors.dataSeries6}" fill-opacity="0.22"`, "i"),
       )

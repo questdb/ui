@@ -12,6 +12,7 @@ import {
 import { CANCELLED_BY_USER } from "./cancellation"
 import type { AuthSession } from "../../modules/OAuth2/authSessionState"
 import { API_VERSION } from "../../consts"
+import { exceedsDefaultUrl } from "../../scenes/Editor/Notebook/variables/declareEntries"
 import {
   Type,
   ErrorResult,
@@ -58,10 +59,19 @@ type RequestExecution = { requestNotSent: boolean }
 // Catalog lookups read metadata only. Interrupting them needs no outcome check.
 const BACKGROUND_READ: Options = { background: true }
 
+export const REQUEST_TOO_LONG =
+  "The request is probably too long: the server gave no answer. Shorten the SQL or select fewer values."
+
+// Most servers drop a longer request unanswered. The connection is not lost.
+const isTooLong = (cause: unknown, query: string, variables = "") =>
+  cause instanceof TypeError && exceedsDefaultUrl(query + variables)
+
 // QuestDB reports SQL errors with HTTP 400 as `{ query, error, position }`. An
 // error raised after rows started streaming arrives with HTTP 200 instead, after
 // the partial dataset, and names the position `errorPos`. Keep any other fields,
 // but always give the editor a string message and a position inside the query.
+// Only such a JSON error is about the query. Any other failure is marked as a
+// `connectionError`: the same query can work the next time.
 const toErrorResult = (
   body: Record<string, unknown>,
   query: string,
@@ -85,6 +95,7 @@ const toErrorResult = (
         : -1,
     type: Type.ERROR,
     ...(status === undefined ? {} : { status }),
+    ...(error === undefined && { connectionError: true }),
   }
 }
 
@@ -659,12 +670,15 @@ export class Client {
         position: -1,
         query,
         type: Type.ERROR,
+        connectionError: true,
       }
 
+      const tooLong = isTooLong(error, query, options?.variables)
       const genericErrorPayload = {
         ...err,
-        error: "An error occurred, please try again",
-        connectionError: true,
+        error: tooLong
+          ? REQUEST_TOO_LONG
+          : "An error occurred, please try again",
       }
 
       if (endedFor(session, error)) {
@@ -691,7 +705,8 @@ export class Client {
         })
       }
 
-      eventBus.publish(EventType.MSG_CONNECTION_ERROR, genericErrorPayload)
+      if (!tooLong)
+        eventBus.publish(EventType.MSG_CONNECTION_ERROR, genericErrorPayload)
 
       return Promise.reject(genericErrorPayload)
     }
@@ -721,6 +736,7 @@ export class Client {
           return Promise.reject({
             error: `Failed to read response: ${error}`,
             type: Type.ERROR,
+            connectionError: true,
           })
         }
         ensureCurrentSession()
@@ -758,6 +774,7 @@ export class Client {
           return Promise.reject({
             error: `Invalid JSON response from the server: ${error}`,
             type: Type.ERROR,
+            connectionError: true,
           })
         }
 
@@ -809,6 +826,7 @@ export class Client {
       const errorPayload: Record<string, string | number | boolean> = {
         status: response.status,
         error: response.statusText,
+        connectionError: true,
       }
 
       if (isServerError(response)) {
@@ -816,7 +834,6 @@ export class Client {
         errorPayload.position = -1
         errorPayload.query = query
         errorPayload.type = Type.ERROR
-        errorPayload.connectionError = true
         eventBus.publish(EventType.MSG_CONNECTION_ERROR, errorPayload)
       }
 
@@ -853,6 +870,7 @@ export class Client {
         if (errorText.startsWith("{")) {
           const data = JSON.parse(errorText) as ErrorResult
           errorPayload.error = data.error
+          errorPayload.connectionError = false
         } else {
           errorPayload.error = errorText
         }
@@ -878,13 +896,17 @@ export class Client {
   ): Promise<ValidateQueryResult> {
     const session = await this.prepareRequest(signal)
     this.ensureRequestAllowed(session, signal ?? new AbortController().signal)
-    const response = await fetch(
-      `api/v1/sql/validate?${Client.encodeParams({ query, variables })}`,
-      {
-        headers: this.requestHeaders(),
-        signal,
-      },
-    )
+    let response: Response
+    try {
+      response = await fetch(
+        `api/v1/sql/validate?${Client.encodeParams({ query, variables })}`,
+        { headers: this.requestHeaders(), signal },
+      )
+    } catch (cause) {
+      throw isTooLong(cause, query, variables)
+        ? new Error(REQUEST_TOO_LONG)
+        : cause
+    }
     if (response.status === 401) this.noteCookieSessionLost(session)
     if (!session.isCurrent()) throw new SessionEndedError()
     if (response.ok || response.status === 400 || response.status === 403) {

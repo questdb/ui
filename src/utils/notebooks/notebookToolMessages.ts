@@ -2,7 +2,6 @@ import {
   NotebookToolError,
   type NotebookToolErrorCode,
 } from "./notebookToolError"
-import type { ToolExecutionContext } from "../ai/shared"
 
 // Agent-facing recovery texts shared by the in-app dispatcher and the MCP
 // gate — the deny message doubles as the instruction that unblocks the tool.
@@ -42,7 +41,7 @@ export const notebookErrorHint = (code: NotebookToolErrorCode): string => {
     case "cell_too_large":
       return "The value exceeds the per-cell line limit. Split it across multiple cells."
     case "persist_failed":
-      return "The change is applied in the open notebook but was not saved to local storage. Tell the user to free up space (clear old query history or notebooks). Call get_notebook_state to re-sync; do not repeat the change."
+      return "The change is not saved to local storage. Tell the user to free up space (clear old query history or notebooks). Call get_notebook_state to re-sync before you repeat the change: an open notebook can hold it already, and saves it with its next edit."
     case "validation_unavailable":
       return "Check the connection to QuestDB, then retry."
     case "validation":
@@ -52,15 +51,19 @@ export const notebookErrorHint = (code: NotebookToolErrorCode): string => {
   }
 }
 
-const reSyncTool = (toolContext?: ToolExecutionContext): string =>
-  toolContext?.notebookFreshness !== undefined
-    ? "get_notebook_state"
-    : "get_workspace_state"
-
 const STALE_RETRY_GUIDANCE =
   "When retrying apply_notebook_state, set preserve_value:true for every cell " +
   "you are not changing; re-read cells you will rewrite with " +
   "get_cell (get_full_content: true) first so the user's edits survive."
+
+export const STATE_NOT_FETCHED_MESSAGE =
+  "STATE_NOT_FETCHED: Call get_notebook_state for this buffer_id first to " +
+  "see its current cells and any user edits. Then retry this tool."
+
+export const STATE_STALE_MESSAGE =
+  "STATE_STALE: The user changed this notebook since your last fetch. Call " +
+  "get_notebook_state for this buffer_id to re-sync, then retry this tool. " +
+  STALE_RETRY_GUIDANCE
 
 type NotebookErrorResult = { content: string; is_error: true }
 
@@ -100,48 +103,42 @@ const errorResult = (
 })
 
 export const staleNotebookResult = (
-  toolContext?: ToolExecutionContext,
+  causeKind: "user" | "other_writer" = "user",
 ): NotebookErrorResult =>
   errorResult(
     "stale",
-    "STATE_STALE: The user changed the notebook. " +
-      `Call ${reSyncTool(toolContext)} to re-sync, then retry. ` +
-      STALE_RETRY_GUIDANCE,
+    causeKind === "other_writer"
+      ? "STATE_STALE: Another edit changed this notebook since your last fetch. Call " +
+          "get_notebook_state for this buffer_id to re-sync, then retry this tool. " +
+          STALE_RETRY_GUIDANCE
+      : STATE_STALE_MESSAGE,
   )
 
 // A full read must refresh the apply target, which may no longer be active.
 export const applyStaleNotebookResult = (
   bufferId: number,
+  causeKind: "user" | "other_writer" = "user",
 ): NotebookErrorResult =>
   errorResult(
     "stale",
-    "STATE_STALE: The user changed the notebook while applying. " +
+    (causeKind === "other_writer"
+      ? "STATE_STALE: Another edit changed the notebook while applying. "
+      : "STATE_STALE: The user changed the notebook while applying. ") +
       `Call get_notebook_state for buffer_id ${bufferId} to re-sync, then retry. ` +
       STALE_RETRY_GUIDANCE,
   )
 
 export const notFetchedNotebookResult = (): NotebookErrorResult =>
-  errorResult(
-    "state_not_fetched",
-    "STATE_NOT_FETCHED: You have not read this notebook this turn. Call " +
-      "get_notebook_state for this buffer_id first, then retry.",
-  )
+  errorResult("state_not_fetched", STATE_NOT_FETCHED_MESSAGE)
 
+// The console's own assistant gets this one. INVALID_BUFFER_ID_MESSAGE is what
+// an MCP client gets.
 export const invalidBufferIdResult = (): NotebookErrorResult =>
   errorResult(
     "invalid_buffer_id",
     "buffer_id must be the numeric id of an existing notebook. Read " +
-      "<workspace> or call get_workspace_state to find it, then retry.",
+      "<workspace> to find it, then retry.",
   )
-
-export const STATE_NOT_FETCHED_MESSAGE =
-  "STATE_NOT_FETCHED: Call get_notebook_state for this buffer_id first to " +
-  "see its current cells and any user edits. Then retry this tool."
-
-export const STATE_STALE_MESSAGE =
-  "STATE_STALE: The user changed this notebook since your last fetch. Call " +
-  "get_notebook_state for this buffer_id to re-sync, then retry this tool. " +
-  STALE_RETRY_GUIDANCE
 
 export const INVALID_BUFFER_ID_MESSAGE =
   "INVALID_BUFFER_ID: buffer_id must be the numeric id of an existing " +

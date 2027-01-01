@@ -30,6 +30,9 @@ const textResult = (text: string, isError = true) => ({
 describe("mcpToolCallEvent", () => {
   it("maps known tool names to their enum member", () => {
     expect(mcpToolCallEvent("add_cell")).toBe(ConsoleEvent.MCP_ADD_CELL)
+    expect(mcpToolCallEvent("set_cell_time_range")).toBe(
+      ConsoleEvent.MCP_SET_CELL_TIME_RANGE,
+    )
     expect(mcpToolCallEvent("apply_notebook_state")).toBe(
       ConsoleEvent.MCP_APPLY_NOTEBOOK_STATE,
     )
@@ -159,14 +162,74 @@ describe("classifyToolResult", () => {
     ).toEqual({ outcome: "denied", reasonCode: "invalid_buffer_id" })
   })
 
+  it.each([
+    [
+      "state_stale",
+      "stale",
+      "a digest block",
+      "\n\n<since_last_check>\n  active_buffer: { id: 3 }\n</since_last_check>",
+    ],
+    [
+      "state_not_fetched",
+      "not_fetched",
+      "a digest block",
+      "\n\n<since_last_check>\n  active_buffer: { id: 3 }\n</since_last_check>",
+    ],
+    [
+      "state_stale",
+      "stale",
+      "a permissions notice",
+      "\n\n[Permissions updated since last call: grantSchemaAccess=true, read=true, write=false.]",
+    ],
+    [
+      "state_not_fetched",
+      "not_fetched",
+      "a permissions notice",
+      "\n\n[Permissions updated since last call: grantSchemaAccess=true, read=true, write=false.]",
+    ],
+    [
+      "state_stale",
+      "stale",
+      "a permissions notice and a digest block",
+      "\n\n[Permissions updated since last call: grantSchemaAccess=true, read=true, write=false.]\n\n<since_last_check>\n  active_buffer: { id: 3 }\n</since_last_check>",
+    ],
+    [
+      "state_not_fetched",
+      "not_fetched",
+      "a permissions notice and a digest block",
+      "\n\n[Permissions updated since last call: grantSchemaAccess=true, read=true, write=false.]\n\n<since_last_check>\n  active_buffer: { id: 3 }\n</since_last_check>",
+    ],
+  ] as const)(
+    "classifies JSON %s denials as %s when followed by %s",
+    (error_code, reasonCode, _, suffix) => {
+      // Given a JSON freshness-gate error with trailing bridge blocks
+      const payload = JSON.stringify({ error_code, message: "retry" })
+
+      // When classified as an error and as a non-error
+      const denied = classifyToolResult(textResult(`${payload}${suffix}`))
+      const ok = classifyToolResult(textResult(payload, false))
+
+      // Then only the error is a freshness denial
+      expect(denied).toEqual({ outcome: "denied", reasonCode })
+      expect(ok).toEqual({ outcome: "ok" })
+    },
+  )
+
   it("never treats a stale JSON tool error as a gate denial", () => {
-    const result = textResult(
-      JSON.stringify({
-        error_code: "stale",
-        message: "STATE_STALE: mid-apply",
-      }),
-    )
-    expect(classifyToolResult(result)).toEqual({ outcome: "tool_error" })
+    // Given a mid-apply stale error, with and without trailing bridge blocks
+    const payload = JSON.stringify({
+      error_code: "stale",
+      message: "STATE_STALE: mid-apply",
+    })
+    const withBlocks = `${payload}\n\n[Permissions updated since last call: grantSchemaAccess=true, read=true, write=true.]\n\n<since_last_check>\n  active_buffer: { id: 3 }\n</since_last_check>`
+
+    // When classified
+    const plain = classifyToolResult(textResult(payload))
+    const suffixed = classifyToolResult(textResult(withBlocks))
+
+    // Then both stay tool errors rather than gate denials
+    expect(plain).toEqual({ outcome: "tool_error" })
+    expect(suffixed).toEqual({ outcome: "tool_error" })
   })
 })
 

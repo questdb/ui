@@ -181,6 +181,8 @@ const search = async (query: string, summary = "4 results in 4 tabs") => {
   await waitFor(() =>
     expect(getHook("search-summary")).toHaveTextContent(summary),
   )
+  // The list draws its rows after the summary.
+  await screen.findByRole("treeitem", { name: "Line 1: select 'needle' as b" })
 }
 
 const resultRow = (name: string | RegExp) =>

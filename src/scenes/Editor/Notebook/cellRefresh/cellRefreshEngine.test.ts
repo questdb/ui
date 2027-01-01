@@ -1,9 +1,10 @@
+import {
+  untilReadyOrAborted,
+  type CapturedExecution,
+} from "../variables/captureExecution"
 import { trackNotebookExecution } from "../../../../modules/ConsoleEventTracker/notebookExecutionEvents"
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest"
-import type {
-  ExecuteSingle,
-  QueryExecResult,
-} from "../../../../hooks/useQueryExecution"
+import type { QueryExecResult } from "../../../../hooks/useQueryExecution"
 import type {
   AutoRefresh,
   CellResult,
@@ -31,6 +32,7 @@ import {
   MAX_ACTIVE_STATEMENT_REQUESTS,
 } from "../../../../utils/questdb/requestLimiter"
 import { clearStatementClassCache } from "../../../../utils/tools/permissions"
+import { REQUEST_TOO_LONG } from "../../../../utils/questdb/client"
 import { createTransferCells } from "../../../../utils/notebooks/notebookTransfer"
 import { deriveStatementFrame, statementKeysFor } from "../statementIdentity"
 import { buildStatementSlotViews } from "../result-table/statementSlotView"
@@ -132,10 +134,23 @@ const makeDeps = () => {
         _options?: { background?: boolean },
       ) => Promise.resolve(dqlResult(sql)),
     ),
-    // Each round takes its executor here; it sends through the executeSingle
-    // the test installed.
-    executorForRun: (): ExecuteSingle => (sql, signal, limit, options) =>
-      deps.executeSingle(sql, signal, limit, options),
+    // Each round captures its execution here; it sends through the
+    // executeSingle and validateWithGlobals the test installed.
+    captureExecution: (
+      cellId?: string,
+      _sql?: string,
+      _signal?: AbortSignal,
+    ): Promise<CapturedExecution> =>
+      Promise.resolve({
+        executeSingle: (sql, signal, limit, options) =>
+          deps.executeSingle(sql, signal, limit, options),
+        validateWithGlobals: (sql, signal) =>
+          deps.validateWithGlobals(sql, signal) as ReturnType<
+            CapturedExecution["validateWithGlobals"]
+          >,
+        effectiveQueryFor: (sql) =>
+          deps.statementBinding(cellId ?? "g1", sql) ?? sql,
+      }),
     validateWithGlobals: vi.fn().mockResolvedValue(dqlValidation),
     setCellResult: vi.fn((cellId: string, result: CellResult | undefined) => {
       cellResults.set(cellId, result)
@@ -172,9 +187,16 @@ const makeDeps = () => {
     onSnapshotPersisted: vi.fn<[string, SingleQueryResult[]], void>(),
     // No variable model unless a test gives one: a result's binding is its
     // effective SQL, and a statement reads what the test selected.
-    statementBinding: vi.fn<[string], string | undefined>(() => undefined),
+    statementBinding: vi.fn<[string, string], string | undefined>(
+      () => undefined,
+    ),
+    statementInputs: vi.fn<[string, string], string>(() => "set"),
     resultBinding: vi.fn((result: SingleQueryResult) =>
-      result.type === "dql" ? result.effectiveQuery : undefined,
+      (result.type === "dql" ||
+        (result.type === "error" && !result.stoppedByUser)) &&
+      result.effectiveQuery !== undefined
+        ? result.effectiveQuery
+        : undefined,
     ),
   }
   const beginLoadOnRequest = () => {
@@ -262,6 +284,122 @@ describe("CellRefreshEngine", () => {
     delete (globalThis as { document?: unknown }).document
     vi.useRealTimers()
     vi.clearAllMocks()
+  })
+
+  it("uses one captured variable snapshot for every statement in a refresh round", async () => {
+    // Given
+    const executeSingle = vi.fn((sql: string) =>
+      Promise.resolve(dqlResult(sql)),
+    )
+    const validateWithGlobals = vi.fn().mockResolvedValue(dqlValidation)
+    const captureExecution = vi
+      .fn()
+      .mockResolvedValue({ executeSingle, validateWithGlobals })
+    Object.assign(deps, { captureExecution })
+    // When
+    syncOnScreen([drawCell("c1", "select @a; select @a + 1", false)])
+    await flushAsync()
+    // Then
+    expect(captureExecution).toHaveBeenCalledTimes(1)
+    expect(captureExecution).toHaveBeenCalledWith(
+      "c1",
+      "select @a; select @a + 1",
+      expect.any(AbortSignal),
+      expect.any(Function),
+    )
+    expect(executeSingle).toHaveBeenCalledTimes(2)
+    // A refresh is a background read through the captured execution too.
+    for (const call of executeSingle.mock.calls) {
+      expect(call).toEqual([
+        expect.any(String),
+        expect.any(AbortSignal),
+        10_000,
+        { background: true },
+      ])
+    }
+    expect(validateWithGlobals).toHaveBeenCalledTimes(2)
+    expect(deps.executeSingle).not.toHaveBeenCalled()
+    expect(deps.validateWithGlobals).not.toHaveBeenCalled()
+  })
+
+  it("settles a round stopped while its variables load instead of rejecting", async () => {
+    // Given a draw cell whose variables never finish loading
+    const captureExecution = vi.fn(
+      (_cellId: string, _sql: string, signal: AbortSignal) =>
+        new Promise<never>((_, reject) =>
+          signal.addEventListener("abort", () =>
+            reject(new DOMException("Aborted", "AbortError")),
+          ),
+        ),
+    )
+    Object.assign(deps, { captureExecution })
+    syncOnScreen([drawCell("c1", "select @a", false)])
+    await flushAsync()
+    expect(engine.getState("c1")?.fetching).toBe(true)
+    // When the user stops the fetch
+    engine.cancelChartFetch("c1")
+    await flushAsync()
+    // Then the round is over and nothing ran
+    expect(engine.getState("c1")?.fetching).toBe(false)
+    expect(engine.getState("c1")?.fetchCancelled).toBe(true)
+    expect(deps.executeSingle).not.toHaveBeenCalled()
+  })
+
+  it("keeps a chart stopped before the values of its variables were known", async () => {
+    // Given a chart whose list is still loading: its values are not known, and
+    // its round waits for them
+    deps.statementBinding.mockReturnValue(undefined)
+    const captureExecution = vi.fn(
+      (_cellId: string, _sql: string, signal: AbortSignal) =>
+        new Promise<never>((_, reject) =>
+          signal.addEventListener("abort", () =>
+            reject(new DOMException("Aborted", "AbortError")),
+          ),
+        ),
+    )
+    Object.assign(deps, { captureExecution })
+    syncOnScreen([drawCell("c1", "select @a", false)])
+    await flushAsync()
+
+    // When the user stops it, and the list then loads
+    engine.cancelChartFetch("c1")
+    await flushAsync()
+    deps.statementBinding.mockReturnValue("loaded")
+    engine.variablesChanged()
+    await flushAsync()
+
+    // Then it stays stopped
+    expect(captureExecution).toHaveBeenCalledTimes(1)
+    expect(engine.getState("c1")?.fetchCancelled).toBe(true)
+
+    // And a value picked after that draws it
+    deps.statementBinding.mockReturnValue("picked")
+    engine.variablesChanged()
+    await flushAsync()
+    expect(captureExecution).toHaveBeenCalledTimes(2)
+  })
+
+  it("a manual refresh stopped while its variables load resolves", async () => {
+    // Given a draw cell with data whose variables never finish loading
+    const captureExecution = vi.fn(
+      (_cellId: string, _sql: string, signal: AbortSignal) =>
+        new Promise<never>((_, reject) =>
+          signal.addEventListener("abort", () =>
+            reject(new DOMException("Aborted", "AbortError")),
+          ),
+        ),
+    )
+    Object.assign(deps, { captureExecution })
+    syncOnScreen([drawCell("c1", "select @a", false)])
+    await flushAsync()
+    engine.cancelChartFetch("c1")
+    await flushAsync()
+    // When a manual refresh starts and is stopped the same way
+    const refresh = engine.refresh("c1")
+    await flushAsync()
+    engine.cancelChartFetch("c1")
+    // Then the refresh promise resolves instead of rejecting
+    await expect(refresh).resolves.toBeUndefined()
   })
 
   it("distinguishes initial loading from manual refresh and never reports poll ticks", async () => {
@@ -1545,6 +1683,48 @@ describe("CellRefreshEngine", () => {
     expect(deps.executeSingle).toHaveBeenCalledTimes(3)
   })
 
+  it.each([
+    { name: "nobody touches it", refreshAt: null, reads: [2.5, 4.5, 6.5] },
+    // The refresh takes the place of the round that waited, and the loop goes
+    // on two seconds after that.
+    { name: "it is refreshed", refreshAt: 1, reads: [2.5, 3, 5] },
+  ])(
+    "keeps the pace of an Auto cell that waited for a list while $name",
+    async ({ refreshAt, reads }) => {
+      // Given an Auto cell whose list takes 2.5 s to load, and quick reads
+      const start = Date.now()
+      const perfNow = vi
+        .spyOn(performance, "now")
+        .mockImplementation(() => Date.now())
+      const capture = deps.captureExecution
+      const loaded = new Promise((resolve) => setTimeout(resolve, 2_500))
+      deps.captureExecution = async (_cellId, _sql, signal) => {
+        await untilReadyOrAborted(() => loaded, signal)
+        return capture()
+      }
+      const readAt: number[] = []
+      deps.executeSingle.mockImplementation((sql) => {
+        readAt.push((Date.now() - start) / 1_000)
+        return Promise.resolve(dqlResult(sql))
+      })
+      try {
+        syncOnScreen([drawCell("c1", "select @desk", true)])
+
+        // When it goes on for a while
+        if (refreshAt !== null) {
+          await vi.advanceTimersByTimeAsync(refreshAt * 1_000)
+          void engine.refresh("c1")
+        }
+        await vi.advanceTimersByTimeAsync(start + 6_900 - Date.now())
+
+        // Then it is read every two seconds, as without the wait
+        expect(readAt).toEqual(reads)
+      } finally {
+        perfNow.mockRestore()
+      }
+    },
+  )
+
   it("skips the poll's immediate first fetch when a fresh result was adopted", async () => {
     // Given a just-run grid result and a fixed 1s interval
     cellResults.set("c1", dqlCellResult("select 1", Date.now()))
@@ -1788,7 +1968,7 @@ describe("CellRefreshEngine", () => {
   it("refetches unchanged Draw SQL with stale variable bindings during edit settle", async () => {
     syncOnScreen([drawCell("c1", "select 1;\nselect 2", false)])
     await flushAsync()
-    deps.statementBinding.mockImplementation((sql) =>
+    deps.statementBinding.mockImplementation((_cellId, sql) =>
       sql === "select 1" ? "new" : undefined,
     )
     deps.resultBinding.mockImplementation((result) =>
@@ -2005,6 +2185,92 @@ describe("CellRefreshEngine", () => {
     expect(state?.classifyBlock).toEqual({ kind: "write", queryType: "update" })
   })
 
+  it.each(["on screen", "off screen"] as const)(
+    "retries an unframed draw chart after a failed classification once variables change %s",
+    async (visibility) => {
+      // Given an unframed draw chart whose classification failed on a long binding
+      const sql = "select @syms"
+      deps.statementBinding.mockReturnValue("all-values")
+      deps.statementInputs.mockReturnValue("all-values")
+      deps.validateWithGlobals.mockRejectedValue(new Error(REQUEST_TOO_LONG))
+      syncOnScreen([drawCell("c1", sql, false)])
+      await flushAsync()
+      expect(engine.getState("c1")?.classifyBlock).toEqual({
+        kind: "failed",
+        message: REQUEST_TOO_LONG,
+      })
+      expect(deps.executeSingle).not.toHaveBeenCalled()
+
+      // When an unrelated variable change leaves bindings unchanged, nothing retries
+      engine.variablesChanged()
+      await flushAsync()
+      expect(deps.validateWithGlobals).toHaveBeenCalledTimes(1)
+      expect(engine.getState("c1")?.classifyBlock).toEqual({
+        kind: "failed",
+        message: REQUEST_TOO_LONG,
+      })
+
+      // When fewer values are selected so classification can succeed
+      if (visibility === "off screen") engine.setVisible("c1", false)
+      deps.validateWithGlobals.mockResolvedValue(dqlValidation)
+      deps.executeSingle.mockResolvedValue({
+        ...dqlResult(sql),
+        dataset: [[42, 7]],
+        effectiveQuery: "one-value",
+      })
+      deps.statementInputs.mockReturnValue("one-value")
+      selectValues("one-value")
+      await flushAsync()
+
+      if (visibility === "off screen") {
+        expect(deps.executeSingle).not.toHaveBeenCalled()
+        expect(engine.getState("c1")?.classifyBlock).toBeNull()
+        engine.setVisible("c1", true)
+        await flushAsync()
+      }
+
+      // Then classification clears and the chart draws the fresh rows
+      expect(deps.validateWithGlobals).toHaveBeenCalledTimes(2)
+      expect(deps.executeSingle).toHaveBeenCalledTimes(1)
+      expect(engine.getState("c1")?.classifyBlock).toBeNull()
+      expect(engine.getState("c1")?.settledKey).toBe(
+        engine.getState("c1")?.queriesKey,
+      )
+      expect(cellResults.get("c1")?.results[0]).toMatchObject({
+        type: "dql",
+        query: sql,
+        dataset: [[42, 7]],
+        effectiveQuery: "one-value",
+      })
+    },
+  )
+
+  it("keeps a write classifyBlock on an unframed draw chart when variables change", async () => {
+    // Given an unframed draw chart blocked as a write
+    deps.statementBinding.mockReturnValue("all-values")
+    deps.statementInputs.mockReturnValue("all-values")
+    deps.validateWithGlobals.mockResolvedValue({ queryType: "update" })
+    syncOnScreen([drawCell("c1", "update t set x = @syms", false)])
+    await flushAsync()
+    expect(engine.getState("c1")?.classifyBlock).toEqual({
+      kind: "write",
+      queryType: "update",
+    })
+
+    // When variables change
+    deps.statementInputs.mockReturnValue("one-value")
+    selectValues("one-value")
+    await flushAsync()
+
+    // Then the write block remains and nothing executes
+    expect(engine.getState("c1")?.classifyBlock).toEqual({
+      kind: "write",
+      queryType: "update",
+    })
+    expect(deps.validateWithGlobals).toHaveBeenCalledTimes(1)
+    expect(deps.executeSingle).not.toHaveBeenCalled()
+  })
+
   it("does not poll a cell that is hidden before it enters draw mode", async () => {
     // Given the observer reported the cell offscreen before it became a chart
     engine.setVisible("c1", false)
@@ -2176,7 +2442,7 @@ describe("CellRefreshEngine", () => {
     await flushAsync()
 
     // Then the new SQL fetches — the old settled key must not suppress the
-    // catch-up (previously this left the chart on a spinner forever)
+    // catch-up
     expect(deps.executeSingle).toHaveBeenCalledTimes(2)
     expect(deps.executeSingle).toHaveBeenLastCalledWith(
       "select 2",
@@ -2237,7 +2503,6 @@ describe("CellRefreshEngine", () => {
       fetching: true,
       settledKey: "select 1",
       classifyBlock: null,
-      classifiedKey: null,
       slotFetching: new Set<string>(),
       manualGridRefresh: false,
       slotErrors: new Map<string, string>(),
@@ -3199,6 +3464,31 @@ describe("CellRefreshEngine", () => {
       expect(persistCellSnapshot).toHaveBeenCalledTimes(1)
     })
 
+    it.each(["stopped", "not executed"])(
+      "a chart whose read for new values was %s keeps its rows on hold, which agents are told",
+      async (end) => {
+        // Given
+        const sql = "select @desk"
+        deps.statementBinding.mockReturnValue("Paris")
+        syncOnScreen([drawCell("c1", sql, false)])
+        await flushAsync()
+        const frame = cellResults.get("c1")
+
+        // When
+        if (end === "not executed") failToExecute()
+        else deps.executeSingle.mockReturnValue(new Promise(() => undefined))
+        selectValues("Tokyo")
+        await flushAsync()
+        engine.cancelChartFetch("c1")
+
+        // Then
+        expect(cellResults.get("c1")).toBe(frame)
+        expect(engine.readRefreshState().get("c1")?.heldStatements).toEqual(
+          new Set([keyOf(sql)]),
+        )
+      },
+    )
+
     it("shows the failure of a chart with no frame, without deleting its saved snapshot", async () => {
       // Given a chart whose first fetch is not executed
       failToExecute()
@@ -3654,11 +3944,10 @@ describe("CellRefreshEngine", () => {
       await vi.advanceTimersByTimeAsync(1000)
       unsubscribe()
 
-      // Then only the round start, the slot launch, the slot settle and the
-      // round end notify: re-stating the settled key or an empty slot set does
+      // Then only the round start, the slot settle and the round end notify:
+      // re-stating the settled key, a launched slot or an empty slot set does
       // not, since every notify re-renders the cell's subscribers
       expect(notified).toEqual([
-        [true, 0],
         [true, 1],
         [true, 0],
         [false, 0],
@@ -3733,6 +4022,72 @@ describe("CellRefreshEngine", () => {
       expect(state?.slotErrors.size).toBe(0)
       expect(deps.setCellResult).not.toHaveBeenCalled()
       expect(state?.slotVerifiedAt.get(keyOf("select 1"))).toBeDefined()
+    })
+
+    it.each(["on screen", "released"])(
+      "keeps the error of a refresh only for the value that failed, with its rows %s",
+      async (rows) => {
+        // Given rows for Paris under a refresh that failed for Tokyo
+        const sql = "select @desk"
+        const key = keyOf(sql)
+        const grid = gridCell("g1", sql, [sql], false)
+        const errorOf = () => engine.getState("g1")?.slotErrors.get(key)
+        const refreshErrors = [{ statementKey: key, message: "boom" }]
+        deps.statementBinding.mockReturnValue("Paris")
+        syncOnScreen([grid])
+        await flushAsync()
+        deps.executeSingle.mockRejectedValue(new Error("boom"))
+        selectValues("Tokyo")
+        await flushAsync()
+        engine.variablesChanged()
+        expect(errorOf()).toBe("boom")
+
+        // When Paris is set again
+        if (rows === "released") cellResults.delete("g1")
+        selectValues("Paris")
+        if (rows === "released") {
+          cellResults.set("g1", grid.result!)
+          engine.seedRefreshState("g1", { refreshErrors })
+          engine.variablesChanged()
+        }
+        await flushAsync()
+
+        // Then the error is gone, on disk too, and nothing is read
+        const saved = () => vi.mocked(persistCellSnapshot).mock.lastCall?.[0]
+        expect(errorOf()).toBeUndefined()
+        expect(saved()?.refreshErrors).toBeUndefined()
+        expect(deps.executeSingle).toHaveBeenCalledTimes(1)
+
+        // And a refresh that fails for Paris leaves its own
+        void engine.refresh("g1")
+        await flushAsync()
+        engine.variablesChanged()
+        expect(errorOf()).toBe("boom")
+        expect(saved()?.refreshErrors).toEqual(refreshErrors)
+      },
+    )
+
+    it("reads a value that failed when it is set again after another one while its rows are released", async () => {
+      // Given rows for Paris that are released after a read for Tokyo failed
+      const sql = "select @desk"
+      const grid = gridCell("g1", sql, [sql], false)
+      deps.statementBinding.mockReturnValue("Paris")
+      syncOnScreen([grid])
+      await flushAsync()
+      deps.executeSingle.mockRejectedValueOnce(new Error("boom"))
+      selectValues("Tokyo")
+      await flushAsync()
+      cellResults.delete("g1")
+
+      // When Paris and then Tokyo are set before the rows are back
+      selectValues("Paris")
+      selectValues("Tokyo")
+      cellResults.set("g1", grid.result!)
+      engine.variablesChanged()
+      await flushAsync()
+
+      // Then Tokyo is read again
+      expect(deps.executeSingle).toHaveBeenCalledTimes(2)
     })
 
     it("never registers an editor-only run cell", async () => {
@@ -4114,6 +4469,67 @@ describe("CellRefreshEngine", () => {
       })
       expect(deps.executeSingle).not.toHaveBeenCalled()
     })
+
+    // Refresh of a grid that is known to write runs the cell, and its interval
+    // menu is off.
+    it("knows a write that was checked before, also while its values load", async () => {
+      // Given a statement that was checked, in a notebook that opens again
+      const sql = "select * from t where s in @list"
+      const cell = gridCell("g1", sql, [sql], false)
+      validateBySql({ [sql]: { queryType: "INSERT" } })
+      engine.sync([cell])
+      await flushAsync()
+      engine.sync([])
+
+      // When the list that it reads is still loading
+      deps.captureExecution = () => new Promise(() => undefined)
+      engine.sync([cell])
+      await flushAsync()
+
+      // Then
+      expect(engine.getState("g1")?.classifyBlock?.kind).toBe("write")
+    })
+
+    const READ = "select * from t where s in @list"
+    const WRITE = `insert into w ${READ}`
+    // Only a write that ran says so before the check.
+    it.each<[string, SingleQueryResult[], string[]]>([
+      ["wrote", [{ type: "dml", query: WRITE }], []],
+      [
+        "failed to write",
+        [{ type: "error", query: WRITE, error: "no table" }],
+        [READ],
+      ],
+      ["did not write yet", [], [READ]],
+    ])(
+      "marks no write in a cell that %s while its check waits for a list",
+      async (_, written, marked) => {
+        // Given a cell with the results of its last run, as a notebook opens
+        const cell = gridCell("g1", `${WRITE}; ${READ}`, [READ], false)
+        cellResults.get("g1")!.results.unshift(...written)
+        deps.captureExecution = () => new Promise(() => undefined)
+        deps.statementBinding.mockReturnValue("before")
+        syncOnScreen([cell])
+        const marks = () => engine.getState("g1")?.slotFetching
+
+        // When the user refreshes it as the list loads
+        deps.statementBinding.mockReturnValue(undefined)
+        void engine.refresh("g1")
+
+        // Then
+        expect(engine.getState("g1")?.fetching).toBe(true)
+        expect(marks()).toEqual(new Set(marked.map(keyOf)))
+
+        // When the user picks another value
+        deps.statementInputs.mockReturnValue("picked")
+        engine.variablesChanged()
+        await flushAsync()
+
+        // Then
+        expect(engine.getState("g1")?.fetching).toBe(true)
+        expect(marks()).toEqual(new Set(marked.map(keyOf)))
+      },
+    )
 
     it("cancels one slot after the barrier without failing it", async () => {
       // Given the second statement's execution never returns until aborted
@@ -4649,13 +5065,208 @@ describe("CellRefreshEngine", () => {
       },
     )
 
+    // What can happen to rows for Paris while a list that their statement reads
+    // loads, so that its value is not known, and how often it is read by the
+    // time the list has loaded.
+    describe("while the value of a statement is not known", () => {
+      const sql = "select @desk"
+      const change = (binding: string | undefined) => {
+        deps.statementBinding.mockReturnValue(binding)
+        engine.variablesChanged()
+      }
+      const pick = (of = sql, inputs = "picked") => {
+        deps.statementInputs.mockImplementation((_, other) =>
+          other === of ? inputs : "set",
+        )
+        engine.variablesChanged()
+      }
+      const stopARunAfter = (happen: () => void) => {
+        engine.noteRunStarted("g1")
+        happen()
+        engine.noteCellStopped("g1")
+        engine.noteRunFinished("g1")
+      }
+
+      it.each([
+        {
+          name: "a pick is read once",
+          reads: 1,
+          happen: () => {
+            change(undefined)
+            change("Tokyo")
+          },
+        },
+        {
+          name: "an error of a run for the value before is read again",
+          reads: 1,
+          happen: () => {
+            engine.noteRunStarted("g1")
+            change(undefined)
+            cellResults.set("g1", {
+              results: [{ type: "error", query: sql, error: "busy" }],
+              activeResultIndex: 0,
+              timestamp: 1,
+            })
+            engine.noteRunFinished("g1")
+            change("Tokyo")
+          },
+        },
+        {
+          name: "a Stop holds the value that comes",
+          reads: 0,
+          happen: () => {
+            stopARunAfter(() => change(undefined))
+            change("Tokyo")
+          },
+        },
+        {
+          name: "a Stop from before holds the value that comes back",
+          reads: 0,
+          happen: () => {
+            stopARunAfter(() => change("Tokyo"))
+            change(undefined)
+            change("Tokyo")
+          },
+        },
+        {
+          name: "a pick after a Stop is read",
+          reads: 1,
+          happen: () => {
+            stopARunAfter(() => change(undefined))
+            pick()
+            change("Tokyo")
+          },
+        },
+        {
+          name: "a pick after a Stop is read, also when it is taken back",
+          reads: 1,
+          happen: () => {
+            stopARunAfter(() => change(undefined))
+            pick()
+            pick(sql, "set")
+            change("Tokyo")
+          },
+        },
+        {
+          name: "so is one after a Stop at known values",
+          reads: 1,
+          happen: () => {
+            stopARunAfter(() => change("Tokyo"))
+            change(undefined)
+            pick()
+            pick(sql, "set")
+            change("Tokyo")
+          },
+        },
+        {
+          name: "a Stop after a pick holds the value that comes",
+          reads: 0,
+          happen: () => {
+            change(undefined)
+            pick()
+            stopARunAfter(() => undefined)
+            change("Tokyo")
+          },
+        },
+        {
+          name: "a pick for another statement leaves a Stop as it is",
+          reads: 0,
+          happen: () => {
+            stopARunAfter(() => change(undefined))
+            pick("select @side")
+            change("Tokyo")
+          },
+        },
+        {
+          name: "a cell that comes on screen waits for the value",
+          reads: 0,
+          happen: () => {
+            engine.setVisible("g1", false)
+            change("Tokyo")
+            change(undefined)
+            engine.setVisible("g1", true)
+            change("Paris")
+          },
+        },
+      ])("$name", async ({ happen, reads }) => {
+        // Given
+        deps.statementBinding.mockReturnValue("Paris")
+        syncOnScreen([gridCell("g1", sql, [sql], false)])
+        await flushAsync()
+
+        // When
+        happen()
+        await flushAsync()
+
+        // Then
+        expect(deps.executeSingle).toHaveBeenCalledTimes(reads)
+      })
+
+      it("a tick reads every statement after the wait, also when the pick changed nothing", async () => {
+        // Given a pick for the first statement of a table, whose list loads
+        const queries = [sql, "select 1"]
+        deps.statementBinding.mockReturnValue("Paris")
+        syncOnScreen([gridCell("g1", queries.join("; "), queries, "5s")])
+        await flushAsync()
+        deps.executeSingle.mockClear()
+        const { captureExecution } = deps
+        let load = () => {}
+        deps.captureExecution = async () => {
+          await new Promise<void>((resolve) => (load = resolve))
+          return captureExecution()
+        }
+        change(undefined)
+        pick()
+
+        // When the list has the same values after the next tick
+        await vi.advanceTimersByTimeAsync(5000)
+        change("Paris")
+        load()
+        await flushAsync()
+
+        // Then
+        expect(deps.executeSingle.mock.calls.map(([query]) => query)).toEqual(
+          queries,
+        )
+      })
+
+      it("a pick keeps its mark when ticks start again while it waits", async () => {
+        // Given a tick that waits for the value
+        engine.destroy()
+        engine = new CellRefreshEngine(
+          BUFFER_ID,
+          () => deps as CellRefreshDeps,
+          { initialFetchJitterMs: 300 },
+        )
+        deps.statementBinding.mockReturnValue("Paris")
+        deps.captureExecution = () => new Promise(() => undefined)
+        engine.sync([gridCell("g1", sql, [sql], "1s")])
+        engine.variablesChanged()
+        change(undefined)
+        engine.setVisible("g1", true)
+        await vi.advanceTimersByTimeAsync(300)
+
+        // When the cell leaves the screen after a pick, and comes back
+        pick()
+        engine.setVisible("g1", false)
+        engine.setVisible("g1", true)
+        await vi.advanceTimersByTimeAsync(300)
+
+        // Then
+        expect(engine.getState("g1")).toMatchObject({
+          manualGridRefresh: true,
+          slotFetching: new Set([keyOf(sql)]),
+        })
+      })
+    })
+
     it("does not replace a partial Run result when redeeming a variable refresh", async () => {
       // Given only the statement independent of the variable has run
       const dependent = "select @desk"
       const fullSql = `select 1; ${dependent}`
       const partial = gridCell("g1", fullSql, ["select 1"], false)
       let selected = "Paris"
-      deps.statementBinding.mockImplementation((sql) =>
+      deps.statementBinding.mockImplementation((_cellId, sql) =>
         sql === dependent ? selected : undefined,
       )
       syncOnScreen([partial])
@@ -4673,23 +5284,34 @@ describe("CellRefreshEngine", () => {
       expect(cellResults.get("g1")).toBe(partial.result)
     })
 
-    it.each([true, false])(
-      "refreshes only the retained statement after an append during Run (editor synced: %s)",
-      async (synced) => {
+    const RETAINED = "select @desk"
+    const WRITTEN = "insert into t values (1)"
+    it.each([
+      ["an append", RETAINED, `${RETAINED}; select @desk as unrun`, true],
+      ["an append", RETAINED, `${RETAINED}; select @desk as unrun`, false],
+      ["its write is deleted", `${WRITTEN}; ${RETAINED}`, RETAINED, true],
+    ])(
+      "refreshes only the retained statement after %s during Run (from %s to %s, editor synced: %s)",
+      async (_, before, after, synced) => {
         // Given a foreground Run using the previous selection
-        const sql = "select @desk"
-        const grid = gridCell("g1", sql, [sql], false)
+        const sql = RETAINED
+        validateBySql({ [WRITTEN]: { queryType: "INSERT" } })
+        const grid = gridCell("g1", before, [sql], false)
+        if (before !== sql)
+          grid.result!.results.unshift({ type: "dml", query: WRITTEN })
         deps.statementBinding.mockReturnValue("Paris")
         syncOnScreen([grid])
         await flushAsync()
         engine.noteRunStarted("g1")
 
-        // When a statement is appended and the selected value changes
-        const edited = { ...grid, value: `${sql}; select @desk as unrun` }
+        // When the cell is edited and the selected value changes
+        const edited = { ...grid, value: after }
         if (synced) syncOnScreen([edited])
         selectValues("Tokyo")
         if (synced) await vi.advanceTimersByTimeAsync(350)
         expect(deps.executeSingle).not.toHaveBeenCalled()
+        // The Run ends with a result for each statement that it started with.
+        cellResults.set("g1", grid.result!)
 
         // Then the handoff refreshes only the retained result after the edit settles
         deps.executeSingle.mockResolvedValue({
@@ -5084,5 +5706,302 @@ describe("CellRefreshEngine", () => {
       expect(deps.noteResultMissing).toHaveBeenCalledWith("g1")
       expect(deleteCellSnapshot).not.toHaveBeenCalled()
     })
+
+    it("re-runs an offscreen error cell that hydrates after a time or variable change", async () => {
+      // Given a grid cell that previously failed without a time range and is
+      // still unhydrated while offscreen
+      const sql = "select @timeFrom"
+      deps.isDrawCell.mockReturnValue(false)
+      harness.beginLoadOnRequest()
+      deps.statementBinding.mockReturnValue("no-range")
+      const cell: NotebookCell = {
+        id: "g1",
+        position: 0,
+        value: sql,
+        mode: undefined,
+        lastRunStatus: "error",
+        lastRunError: "Set a time range first.",
+      }
+      engine.sync([cell])
+
+      // When the user sets a time range before scrolling to the cell, then
+      // scrolls to it and its stored error frame hydrates
+      deps.statementBinding.mockReturnValue("now-3h..now")
+      engine.variablesChanged()
+      deps.executeSingle.mockResolvedValue({
+        ...dqlResult(sql),
+        effectiveQuery: "now-3h..now",
+      })
+      engine.setVisible("g1", true)
+      harness.settleLoad("g1", {
+        results: [
+          {
+            type: "error",
+            query: sql,
+            effectiveQuery: "no-range",
+            error: "Set a time range first.",
+          } as SingleQueryResult,
+        ],
+        activeResultIndex: 0,
+        timestamp: 1,
+      })
+      await flushAsync()
+
+      // Then the engine detects the stale error binding and replaces it with
+      // the fresh DQL result
+      expect(deps.executeSingle).toHaveBeenCalledTimes(1)
+      expect(cellResults.get("g1")?.results[0]).toMatchObject({
+        type: "dql",
+        query: sql,
+        effectiveQuery: "now-3h..now",
+      })
+    })
+
+    it.each(["validation", "execution"] as const)(
+      "replaces a stale grid error result on %s failure under new bindings",
+      async (stage) => {
+        // Given a visible grid cell currently showing an old error from before
+        // a time range was set
+        const sql = "select @timeFilter, @derivedFilter"
+        const key = keyOf(sql)
+        deps.isDrawCell.mockReturnValue(false)
+        deps.statementBinding.mockReturnValue("no-range")
+        if (stage === "validation") {
+          deps.validateWithGlobals.mockResolvedValueOnce({
+            query: sql,
+            position: 7,
+            error: "Set a time range first.",
+          })
+        }
+        const errorFrame: CellResult = {
+          results: [
+            {
+              type: "error",
+              query: sql,
+              effectiveQuery: "no-range",
+              error: "Set a time range first.",
+            } as SingleQueryResult,
+          ],
+          activeResultIndex: 0,
+          timestamp: 1,
+        }
+        cellResults.set("g1", errorFrame)
+        harness.loadStatuses.set("g1", "loaded")
+        syncOnScreen([
+          {
+            id: "g1",
+            position: 0,
+            value: sql,
+            mode: undefined,
+            result: errorFrame,
+            lastRunStatus: "error",
+            lastRunError: "Set a time range first.",
+          },
+        ])
+        await flushAsync()
+
+        // When the user sets a time range and the refresh fails with a new
+        // error about @derivedFilter
+        if (stage === "validation") {
+          deps.validateWithGlobals.mockResolvedValueOnce({
+            query: sql,
+            position: 20,
+            error: "tried to use undeclared variable `@derivedFilter`",
+          })
+        } else {
+          deps.executeSingle.mockResolvedValueOnce({
+            type: "error",
+            query: sql,
+            effectiveQuery: "now-3h..now",
+            columns: [],
+            dataset: [],
+            count: 0,
+            error: "tried to use undeclared variable `@derivedFilter`",
+          })
+        }
+        deps.statementBinding.mockReturnValue("now-3h..now")
+        engine.variablesChanged()
+        await flushAsync()
+
+        // Then the slot's error frame updates in place, slotErrors carries the
+        // new failure, and the updated frame persists immediately
+        expect(cellResults.get("g1")?.results[0]).toMatchObject({
+          type: "error",
+          query: sql,
+          effectiveQuery: "now-3h..now",
+          error: "tried to use undeclared variable `@derivedFilter`",
+        })
+        expect(engine.getState("g1")?.slotErrors.get(key)).toBe(
+          "tried to use undeclared variable `@derivedFilter`",
+        )
+        expect(persistCellSnapshot).toHaveBeenCalledWith(
+          expect.objectContaining({
+            cellId: "g1",
+            results: [
+              expect.objectContaining({
+                type: "error",
+                effectiveQuery: "now-3h..now",
+                error: "tried to use undeclared variable `@derivedFilter`",
+              }),
+            ],
+          }),
+        )
+      },
+    )
+
+    it.each([
+      "scrolled off-screen",
+      "background tab",
+      "released off-screen",
+    ] as const)(
+      "re-classifies and refreshes a grid returning to view after %s variable recovery",
+      async (hiddenVia) => {
+        // Given a reopened grid with hydrated prior rows whose refresh failed
+        // classification under a long binding
+        const sql = "select @syms"
+        const key = keyOf(sql)
+        deps.isDrawCell.mockReturnValue(false)
+        deps.statementBinding.mockReturnValue("all-values")
+        deps.statementInputs.mockReturnValue("all-values")
+        deps.validateWithGlobals.mockRejectedValue(new Error(REQUEST_TOO_LONG))
+        const priorFrame: CellResult = {
+          results: [
+            {
+              type: "dql",
+              query: sql,
+              effectiveQuery: "old-value",
+              columns: [{ name: "x", type: "INT" }],
+              dataset: [[1]],
+              count: 1,
+              timestamp: 0,
+              fetchedAt: 100,
+            },
+          ],
+          activeResultIndex: 0,
+          timestamp: 100,
+        }
+        cellResults.set("g1", priorFrame)
+        harness.loadStatuses.set("g1", "loaded")
+        syncOnScreen([
+          {
+            id: "g1",
+            position: 0,
+            value: sql,
+            mode: undefined,
+            autoRefresh: false,
+            result: priorFrame,
+            lastRunStatus: "success",
+          },
+        ])
+        await flushAsync()
+        expect(engine.getState("g1")?.classifyBlock).toEqual({
+          kind: "failed",
+          message: REQUEST_TOO_LONG,
+        })
+        expect(engine.getState("g1")?.slotErrors.get(key)).toBe(
+          REQUEST_TOO_LONG,
+        )
+        expect(deps.executeSingle).not.toHaveBeenCalled()
+
+        // When the grid leaves view and fewer values are selected
+        if (hiddenVia === "background tab") {
+          setDocumentHidden(true)
+        } else {
+          engine.setVisible("g1", false)
+        }
+        if (hiddenVia === "released off-screen") {
+          cellResults.delete("g1")
+          harness.beginLoadOnRequest()
+          harness.loadStatuses.set("g1", "unrequested")
+        }
+        deps.validateWithGlobals.mockResolvedValue(dqlValidation)
+        deps.executeSingle.mockResolvedValue({
+          ...dqlResult(sql),
+          dataset: [[99, 2]],
+          effectiveQuery: "one-value",
+        })
+        deps.statementInputs.mockReturnValue("one-value")
+        selectValues("one-value")
+        await flushAsync()
+
+        // Then both the slot error and failed classifyBlock clear while hidden,
+        // without fetching off-screen
+        expect(engine.getState("g1")?.slotErrors.size).toBe(0)
+        expect(engine.getState("g1")?.classifyBlock).toBeNull()
+        expect(deps.executeSingle).not.toHaveBeenCalled()
+
+        // When the grid returns to view
+        if (hiddenVia === "background tab") {
+          setDocumentHidden(false)
+        } else {
+          engine.setVisible("g1", true)
+        }
+        if (hiddenVia === "released off-screen") {
+          harness.settleLoad("g1", priorFrame)
+        }
+        await flushAsync()
+
+        // Then it re-classifies and refreshes with the new rows instead of
+        // showing stale rows under a clean status bar
+        expect(deps.executeSingle).toHaveBeenCalledTimes(1)
+        expect(engine.getState("g1")?.classifyBlock).toBeNull()
+        expect(engine.getState("g1")?.slotErrors.size).toBe(0)
+        expect(cellResults.get("g1")?.results[0]).toMatchObject({
+          type: "dql",
+          query: sql,
+          dataset: [[99, 2]],
+          effectiveQuery: "one-value",
+        })
+      },
+    )
+
+    it.each([
+      { label: "exact revert", revertedSql: "select @syms" },
+      { label: "whitespace revert", revertedSql: "select @syms " },
+    ])(
+      "settles an unframed draw chart after $label during variable recovery",
+      async ({ revertedSql }) => {
+        // Given an unframed autoRefresh=false draw chart blocked on failed classification
+        const sql = "select @syms"
+        deps.isDrawCell.mockReturnValue(true)
+        deps.statementBinding.mockReturnValue("all-values")
+        deps.statementInputs.mockReturnValue("all-values")
+        deps.validateWithGlobals.mockRejectedValue(new Error(REQUEST_TOO_LONG))
+        const cell = drawCell("c1", sql, false)
+        syncOnScreen([cell])
+        await flushAsync()
+        expect(engine.getState("c1")?.classifyBlock).toEqual({
+          kind: "failed",
+          message: REQUEST_TOO_LONG,
+        })
+        expect(deps.executeSingle).not.toHaveBeenCalled()
+
+        // When the user edits SQL, a variable refresh resolves inside the debounce window,
+        // and the user reverts the SQL before the debounce expires
+        engine.sync([{ ...cell, value: "select @syms, 1" }])
+        deps.validateWithGlobals.mockResolvedValue(dqlValidation)
+        deps.executeSingle.mockResolvedValue({
+          ...dqlResult(sql),
+          effectiveQuery: "one-value",
+        })
+        deps.statementInputs.mockReturnValue("one-value")
+        selectValues("one-value")
+        await flushAsync()
+        engine.sync([{ ...cell, value: revertedSql }])
+        await vi.advanceTimersByTimeAsync(1000)
+        await flushAsync()
+
+        // Then the chart retries and settles instead of remaining stranded spinning
+        expect(deps.executeSingle).toHaveBeenCalledTimes(1)
+        expect(engine.getState("c1")?.classifyBlock).toBeNull()
+        expect(engine.getState("c1")?.settledKey).toBe(
+          engine.getState("c1")?.queriesKey,
+        )
+        expect(cellResults.get("c1")?.results[0]).toMatchObject({
+          type: "dql",
+          effectiveQuery: "one-value",
+        })
+      },
+    )
   })
 })

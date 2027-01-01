@@ -38,6 +38,10 @@ const cancelledText = (reason?: CancelReason): string => {
   }
 }
 
+const hasDistinctRefreshError = (slot: StatementSlotView): boolean =>
+  slot.refreshError !== undefined &&
+  (slot.result?.type !== "error" || slot.result.error !== slot.refreshError)
+
 // Announcements ride on TEXT CHANGES: a steady-state poll that reverifies the
 // same rows keeps the message identical, so the screen reader stays quiet.
 // Failures, recoveries and row-count changes alter the text and are read out.
@@ -48,7 +52,7 @@ const liveRegionMessage = (
   if (showsRefreshProgress(slot) && slot.result === null)
     return "Refreshing query"
   if (slot.result?.type === "running") return "Query running"
-  if (slot.refreshError !== undefined) {
+  if (hasDistinctRefreshError(slot)) {
     return `Refresh failed: ${slot.refreshError}`
   }
   if (retainedResultStatus !== undefined) return retainedResultStatus
@@ -180,7 +184,7 @@ export const StatusNotification: React.FC<Props> = ({
         type={NotificationType.LOADING}
       />
     )
-  } else if (slot.refreshError !== undefined) {
+  } else if (hasDistinctRefreshError(slot)) {
     body = (
       <Notification
         {...baseProps}

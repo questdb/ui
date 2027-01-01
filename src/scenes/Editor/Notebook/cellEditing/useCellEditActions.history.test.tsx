@@ -10,9 +10,9 @@ import type { NotebookCell } from "../../../../store/notebook"
 import {
   NotebookProvider,
   useNotebookActions,
-  useNotebookState,
   type NotebookActions,
 } from "../NotebookProvider"
+import { useNotebookState } from "../../../../test/notebookState"
 import { NotebookToolbar } from "../NotebookToolbar"
 import { noteUserOpenedNotebook } from "./userOpenedNotebook"
 import {
@@ -61,6 +61,7 @@ vi.mock("../useNotebookPersistence", () => ({
     persistCells: () => Promise.resolve(),
     persistImmediately: () => Promise.resolve(),
     persistDebounced: () => undefined,
+    setVariableSettingsReader: () => undefined,
   }),
 }))
 // The toolbar's other controls read app-wide providers; they play no part in
@@ -78,10 +79,9 @@ vi.mock("../../../../providers/AIConversationProvider", () => ({
   useAIConversationActions: () => ({ openNotebookChat: vi.fn() }),
 }))
 vi.mock("../../../../providers/AIStatusProvider", () => ({
-  useAIStatus: () => ({ canUse: false, status: "idle" }),
+  useAIStatus: () => ({ canUse: false, unavailableReason: "", status: "idle" }),
   isBlockingAIStatus: () => false,
 }))
-vi.mock("../globals/VariablesPopover", () => ({ VariablesPopover: () => null }))
 vi.mock("../NotebookRefreshControl", () => ({
   NotebookRefreshControl: () => null,
 }))

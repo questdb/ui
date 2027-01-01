@@ -26,7 +26,8 @@ import {
   eventColumnsOf,
   isBooleanColumn,
 } from "./inferChartConfig"
-import type { QueryTab } from "../DrawCanvas/drawCanvasUtils"
+import { xRoleOf, type QueryTab } from "../DrawCanvas/drawCanvasUtils"
+import { volumeAxisProblem } from "./volumePane"
 import {
   CheckboxRow,
   Field,
@@ -187,6 +188,10 @@ const MiniField = styled(Field)`
   min-width: 0;
 `
 
+const VolumeField = styled(MiniField)`
+  grid-column: 1 / -1;
+`
+
 const IncompatibleNote = styled.div`
   display: flex;
   align-items: flex-start;
@@ -300,6 +305,27 @@ export const chartTypePatch = (
   return patch
 }
 
+// The columns that a name labels.
+const namedColumns = (query: QueryChart): Record<string, string | undefined> =>
+  (query.type === "candlestick"
+    ? query.ohlc
+    : isRoleChartType(query.type) && query[ROLE_FIELD[query.type]]) || {}
+
+// A name belongs to the type and the columns it was given for, and goes when an
+// edit changes one of them. Columns picked for the first time are no change.
+export const nameAfterEdit = (
+  before: QueryChart | null | undefined,
+  after: QueryChart,
+): string | undefined => {
+  const columns = namedColumns(after)
+  return before?.type === after.type &&
+    Object.entries(namedColumns(before)).every(
+      ([role, column]) => !column || column === columns[role],
+    )
+    ? before.name
+    : undefined
+}
+
 export type QueryControlsProps = {
   activeTab: QueryTab
   query: QueryChart
@@ -336,7 +362,7 @@ export const QueryControls: React.FC<QueryControlsProps> = ({
   choosingPieValue,
   onRequestPieValue,
   pieValueError,
-  onUpdateQuery,
+  onUpdateQuery: updateQuery,
   telemetry,
   typeMode,
   rangeKind,
@@ -346,8 +372,15 @@ export const QueryControls: React.FC<QueryControlsProps> = ({
   scatterColorScale,
   onScatterColorScaleChange,
 }) => {
+  const onUpdateQuery = (patch: Partial<QueryChart>) =>
+    updateQuery({
+      name: nameAfterEdit(query, { ...query, ...patch }),
+      ...patch,
+    })
   const percentDescription = React.useId()
   const groups = groupColumns(activeTab.columns)
+  const volumeHintId = React.useId()
+  const volumeProblem = volumeAxisProblem(xRoleOf(activeTab.columns, xColumn))
   const nameField = seriesNameField(query, rangeKind === "temporal")
   const hasOhlc = !!findOhlc(groups.numeric)
   const baseTypes = availableChartTypes(groups, hasOhlc)
@@ -544,6 +577,25 @@ export const QueryControls: React.FC<QueryControlsProps> = ({
                   />
                 </MiniField>
               ))}
+              <VolumeField>
+                <FieldLabel>Volume</FieldLabel>
+                <SettingsSelect
+                  name={`volume-${idx}`}
+                  ariaLabel="Volume column"
+                  disabled={!!volumeProblem}
+                  ariaDescribedBy={volumeProblem ? volumeHintId : undefined}
+                  value={query.volume ?? ""}
+                  onValueChange={(value) =>
+                    onUpdateQuery({ volume: value || undefined })
+                  }
+                  options={[{ label: "None", value: "" }, ...numericOptions]}
+                />
+                {volumeProblem && (
+                  <Text color="statusWarning" size="xs">
+                    <span id={volumeHintId}>{volumeProblem}</span>
+                  </Text>
+                )}
+              </VolumeField>
             </OhlcGrid>
             {ohlcError && (
               <FieldError role="alert">

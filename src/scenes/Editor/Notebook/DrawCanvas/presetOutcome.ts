@@ -6,6 +6,7 @@ import {
   buildPresetChart,
   type ChartContext,
 } from "../CellChart/buildEchartsOption"
+import { volumeAxisProblem } from "../CellChart/volumePane"
 import { structuralProblem } from "../renderReports"
 import {
   NO_ROWS,
@@ -19,6 +20,7 @@ import {
 import {
   drawProblems,
   mappingProblem,
+  xRoleOf,
   type DrawResolution,
 } from "./drawCanvasUtils"
 import { queryLabel } from "../queryPreview"
@@ -43,7 +45,8 @@ export type PresetDrawInput = {
 type PresetDraw = {
   option: EChartsOption
   outcome: DrawOutcome
-  guideWarnings?: string[]
+  warnings?: string[]
+  plotted?: number[]
 }
 
 /** A preset chart's option, and what drawing it shows: the pane and report. */
@@ -70,7 +73,7 @@ const draw = ({
     source !== undefined
       ? statementErrors?.[source]
       : statementErrors?.find((e): e is string => e !== null)
-  const guideWarnings: string[] = []
+  const warnings: string[] = []
   const built = buildPresetChart(
     statements
       ? { ...resolution.chart, guideSources: statements }
@@ -79,7 +82,7 @@ const draw = ({
     {
       ...context,
       notebook: true,
-      onGuideProblem: (message) => guideWarnings.push(message),
+      onGuideProblem: (message) => warnings.push(message),
       formats,
     },
   )
@@ -136,9 +139,21 @@ const draw = ({
         ? notDrawn("failed", queryFailed(error))
         : notDrawn("empty", NO_ROWS, { structural: true }),
     }
+  for (const q of built.included) {
+    if (q.partial) {
+      const rows = q.dataset.length
+      warnings.push(
+        `${queryLabel(q.index)}: Results were truncated. The chart uses only the first ${rows === 1 ? "row" : `${rows} rows`}.`,
+      )
+    }
+    if (q.volume) {
+      const problem = volumeAxisProblem(xRoleOf(q.columns, q.xColumn))
+      if (problem) warnings.push(`${queryLabel(q.index)}: ${problem}`)
+    }
+  }
   const problems = [
     ...drawProblems(resolution, config),
-    ...guideWarnings.map((message) => ({
+    ...warnings.map((message) => ({
       message,
       severity: "warning" as const,
     })),
@@ -186,7 +201,11 @@ const draw = ({
   }
   return {
     option,
-    guideWarnings,
+    plotted: built.plotted,
+    warnings: [
+      ...resolution.axisWarnings.map(({ message }) => message),
+      ...warnings,
+    ],
     outcome: drawnOutcome(
       {
         series: marks.series,

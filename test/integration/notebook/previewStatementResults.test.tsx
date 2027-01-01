@@ -19,6 +19,7 @@ import {
   saveNotebookColumnLayout,
 } from "../../../src/scenes/Editor/Notebook/notebookColumnLayoutStore"
 import { queryKeyFor } from "../../../src/scenes/Editor/Notebook/queryKey"
+import type { CellTime } from "../../../src/scenes/Editor/Notebook/variables/cellTime"
 import {
   ConsoleChrome,
   FullscreenProvider,
@@ -97,7 +98,7 @@ const mount = async (
     >
   > = {},
   chrome?: React.ReactNode,
-  restoredAt?: number[],
+  { restoredAt, cellTime }: { restoredAt?: number[]; cellTime?: CellTime } = {},
 ) => {
   const value = statements.join("; ")
   const id = await db.buffers.add(
@@ -112,6 +113,7 @@ const mount = async (
             position: 0,
             value,
             autoRefresh: false,
+            ...cellTime,
             lastRunStatus: restoredAt ? "success" : undefined,
           },
         ],
@@ -355,16 +357,71 @@ it.each([
   },
 )
 
+it("marks a cell's own time range in the header, read-only in Preview", async () => {
+  // Given a six-hour count shifted back a day in Edit.
+  const cellTime = {
+    timeRange: { from: "now-6h", to: "now" },
+    timeShift: "-1d",
+  }
+  const summary = "Last 6 hours, -1d"
+  const label = `Cell time range: ${summary}`
+  const sql = "SELECT count() FROM trades WHERE ts IN @timeFilter"
+  const { server } = await mount([sql], {}, undefined, { cellTime })
+  const request = vi.spyOn(server.quest, "queryRaw")
+  await runSingleStatement(server, sql)
+  expect(request.mock.calls[0][1]?.variables).toContain(
+    "@timeTo := dateadd('d', -1, now())",
+  )
+  expect(screen.getByRole("button", { name: label }).textContent).toBe(summary)
+
+  // When
+  fireEvent.click(screen.getByRole("button", { name: "Preview" }))
+
+  // Then
+  expect(await screen.findByRole("gridcell", { name: "22" })).toBeVisible()
+  const readOnly = screen.getByText(summary)
+  expect(readOnly).toBeVisible()
+  expect(readOnly).toHaveAttribute("title", label)
+  expect(queryHook("notebook-preview-cell-header")).toContainElement(readOnly)
+  expect(screen.queryByRole("button", { name: /Cell time range/ })).toBeNull()
+  expect(server.queries).toHaveLength(1)
+})
+
+it.each([
+  { width: 400, iconOnly: false },
+  { width: 280, iconOnly: true },
+])(
+  "shows cell time text at $width px in Preview when space allows (iconOnly=$iconOnly)",
+  async ({ width, iconOnly }) => {
+    // Given a cell with a time shift rendered at a fixed header width
+    vi.spyOn(HTMLElement.prototype, "getBoundingClientRect").mockReturnValue(
+      new DOMRect(0, 0, width, 400),
+    )
+    const cellTime = { timeShift: "-1d" }
+    const label = "Cell time range: -1d"
+    await mount([READ_A], {}, undefined, { cellTime })
+
+    // When switching to Preview
+    fireEvent.click(screen.getByRole("button", { name: "Preview" }))
+
+    // Then half-width Preview cards keep the text while narrow cards collapse to an icon
+    if (iconOnly) {
+      expect(screen.getByRole("img", { name: label })).toBeVisible()
+      expect(screen.queryByText("-1d")).toBeNull()
+    } else {
+      expect(screen.getByText("-1d")).toBeVisible()
+      expect(screen.queryByRole("img", { name: label })).toBeNull()
+    }
+  },
+)
+
 it("shows the selected restored grid's fetch time on the Preview clock", async () => {
   // Given two old results restored with auto-refresh off and different fetch times.
   vi.spyOn(navigator, "languages", "get").mockReturnValue(["en-US"])
   const dates = ["2020-04-02T07:08:09.000Z", "2020-04-03T14:22:33.000Z"]
-  const { server } = await mount(
-    [READ_A, READ_B],
-    {},
-    undefined,
-    dates.map(Date.parse),
-  )
+  const { server } = await mount([READ_A, READ_B], {}, undefined, {
+    restoredAt: dates.map(Date.parse),
+  })
   let lastRefresh = ""
   for (const [i, sql] of [READ_A, READ_B].entries()) {
     // When switching the result tab, including in Fullscreen.

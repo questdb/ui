@@ -110,4 +110,107 @@ describe("executeSingleRaw", () => {
       error: "unknown function name (in variable @b)",
     })
   })
+
+  it.each([
+    [
+      "SELECT v FROM t WHERE ts IN @timeFilter",
+      "Invalid column: @timeFilter",
+      "Invalid column: @timeFilter. Set a time range first.",
+    ],
+    [
+      "SELECT nosuch FROM t WHERE ts IN @timeFilter",
+      "Invalid column: nosuch",
+      "Invalid column: nosuch",
+    ],
+    [
+      "DECLARE @timeTo := '@timeTo' SELECT @timeTo::timestamp",
+      "inconvertible value: `@timeTo` [STRING -> TIMESTAMP]",
+      "inconvertible value: `@timeTo` [STRING -> TIMESTAMP]",
+    ],
+  ])(
+    "without a time range, explains the error of %s",
+    async (sql, error, told) => {
+      const failure = { type: QuestDB.Type.ERROR, error, position: 7 }
+      const quest = {
+        queryRaw: () => ({ promise: Promise.reject(failure), queryId: 1 }),
+      } as unknown as Client
+
+      expect((await executeSingleRaw(quest, sql, [])).error).toBe(told)
+    },
+  )
+
+  it("records effectiveQuery on query failures and omits it when aborted", async () => {
+    // Given a failing statement that references a variable
+    const sql = "select * from trades where timestamp in @timeFilter"
+    const failingQuest = {
+      queryRaw: vi.fn(() => ({
+        promise: Promise.reject({
+          type: QuestDB.Type.ERROR,
+          error: "Invalid column: @timeFilter",
+          position: 40,
+        }),
+        queryId: 1,
+      })),
+      abort: vi.fn(),
+    } as unknown as Client
+    const aborted = new AbortController()
+    aborted.abort()
+
+    // When it fails with no time range, with a time range, and when aborted
+    const withoutRange = await executeSingleRaw(failingQuest, sql, [])
+    const withRange = await executeSingleRaw(failingQuest, sql, [
+      { name: "timeFilter", value: "interval('2026-01-01', '2026-01-02')" },
+    ])
+    const cancelled = await executeSingleRaw(
+      failingQuest,
+      sql,
+      [],
+      aborted.signal,
+    )
+
+    // Then executed failures record their effective query and aborted ones do not
+    expect(withoutRange.effectiveQuery).toBe(sql)
+    expect(withRange.effectiveQuery).toContain("@timeFilter :=")
+    expect(withRange.effectiveQuery).not.toBe(withoutRange.effectiveQuery)
+    expect(cancelled.effectiveQuery).toBeUndefined()
+  })
+
+  it("explains errors naming an unselected defined variable when definedVariables are provided", async () => {
+    // Given an unselected list variable and a server returning Invalid column
+    const sql = "SELECT * FROM trades WHERE symbol = @symbol"
+    const quest = {
+      queryRaw: vi.fn(() => ({
+        promise: Promise.reject({
+          type: QuestDB.Type.ERROR,
+          error: "Invalid column: @symbol",
+          position: 36,
+        }),
+        queryId: 1,
+      })),
+      abort: vi.fn(),
+    } as unknown as Client
+
+    // When executing with definedVariables
+    const result = await executeSingleRaw(quest, sql, [], undefined, 50_000, {
+      definedVariables: [
+        {
+          name: "symbol",
+          kind: "list",
+          source: { type: "custom", entries: "'BTC', 'ETH'" },
+          sort: "none",
+          multi: false,
+          includeAll: false,
+          all: { mode: "list" },
+          selected: [],
+        },
+      ],
+    })
+
+    // Then the error directs the user to pick a value in the variables bar
+    expect(result).toMatchObject({
+      type: "error",
+      error:
+        "Invalid column: @symbol. Pick a value for @symbol in the variables bar.",
+    })
+  })
 })

@@ -118,12 +118,11 @@ export const useLocalAgentConnection = ({
             conversationId,
             { bufferId, readSeq, generation },
           ) => {
-            // A tool can deliver a newer revision before the first turn update.
-            const freshness = freshnessFor(conversationId)
-            const previous = freshness.getReadSeq(bufferId)
-            if (previous === undefined || previous < readSeq) {
-              freshness.recordRead(bufferId, readSeq, generation)
-            }
+            freshnessFor(conversationId).recordRead(
+              bufferId,
+              readSeq,
+              generation,
+            )
           },
           onSessionReset: resetFreshness,
         })

@@ -12,7 +12,16 @@ import {
 import type { QueryExecResult } from "../../../../hooks/useQueryExecution"
 import type { CellResult, SingleQueryResult } from "../../../../store/notebook"
 import type { ColumnDefinition } from "../../../../utils/questdb/types"
-import type { ChartConfig } from "../CellChart/chartTypes"
+import { PARTITION_TYPES } from "../CellChart/categoryColors"
+import type {
+  ChartConfig,
+  ChartType,
+  QueryChart,
+} from "../CellChart/chartTypes"
+import {
+  buildEchartsOption,
+  buildPresetChart,
+} from "../CellChart/buildEchartsOption"
 import { statementKeysFor } from "../statementIdentity"
 
 const dql = (
@@ -315,6 +324,553 @@ describe("resultMatchesQueries", () => {
     // Then there is nothing to transfer
     expect(resultMatchesQueries(null, ["select a"])).toBe(false)
     expect(resultMatchesQueries(undefined, ["select a"])).toBe(false)
+  })
+})
+
+describe("resolveDraw — candlestick volume column", () => {
+  const ohlc = { open: "open", high: "high", low: "low", close: "close" }
+  const columns = ["ts", "open", "high", "low", "close", "volume"].map(
+    (name) => ({ name, type: name === "ts" ? "TIMESTAMP" : "DOUBLE" }),
+  )
+  const saved: ChartConfig = {
+    xColumn: "ts",
+    queries: [{ type: "candlestick", yColumns: [], ohlc, volume: "volume" }],
+  }
+  const statements = ["SELECT * FROM candles"]
+
+  it("passes the volume column through for a candlestick", () => {
+    // Given / When
+    const { renderQueries } = resolveDraw(
+      statements,
+      [dql(columns, [[1000, 10, 12, 9, 11, 5]], statements[0])],
+      saved,
+    )
+    // Then
+    expect(renderQueries[0].volume).toBe("volume")
+  })
+
+  it("drops a volume column the query no longer returns", () => {
+    // Given / When
+    const { renderQueries, effectiveConfig } = resolveDraw(
+      statements,
+      [dql(columns.slice(0, 5), [[1000, 10, 12, 9, 11]], statements[0])],
+      saved,
+    )
+    // Then
+    expect(renderQueries[0].volume).toBeUndefined()
+    // The settings keep the saved mapping, as for every other column.
+    expect(effectiveConfig.queries[0]?.volume).toBe("volume")
+  })
+})
+
+describe("resolveDraw — the name of a saved query", () => {
+  it.each<[ChartType, string, Partial<QueryChart>?]>([
+    ...PARTITION_TYPES.map((type): [ChartType, string] => [type, "close"]),
+    ["candlestick", "BTC"],
+    ["band", "BTC", { band: { lower: "low", upper: "high" } }],
+    ["rangeBar", "BTC", { range: { start: "low", end: "high" } }],
+  ])("labels a %s and its right axis with %s", (type, label, mapping) => {
+    // Given a saved query called BTC
+    const columns = ["ts", "open", "high", "low", "close"].map((name) => ({
+      name,
+      type: name === "ts" ? "TIMESTAMP" : "DOUBLE",
+    }))
+    const query: QueryChart = {
+      type,
+      yColumns: ["close"],
+      name: "BTC",
+      axis: "right",
+      ...mapping,
+    }
+    // When the notebook is opened
+    const { chart, renderQueries, effectiveConfig } = resolveDraw(
+      ["SELECT * FROM candles"],
+      [dql(columns, [[1000, 10, 12, 9, 11]], "SELECT * FROM candles")],
+      { xColumn: "ts", queries: [query] },
+    )
+    // Then only a type whose settings show the name is labelled with it
+    const { series, yAxis } = buildEchartsOption(chart, renderQueries)
+    expect((series as { name: string }[])[0].name).toBe(label)
+    expect((yAxis as { name?: string }[])[1].name).toBe(label)
+    // And the settings keep it
+    expect(effectiveConfig.queries[0]?.name).toBe("BTC")
+  })
+})
+
+describe("resolveDraw — a numeric anchor combines numeric statements", () => {
+  const depth = (query: string) =>
+    dql(
+      [
+        { name: "price", type: "DOUBLE" },
+        { name: "size", type: "DOUBLE" },
+      ],
+      [[100, 5]],
+      query,
+    )
+
+  it.each([
+    { projection: "price, size", row: [110, 7], size: 7 },
+    { projection: "size, price", row: [7, 110], size: 7 },
+    { projection: "size, price", row: [17, 110], size: 17 },
+  ])(
+    "plots ask size $size against price for $projection",
+    ({ projection, row, size }) => {
+      // Given an automatic depth chart with two numeric projections.
+      const statements = [
+        "SELECT price, size FROM bids",
+        `SELECT ${projection} FROM asks`,
+      ]
+      const columns = projection
+        .split(", ")
+        .map((name) => ({ name, type: "DOUBLE" }))
+      const results = [depth(statements[0]), dql(columns, [row], statements[1])]
+      // When the queries share the first statement's price axis.
+      const resolution = resolveDraw(statements, results, undefined)
+      const { tabs, renderQueries, effectiveConfig, chart } = resolution
+      const option = buildEchartsOption(chart, renderQueries, {
+        notebook: true,
+      })
+      // Then both series use size, including the defaults shown in the drawer.
+      expect(tabs.map((t) => t.compatible)).toEqual([true, true])
+      expect(renderQueries).toHaveLength(2)
+      expect(option.series).toMatchObject([
+        { data: [[100, 5]] },
+        { data: [[110, size]] },
+      ])
+      expect(effectiveConfig.queries[1]?.yColumns).toEqual(["size"])
+      expect(drawProblems(resolution, undefined)).toEqual([])
+    },
+  )
+
+  it.each([[["size"]], [["price", "size"]]])(
+    "keeps a temporal statement with %j incompatible with a numeric anchor",
+    (measures) => {
+      // Given
+      const statements = [
+        "SELECT price, size FROM bids",
+        `SELECT ts, ${measures.join(", ")} FROM trades`,
+      ]
+      const results = [
+        depth(statements[0]),
+        dql(
+          [
+            { name: "ts", type: "TIMESTAMP" },
+            ...measures.map((name) => ({ name, type: "DOUBLE" })),
+          ],
+          [[1000, ...measures.map(() => 5)]],
+          statements[1],
+        ),
+      ]
+      // When
+      const { tabs, renderQueries } = resolveDraw(
+        statements,
+        results,
+        undefined,
+      )
+      // Then
+      expect(tabs.map((t) => t.compatible)).toEqual([true, false])
+      expect(renderQueries).toHaveLength(1)
+    },
+  )
+})
+
+describe("resolveDraw — the x column chosen for the first statement", () => {
+  const statements = ["SELECT bids", "SELECT asks"]
+  const resolve = (
+    first: [string, string][],
+    second: [string, string][],
+    xColumn: string | null,
+    queries: ChartConfig["queries"] = xColumn
+      ? [{ type: "line", yColumns: ["size"] }, null]
+      : [],
+  ) => {
+    const results = [first, second].map((columns, i) =>
+      dql(
+        columns.map(([name, type]) => ({ name, type })),
+        [columns.map((_, c) => c + 1)],
+        statements[i],
+      ),
+    )
+    const config = xColumn || queries.length ? { xColumn, queries } : undefined
+    const resolution = resolveDraw(statements, results, config)
+    return {
+      drawnAt: resolution.renderQueries.map((q) => q.xColumn),
+      series: resolution.renderQueries.map((q) => q.yColumns),
+      problems: drawProblems(resolution, config).map((p) => p.message),
+    }
+  }
+  const book: [string, string][] = [
+    ["level", "INT"],
+    ["price", "DOUBLE"],
+    ["size", "DOUBLE"],
+  ]
+
+  it("applies to a second numeric statement that returns it", () => {
+    expect(resolve(book, book, "price")).toEqual({
+      drawnAt: ["price", "price"],
+      // Not against itself, which would be a diagonal nobody chose.
+      series: [["size"], ["size"]],
+      problems: [],
+    })
+  })
+
+  describe("with a second statement that has saved settings", () => {
+    const columns: [string, string][] = [
+      ["ts", "TIMESTAMP"],
+      ["price", "DOUBLE"],
+      ["low", "DOUBLE"],
+      ["high", "DOUBLE"],
+    ]
+    const resolveSaved = (second: object) =>
+      resolveDraw(
+        statements,
+        statements.map((query) =>
+          dql(
+            columns.map(([name, type]) => ({ name, type })),
+            [[1000, 1, 2, 3]],
+            query,
+          ),
+        ),
+        {
+          xColumn: "price",
+          queries: [
+            { type: "line", yColumns: ["low"] },
+            second as ChartConfig["queries"][number],
+          ],
+        },
+      )
+
+    it("does not draw it against itself, and keeps it in the settings", () => {
+      const yColumns = ["price", "low"]
+      const { renderQueries, effectiveConfig } = resolveSaved({
+        type: "line",
+        yColumns,
+      })
+      expect(renderQueries[1]).toMatchObject({
+        xColumn: "price",
+        yColumns: ["low"],
+      })
+      expect(effectiveConfig.queries[1]?.yColumns).toEqual(yColumns)
+    })
+
+    it("warns instead of replacing a saved series that became X with a guess", () => {
+      // Given a saved overlay whose only measure is now the shared X.
+      const saved = { type: "line", yColumns: ["price"] }
+      // When the result contains other numeric columns that were not selected.
+      const resolution = resolveSaved(saved)
+      // Then only the first statement draws, but the original series remains editable.
+      expect(resolution.renderQueries.map((q) => q.index)).toEqual([0])
+      expect(resolution.effectiveConfig.queries[1]).toEqual(saved)
+      expect(
+        drawProblems(resolution, resolution.effectiveConfig),
+      ).toMatchObject([
+        {
+          severity: "warning",
+          message:
+            'Query 2 was left out: no series to draw against the x-axis "price".',
+        },
+      ])
+    })
+
+    it("still draws a band without a diagonal when its only line becomes X", () => {
+      // Given a band with price as its only inner line.
+      const band = { lower: "low", upper: "high" }
+      // When both queries use price as X.
+      const { renderQueries } = resolveSaved({
+        type: "band",
+        yColumns: ["price"],
+        band,
+      })
+      // Then the bounds still draw even though the inner line cannot.
+      expect(renderQueries[1]).toMatchObject({
+        xColumn: "price",
+        roles: band,
+        yColumns: [],
+      })
+    })
+
+    it("draws settings from a file that names no series", () => {
+      const band = { lower: "low", upper: "high" }
+      const { renderQueries } = resolveSaved({ type: "band", band })
+      expect(renderQueries[1]).toMatchObject({ roles: band, yColumns: [] })
+    })
+  })
+
+  it("leaves out a second statement with nothing else to draw against it", () => {
+    const { drawnAt, problems } = resolve(
+      book,
+      [["ts", "TIMESTAMP"], book[1]],
+      "price",
+    )
+    expect(drawnAt).toEqual(["price"])
+    expect(problems).toHaveLength(1)
+  })
+
+  it("leaves out a second numeric statement that does not return it", () => {
+    expect(resolve(book, [book[0], book[2]], "price")).toEqual({
+      drawnAt: ["price"],
+      series: [["size"]],
+      problems: [
+        "Query 2 was left out: its x-axis (level) does not match the first query's.",
+      ],
+    })
+  })
+
+  it("pairs numeric statements under the first one's name when nothing was chosen", () => {
+    expect(resolve(book.slice(1), book, null).drawnAt).toEqual([
+      "price",
+      "price",
+    ])
+  })
+
+  it.each([false, true])(
+    "requires a named numeric X even when it matches inference (saved series: %s)",
+    (saved) => {
+      // Given two numeric queries with different dimensions.
+      const jobs: [string, string][] = [["elapsed_ms", "DOUBLE"], book[2]]
+      const prices = book.slice(1)
+      // When price is explicitly selected, with or without series settings.
+      const chosen = resolve(prices, jobs, "price", saved ? undefined : [])
+      // Then only the automatic chart accepts a different numeric X.
+      expect(resolve(prices, jobs, null).drawnAt).toEqual([
+        "price",
+        "elapsed_ms",
+      ])
+      expect(chosen).toEqual({
+        drawnAt: ["price"],
+        series: [["size"]],
+        problems: [
+          "Query 2 was left out: its x-axis (elapsed_ms) does not match the first query's.",
+        ],
+      })
+    },
+  )
+
+  it("keeps differently named numeric columns together after an unrelated setting is saved", () => {
+    // Given an overlay with a differently named price column.
+    const asks: [string, string][] = [
+      ["px", "DOUBLE"],
+      ["size", "DOUBLE"],
+    ]
+    // When only the color was saved, X is still automatic.
+    const colored = resolve(book.slice(1), asks, null, [
+      {
+        type: "line",
+        yColumns: ["size"],
+        seriesColors: [{ column: "size", color: "purple" }],
+      },
+      null,
+    ])
+    // Then the compatible query still draws at its own numeric column.
+    expect(colored.drawnAt).toEqual(["price", "px"])
+  })
+
+  it("keeps a timestamp of another name, unless the statement returns the chosen one", () => {
+    const trades: [string, string][] = [
+      ["ts", "TIMESTAMP"],
+      ["received", "TIMESTAMP"],
+      ["size", "DOUBLE"],
+    ]
+    const other: [string, string][] = [
+      ["time", "TIMESTAMP"],
+      ["size", "DOUBLE"],
+    ]
+    expect(resolve(trades, other, "received").drawnAt).toEqual([
+      "received",
+      "time",
+    ])
+    expect(resolve(trades, trades, "received").drawnAt).toEqual([
+      "received",
+      "received",
+    ])
+    expect(resolve(trades, trades, null).drawnAt).toEqual(["ts", "ts"])
+  })
+
+  describe("at a chosen category", () => {
+    // Rows of the second statement, by the venue the chart is drawn at. Each
+    // has a value of its own X unless `keys` repeats one; the side alternates.
+    type Case = {
+      when: string
+      own?: string
+      type?: string
+      rows: (string | null)[]
+      keys?: string[]
+      chart?: Partial<QueryChart>
+      at: string | null
+      marks?: number
+    }
+    const repeated = ["NYSE", "NYSE", "LSE"]
+    const time = { own: "ts", type: "TIMESTAMP" }
+    const number = { own: "x", type: "DOUBLE" }
+    const edges = { lower: "low", upper: "high" }
+    const everyType: Partial<QueryChart>[] = [
+      { type: "line" },
+      { type: "area" },
+      { type: "stepLine" },
+      { type: "stepArea" },
+      { type: "bar" },
+      { type: "stackedBar" },
+      { type: "scatter" },
+      { type: "band", yColumns: [], band: edges },
+      { type: "rangeBar", range: { start: "low", end: "high" } },
+      {
+        type: "candlestick",
+        ohlc: { open: "low", high: "high", low: "low", close: "high" },
+      },
+    ]
+
+    it.each<Case>([
+      // A statement without a category of its own joins, or is left out.
+      { when: "time", ...time, rows: ["NYSE", "LSE", null], at: "venue" },
+      {
+        when: "time, NULL and texts like it",
+        ...time,
+        rows: [null, "", "(null)"],
+        at: "venue",
+      },
+      {
+        when: "time, repeated",
+        ...time,
+        rows: ["NYSE", "LSE", "NYSE"],
+        at: null,
+      },
+      {
+        when: "time, repeated NULL",
+        ...time,
+        rows: ["NYSE", null, null],
+        at: null,
+      },
+      {
+        when: "time, split",
+        ...time,
+        rows: repeated,
+        chart: { type: "bar", partitionByColumn: "side" },
+        at: "venue",
+      },
+      { when: "number", ...number, rows: ["NYSE", "LSE", null], at: "venue" },
+      {
+        when: "number, repeated",
+        ...number,
+        rows: ["NYSE", "LSE", "NYSE"],
+        at: null,
+      },
+      // One with a category of its own can also stay there.
+      { when: "category", rows: ["NYSE", "LSE"], at: "venue" },
+      ...everyType.map((chart) => ({
+        when: `category, repeated, ${chart.type}`,
+        rows: repeated,
+        chart,
+        at: "bucket",
+      })),
+      ...everyType.map((chart) => ({
+        when: `category, repeated at both, ${chart.type}`,
+        rows: repeated,
+        keys: ["a", "a", "b"],
+        chart,
+        at: null,
+      })),
+      // What tells repeated rows apart keeps them.
+      {
+        when: "category, split",
+        rows: repeated,
+        chart: { type: "bar", partitionByColumn: "bucket" },
+        at: "venue",
+      },
+      {
+        when: "category, split into more series than a chart draws",
+        rows: Array.from({ length: 31 }, () => "NYSE"),
+        chart: { type: "bar", partitionByColumn: "bucket" },
+        at: "bucket",
+      },
+      {
+        when: "category, split, but only its own keeps every row",
+        rows: ["NYSE", "LSE", "NYSE"],
+        keys: ["a", "a", "b"],
+        chart: { type: "line", partitionByColumn: "side" },
+        at: "bucket",
+      },
+      {
+        when: "category, sized points",
+        rows: repeated,
+        chart: { type: "scatter", scatter: { size: "high" } },
+        at: "venue",
+      },
+      {
+        when: "category, a 100% stack, which adds the rows up",
+        rows: repeated,
+        chart: { type: "stackedBar", percentStack: true },
+        at: "venue",
+        marks: 2,
+      },
+    ])(
+      "draws every row of a second statement, or says that it left it out ($when)",
+      ({ own = "bucket", type = "SYMBOL", rows, keys, chart, at, marks }) => {
+        // Given totals per venue, and prices with an X of their own
+        const results = [
+          dql(
+            [
+              { name: "venue", type: "SYMBOL" },
+              { name: "total", type: "DOUBLE" },
+            ],
+            [
+              ["NYSE", 50],
+              ["LSE", 400],
+            ],
+            statements[0],
+          ),
+          dql(
+            [
+              { name: own, type },
+              { name: "venue", type: "VARCHAR" },
+              { name: "side", type: "SYMBOL" },
+              { name: "price", type: "DOUBLE" },
+              { name: "low", type: "DOUBLE" },
+              { name: "high", type: "DOUBLE" },
+            ],
+            rows.map((venue, i) => [
+              keys?.[i] ?? i + 1,
+              venue,
+              i % 2 ? "sell" : "buy",
+              100 + i,
+              90 + i,
+              110 + i,
+            ]),
+            statements[1],
+          ),
+        ]
+        const config: ChartConfig = {
+          xColumn: "venue",
+          queries: [
+            { type: "bar", yColumns: ["total"] },
+            { type: "line", yColumns: ["price"], ...chart },
+          ],
+        }
+        // When
+        const resolution = resolveDraw(statements, results, config)
+        const drawn = buildPresetChart(
+          resolution.chart,
+          resolution.renderQueries,
+          { notebook: true },
+        )
+        // Then
+        expect(resolution.renderQueries.map((q) => q.xColumn)).toEqual(
+          at ? ["venue", at] : ["venue"],
+        )
+        expect(resolution.tabs[1]).toMatchObject({
+          inferredX: own,
+          xColumn: at ?? own,
+          compatible: at !== null,
+        })
+        expect(drawn.marks.points).toBe(2 + (at ? (marks ?? rows.length) : 0))
+        expect(drawProblems(resolution, config).map((p) => p.message)).toEqual(
+          at
+            ? []
+            : [
+                `Query 2 was left out: its x-axis (${own}) does not match the first query's.`,
+              ],
+        )
+      },
+    )
   })
 })
 

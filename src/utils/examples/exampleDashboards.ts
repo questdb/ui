@@ -116,7 +116,10 @@ export const parseExampleDashboard = async (
   if (validation !== true) {
     throw new Error(`Invalid example dashboard: ${validation}`)
   }
-  const sanitized = sanitizeBuffer(notebook as Record<string, unknown>)
+  const { buffer: sanitized } = sanitizeBuffer(
+    notebook as Record<string, unknown>,
+    [],
+  )
   return {
     label: sanitized.label,
     notebookViewState: {

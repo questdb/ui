@@ -42,8 +42,9 @@ import { exportBuffers } from "../Monaco/exportTabs"
 import {
   useNotebookActions,
   useNotebookBufferId,
+  useNotebookCellsState,
   useNotebookPreview,
-  useNotebookState,
+  useNotebookSettings,
 } from "./NotebookProvider"
 import type { NotebookLayoutMode, NotebookMode } from "../../../store/notebook"
 import { BufferType, MAX_BUFFER_NAME_LENGTH } from "../../../store/buffers"
@@ -54,7 +55,8 @@ import {
   useAIStatus,
 } from "../../../providers/AIStatusProvider"
 import { emitUserAction } from "../../../utils/notebooks/notebookAIBridge"
-import { VariablesPopover } from "./globals/VariablesPopover"
+import { VariablesDialog } from "./variables/editor/VariablesDialog"
+import { NotebookTimeRangeControl } from "./variables/NotebookTimeRangeControl"
 import { NotebookRefreshControl } from "./NotebookRefreshControl"
 import { NotebookChartSyncControl } from "./NotebookChartSyncControl"
 import { NotebookLayoutToggle } from "./NotebookViewToggle"
@@ -67,15 +69,7 @@ import {
   subscribeUndoHistory,
 } from "./undo/notebookUndoHistory"
 
-const Toolbar = styled(Box).attrs({
-  align: "center",
-  justifyContent: "space-between",
-})<{ $batchActive?: boolean }>`
-  display: grid;
-  --notebook-identity-column: ${({ $batchActive }) =>
-    $batchActive ? "minmax(22rem, 1fr)" : "minmax(0, 1fr)"};
-  grid-template-columns: var(--notebook-identity-column) max-content;
-  gap: 1rem;
+const Toolbar = styled(Box).attrs({ align: "center", gap: "0.8rem" })`
   width: 100%;
   max-width: 100%;
   min-width: 0;
@@ -88,16 +82,26 @@ const Toolbar = styled(Box).attrs({
     theme.mode === "light"
       ? `0 1px 2px ${theme.color.shadowSubtle}, 0 2px 6px ${theme.color.shadowSoft}`
       : `0 12px 24px ${theme.color.shadowSoft}`};
-  overflow: hidden;
   flex-shrink: 0;
   position: relative;
   z-index: 1;
+`
+
+const ScrollingControls = styled.div<{ $batchActive: boolean }>`
+  display: grid;
+  grid-template-columns:
+    minmax(${({ $batchActive }) => ($batchActive ? "36rem" : "14rem")}, 1fr)
+    max-content;
+  align-items: center;
+  align-self: stretch;
+  gap: 1rem;
+  flex: 1;
+  min-width: 0;
+  /* Room for the focus ring of the last control. */
+  margin: 0 -0.4rem;
+  padding: 0 0.4rem;
   overflow-x: auto;
   overflow-y: hidden;
-
-  & > * {
-    flex-shrink: 0;
-  }
 `
 
 const NotebookGlyph = styled(NotebookIcon).attrs({
@@ -131,7 +135,7 @@ const BatchStatus = styled.span`
 `
 
 const NotebookBatchControls = () => {
-  const { batchRun, batchSummary } = useNotebookState()
+  const { batchRun, batchSummary } = useNotebookCellsState()
   const { stopBatchRun } = useNotebookActions()
   const status = batchRun?.stopping
     ? "Stopping…"
@@ -164,14 +168,16 @@ const NotebookBatchControls = () => {
 }
 
 export const MaximizedNotebookBatchControls = () => (
-  <Toolbar $batchActive>
+  <Toolbar>
     <NotebookBatchControls />
   </Toolbar>
 )
 
 const TitleContainer = styled(Box).attrs({ align: "center", gap: "0.5rem" })`
-  min-width: 0;
-  max-width: 100%;
+  /* Takes what the status of a run leaves. */
+  flex: 1;
+  min-width: 6rem;
+  max-width: max-content;
   min-height: 3.2rem;
   overflow: hidden;
   line-height: 1;
@@ -201,6 +207,11 @@ const ToolbarActions = styled(Box).attrs({ align: "center", gap: "0.8rem" })`
   flex: 0 0 auto;
   min-width: max-content;
   justify-self: end;
+
+  /* An absolute time range is longer; its button has the whole text as title. */
+  > button {
+    max-width: 28rem;
+  }
 `
 
 const EditButton = styled(IconButton).attrs({
@@ -324,9 +335,10 @@ const FullscreenToggle = ({
 
 export const NotebookToolbar: React.FC = () => {
   const trackEvent = useNotebookTelemetry()
-  const { cells, settings, batchRun, notebookMode, fullscreen } =
-    useNotebookState()
-  const { updateSettings, setNotebookMode, setFullscreen } =
+  const { batchRun, batchSummary, notebookMode, fullscreen } =
+    useNotebookCellsState()
+  const settings = useNotebookSettings()
+  const { updateSettings, setNotebookMode, setFullscreen, getCellsSnapshot } =
     useNotebookActions()
   const previewing = notebookMode === "preview"
   const { activeBuffer, buffers, duplicateNotebook, updateBuffer } = useEditor()
@@ -446,7 +458,7 @@ export const NotebookToolbar: React.FC = () => {
   const handleBuildWithAI = () => {
     if (typeof activeBuffer.id !== "number") return
     void trackEvent(ConsoleEvent.NOTEBOOK_BUILD_WITH_AI, {
-      cellCount: cells.length,
+      cellCount: getCellsSnapshot().length,
     })
     void openNotebookChat(activeBuffer.id)
   }
@@ -466,7 +478,7 @@ export const NotebookToolbar: React.FC = () => {
       void trackConsoleEvent(ConsoleEvent.NOTEBOOK_DUPLICATE, {
         sourceNotebookId,
         notebookId: copied?.id,
-        cellCount: cells.length,
+        cellCount: getCellsSnapshot().length,
         layoutMode: mode,
         outcome: copied ? "success" : "not_created",
       })
@@ -493,104 +505,107 @@ export const NotebookToolbar: React.FC = () => {
   }
 
   return (
-    <Toolbar data-hook="notebook-toolbar" $batchActive={batchRun !== null}>
-      <NotebookIdentity data-hook="notebook-toolbar-identity">
-        <NotebookGlyph aria-hidden="true" />
-        {showRenameInput ? (
-          <ToolbarRenameInput
-            ref={nameInputRef}
-            value={draftName}
-            maxLength={MAX_BUFFER_NAME_LENGTH}
-            onChange={(e) => setDraftName(e.target.value)}
-            onKeyDown={handleNameKeyDown}
-            onBlur={commitRename}
-            aria-label="Notebook name"
-            data-hook="notebook-rename-input"
-          />
-        ) : (
-          <TitleContainer>
-            <Name title={label} data-hook="notebook-toolbar-name">
-              {label}
-            </Name>
-            {hasBuffer && !previewing && (
-              <Tooltip content="Rename notebook">
-                <EditButton
-                  onClick={startRename}
-                  aria-label="Rename notebook"
-                  data-hook="notebook-rename"
-                >
-                  <PencilSimpleLineIcon size={16} />
-                </EditButton>
-              </Tooltip>
-            )}
-          </TitleContainer>
-        )}
-        <NotebookBatchControls />
-      </NotebookIdentity>
-      <ToolbarActions data-hook="notebook-toolbar-actions">
-        {/* The AI chat docks beside the notebook, which Fullscreen hides. */}
-        {!fullscreen && (
-          <TooltipButton tooltip={aiTooltip}>
-            <BuildWithAIButton
-              disabled={!canUse || isOperationInProgress || !hasBuffer}
-              onClick={handleBuildWithAI}
-              aria-label="Build with AI"
+    <Toolbar data-hook="notebook-toolbar">
+      <ScrollingControls $batchActive={!!(batchRun || batchSummary)}>
+        <NotebookIdentity data-hook="notebook-toolbar-identity">
+          <NotebookGlyph aria-hidden="true" />
+          {showRenameInput ? (
+            <ToolbarRenameInput
+              ref={nameInputRef}
+              value={draftName}
+              maxLength={MAX_BUFFER_NAME_LENGTH}
+              onChange={(e) => setDraftName(e.target.value)}
+              onKeyDown={handleNameKeyDown}
+              onBlur={commitRename}
+              aria-label="Notebook name"
+              data-hook="notebook-rename-input"
+            />
+          ) : (
+            <TitleContainer>
+              <Name title={label} data-hook="notebook-toolbar-name">
+                {label}
+              </Name>
+              {hasBuffer && !previewing && (
+                <Tooltip content="Rename notebook">
+                  <EditButton
+                    onClick={startRename}
+                    aria-label="Rename notebook"
+                    data-hook="notebook-rename"
+                  >
+                    <PencilSimpleLineIcon size={16} />
+                  </EditButton>
+                </Tooltip>
+              )}
+            </TitleContainer>
+          )}
+          <NotebookBatchControls />
+        </NotebookIdentity>
+        <ToolbarActions data-hook="notebook-toolbar-actions">
+          {/* The AI chat docks beside the notebook, which Fullscreen hides. */}
+          {!fullscreen && (
+            <TooltipButton tooltip={aiTooltip}>
+              <BuildWithAIButton
+                disabled={!canUse || isOperationInProgress || !hasBuffer}
+                onClick={handleBuildWithAI}
+                aria-label="Build with AI"
+              >
+                <AISparkle size={18} variant="hollow" />
+              </BuildWithAIButton>
+            </TooltipButton>
+          )}
+          <TooltipButton tooltip="Duplicate notebook">
+            <Button
+              variant="secondary"
+              disabled={
+                !hasBuffer || isArchived || isDuplicating || batchRun !== null
+              }
+              onClick={() => void handleDuplicate()}
+              aria-label="Duplicate notebook"
+              aria-busy={isDuplicating}
             >
-              <AISparkle size={18} variant="hollow" />
-            </BuildWithAIButton>
+              {isDuplicating ? (
+                <Spinner size={18} style={{ opacity: 0.5 }} />
+              ) : (
+                <SelectionBackgroundIcon size={18} />
+              )}
+            </Button>
           </TooltipButton>
-        )}
-        <TooltipButton tooltip="Duplicate notebook">
-          <Button
-            variant="secondary"
-            disabled={
-              !hasBuffer || isArchived || isDuplicating || batchRun !== null
-            }
-            onClick={() => void handleDuplicate()}
-            aria-label="Duplicate notebook"
-            aria-busy={isDuplicating}
-          >
-            {isDuplicating ? (
-              <Spinner size={18} style={{ opacity: 0.5 }} />
-            ) : (
-              <SelectionBackgroundIcon size={18} />
-            )}
-          </Button>
-        </TooltipButton>
-        <TooltipButton tooltip="Export notebook">
-          <Button
-            variant="secondary"
-            disabled={!hasBuffer}
-            onClick={handleExport}
-            aria-label="Export notebook"
-          >
-            <DownloadSimpleIcon size={18} />
-          </Button>
-        </TooltipButton>
-        {!previewing && <VariablesPopover />}
-        {!previewing && <NotebookChartSyncControl />}
-        <NotebookRefreshControl />
-        {!previewing && <HistoryButtons />}
-        {!previewing && (
-          <NotebookLayoutToggle
-            mode={mode}
-            onChange={handleModeChange}
-            ariaLabel="Notebook layout"
+          <TooltipButton tooltip="Export notebook">
+            <Button
+              variant="secondary"
+              disabled={!hasBuffer}
+              onClick={handleExport}
+              aria-label="Export notebook"
+            >
+              <DownloadSimpleIcon size={18} />
+            </Button>
+          </TooltipButton>
+          {!previewing && <VariablesDialog />}
+          <NotebookTimeRangeControl />
+          {!previewing && <NotebookChartSyncControl />}
+          <NotebookRefreshControl />
+          {!previewing && <HistoryButtons />}
+          {!previewing && (
+            <NotebookLayoutToggle
+              mode={mode}
+              onChange={handleModeChange}
+              ariaLabel="Notebook layout"
+            />
+          )}
+        </ToolbarActions>
+      </ScrollingControls>
+      {!isArchived && (
+        <>
+          <FullscreenToggle
+            fullscreen={fullscreen}
+            onChange={handleFullscreenChange}
           />
-        )}
-        {!isArchived && (
-          <>
-            <FullscreenToggle
-              fullscreen={fullscreen}
-              onChange={handleFullscreenChange}
-            />
-            <NotebookModeToggle
-              notebookMode={notebookMode}
-              onChange={handleNotebookModeChange}
-            />
-          </>
-        )}
-      </ToolbarActions>
+          <NotebookModeToggle
+            notebookMode={notebookMode}
+            onChange={handleNotebookModeChange}
+          />
+        </>
+      )}
     </Toolbar>
   )
 }

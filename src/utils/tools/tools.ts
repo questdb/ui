@@ -81,30 +81,39 @@ export const inputSchemaOf = (
 type ObjectSchema = {
   properties?: Record<string, ObjectSchema>
   items?: ObjectSchema
+  anyOf?: ObjectSchema[]
   required?: string[]
 }
 
 // MCP accepts omitted extension fields from old clients. Strict model tool
-// schemas enumerate the same fields explicitly with null for the keep action.
+// schemas require them, so no text may tell an agent to leave one out.
 const strictWriteSettings = (tool: ToolDefinition): ToolDefinition => {
   if (
     tool.name !== "set_cell_chart_config" &&
     tool.name !== "set_cell_visual" &&
-    tool.name !== "apply_notebook_state"
+    tool.name !== "apply_notebook_state" &&
+    tool.name !== "apply_global_variables"
   )
     return tool
   const inputSchema = structuredClone(tool.inputSchema)
   const root = inputSchema as ObjectSchema
+  const variable = root.properties?.variables?.items
+  if (variable) variable.required = Object.keys(variable.properties ?? {})
+  if (tool.name === "apply_global_variables") return { ...tool, inputSchema }
   const apply = tool.name === "apply_notebook_state"
   const chart = apply
     ? root.properties?.cells?.items?.properties?.chart_config
     : root
   if (tool.name !== "set_cell_visual")
     chart?.required?.push("left_axis", "fit_x_axis_to_data")
+  for (const query of chart?.properties?.queries?.items?.anyOf ?? [])
+    query.required?.push("volume")
   const book = chart?.properties?.visual?.properties?.order_book
   book?.required?.push("clear_ask_value", "clear_bid_value")
-  if (apply)
-    root.properties?.variables?.items?.required?.push("value", "authored")
+  if (apply) {
+    root.required?.push("time_range")
+    root.properties?.cells?.items?.required?.push("time_range", "time_shift")
+  }
   return { ...tool, inputSchema }
 }
 

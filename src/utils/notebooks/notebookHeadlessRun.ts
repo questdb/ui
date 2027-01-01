@@ -1,3 +1,4 @@
+import { refuse, storeChange } from "../../store/storeChange"
 import { eventBus } from "../../modules/EventBus"
 import { EventType } from "../../modules/EventBus/types"
 import {
@@ -7,6 +8,8 @@ import {
 import { SESSION_ENDED_MESSAGE } from "../../modules/OAuth2/session"
 import type {
   CellResult,
+  DeclareEntry,
+  NotebookCell,
   NotebookVariable,
   NotebookViewState,
   SingleQueryResult,
@@ -18,7 +21,11 @@ import { enqueueBufferTask } from "./notebookBufferQueue"
 import { emitAgentEdit } from "./agentActivity"
 import { executeSingleRaw, type QueryExecResult } from "../executeSingleRaw"
 import { getQueriesFromText } from "../../scenes/Editor/Monaco/utils"
-import { createValidateWithGlobals } from "../../scenes/Editor/Notebook/declareUtils"
+import {
+  createValidateWithGlobals,
+  effectiveQueryOf,
+  variablesParameterFor,
+} from "../../scenes/Editor/Notebook/declareUtils"
 import {
   hasWriteStatement,
   resolveRunBarrier,
@@ -57,11 +64,17 @@ import {
 import { persistCellSnapshot } from "../../scenes/Editor/Notebook/persistCellSnapshot"
 import { pruneToRecentNotebooks } from "../../store/notebookResults"
 import {
+  readStoredGlobals,
+  resolveHeadlessDeclareEntries,
+} from "./notebookVariableOptions"
+import { withCellTime } from "../../scenes/Editor/Notebook/variables/cellTime"
+import {
   commitView,
   partsOf,
+  readNotebookBufferMeta,
   readNotebookView,
   requireCellIn,
-  type CommitOutcome,
+  requireCommitted,
 } from "./notebookDexieView"
 import {
   getMountEpoch,
@@ -82,23 +95,24 @@ export type DexieControllerDeps = {
   // The buffer's user-action seq. A run result is not recorded when it advanced
   // between prep and commit — the user visited and changed the notebook mid-run.
   getBufferSeq: () => number
+  // The notebook as it is now: on screen if it is open by then, else stored.
+  readView: () => Promise<NotebookViewState>
 }
+
+type NotRecordedReason =
+  | "mounted"
+  | "agent_opened"
+  | "notebook_archived"
+  | "notebook_gone"
+  | "cell_gone"
+  | "cell_changed"
+  | "user_changed"
+  | "storage_full"
+  | RunCancellation
 
 type RunCommitOutcome =
   | { committed: true; snapshotSaved: boolean }
-  | {
-      committed: false
-      reason:
-        | "mounted"
-        | "agent_opened"
-        | "notebook_archived"
-        | "notebook_gone"
-        | "cell_gone"
-        | "cell_changed"
-        | "user_changed"
-        | "storage_full"
-        | RunCancellation
-    }
+  | { committed: false; reason: NotRecordedReason }
 
 type HeadlessClaim = {
   controller: AbortController
@@ -257,11 +271,14 @@ const executeInSession = (
   session: AuthSession,
   quest: Client,
   query: string,
-  variables: NotebookVariable[] | undefined,
+  variables: DeclareEntry[] | undefined,
+  definedVariables: readonly NotebookVariable[],
   signal: AbortSignal,
 ): Promise<QueryExecResult> =>
   session.isCurrent()
-    ? executeSingleRaw(quest, query, variables, signal, NOTEBOOK_ROW_CAP)
+    ? executeSingleRaw(quest, query, variables, signal, NOTEBOOK_ROW_CAP, {
+        definedVariables,
+      })
     : Promise.resolve({
         type: "error",
         query,
@@ -279,10 +296,18 @@ const emptySummary = (): RunCellSummary => ({
   results: [],
 })
 
+export const cellChangedBeforeRunSummary = (): RunCellSummary => ({
+  ...emptySummary(),
+  unverified: true,
+  interruption: "cell_changed",
+  note: CELL_CHANGED_BEFORE_RUN_NOTE,
+})
+
 const executeCellQueries = async (args: {
   queries: string[]
   queryText: string
-  variables: NotebookVariable[] | undefined
+  variables: DeclareEntry[] | undefined
+  definedVariables: readonly NotebookVariable[]
   quest: Client
   session: AuthSession
   signal?: AbortSignal
@@ -292,6 +317,7 @@ const executeCellQueries = async (args: {
     queries,
     queryText,
     variables,
+    definedVariables,
     quest,
     session,
     signal,
@@ -335,6 +361,7 @@ const executeCellQueries = async (args: {
         quest,
         queries[i],
         variables,
+        definedVariables,
         runAbort.signal,
       )
       if (exec.type === "ddl" || exec.type === "dml") {
@@ -381,7 +408,8 @@ const executeCellQueries = async (args: {
 const executeCellQueriesParallel = async (args: {
   queries: string[]
   classified: ClassifiedStatement[]
-  variables: NotebookVariable[] | undefined
+  variables: DeclareEntry[] | undefined
+  definedVariables: readonly NotebookVariable[]
   quest: Client
   session: AuthSession
   signal?: AbortSignal
@@ -391,6 +419,7 @@ const executeCellQueriesParallel = async (args: {
     queries,
     classified,
     variables,
+    definedVariables,
     quest,
     session,
     signal,
@@ -416,7 +445,11 @@ const executeCellQueriesParallel = async (args: {
         const stmt = classified[index]
         if (stmt?.klass === "ERROR") {
           failedCount++
-          results[index] = errorResult(query, stmt.error ?? "Invalid statement")
+          results[index] = errorResult(
+            query,
+            stmt.error ?? "Invalid statement",
+            effectiveQueryOf(query, variablesParameterFor(query, variables)),
+          )
           return
         }
         if (runAbort.signal.aborted) {
@@ -435,6 +468,7 @@ const executeCellQueriesParallel = async (args: {
                 quest,
                 query,
                 variables,
+                definedVariables,
                 runAbort.signal,
               ),
             runAbort.signal,
@@ -479,25 +513,22 @@ export const runHeadlessCell = async (
   signal?: AbortSignal,
   sql?: string,
   gate?: RunCellGate,
+  onCommitted?: () => void,
 ): Promise<RunCellSummary> => {
   const session = authSessionState.capture()
   const prep = await enqueueBufferTask(bufferId, async () => {
     const view = await readNotebookView(bufferId)
     return {
       cell: requireCellIn(view.cells, cellId, bufferId),
-      variables: view.settings?.variables,
+      settings: view.settings ?? {},
+      globals: await readStoredGlobals(),
       seqAtPrep: deps.getBufferSeq(),
       mountEpochAtPrep: getMountEpoch(bufferId),
     }
   })
   if (prep.cell.type === "markdown") return emptySummary()
   if (sql !== undefined && sql !== prep.cell.value) {
-    return {
-      ...summarizeCellResults(undefined),
-      unverified: true,
-      interruption: "cell_changed",
-      note: CELL_CHANGED_BEFORE_RUN_NOTE,
-    }
+    return cellChangedBeforeRunSummary()
   }
   const queryText = sql ?? prep.cell.value
   if (!queryText.trim() || signal?.aborted) return emptySummary()
@@ -517,8 +548,48 @@ export const runHeadlessCell = async (
   // classifies separately (live-path parity). The claim opens the run's
   // phase here, so a concurrent transition can stop it before it launches.
   const claim = claimHeadlessRun(bufferId, cellId, session, signal)
+  // The waits below can outlive the cell or the SQL that the agent read, and
+  // typing in the open notebook aborts no claim. So the cell is compared before
+  // each submission, as in an open notebook.
+  const interruption = async (): Promise<RunCellSummary | undefined> => {
+    const cells = claim.signal.aborted ? [] : (await deps.readView()).cells
+    if (claim.signal.aborted)
+      return cancelledBeforeLaunchSummary(runCancellationOf(claim.signal))
+    const current = cells.find(({ id }) => id === cellId)
+    if (!current) return cancelledBeforeLaunchSummary("cell_deleted")
+    if (current.value !== queryText) return cellChangedBeforeRunSummary()
+  }
   try {
-    const validate = createValidateWithGlobals(quest, () => prep.variables)
+    // Resolved under the claim, so a transition that lands while list values
+    // load still cancels the run. Failed lists are not surfaced here on
+    // purpose: a cell may DECLARE the name itself, so QuestDB decides
+    // (undeclared-variable error vs. shadowed list).
+    let variables: DeclareEntry[]
+    let definedVariables: NotebookVariable[]
+    try {
+      const declarations = await resolveHeadlessDeclareEntries({
+        bufferId,
+        quest,
+        settings: prep.settings,
+        globals: prep.globals,
+        signal: claim.signal,
+        sql: queryText,
+      })
+      variables = withCellTime(declarations, prep.cell)
+      definedVariables = [...declarations.globals, ...declarations.variables]
+    } catch (error) {
+      if (claim.signal.aborted) {
+        return cancelledBeforeLaunchSummary(runCancellationOf(claim.signal))
+      }
+      throw error
+    }
+    const beforeValidation = await interruption()
+    if (beforeValidation) return beforeValidation
+    const validate = createValidateWithGlobals(
+      quest,
+      () => variables,
+      () => definedVariables,
+    )
     const barrier = await resolveRunBarrier(
       queryText,
       queries.length,
@@ -529,9 +600,8 @@ export const runHeadlessCell = async (
           claim.signal,
         ),
     )
-    if (claim.signal.aborted) {
-      return cancelledBeforeLaunchSummary(runCancellationOf(claim.signal))
-    }
+    const beforeLaunch = await interruption()
+    if (beforeLaunch) return beforeLaunch
     if (barrier.action === "denied") {
       return {
         ...emptySummary(),
@@ -558,7 +628,8 @@ export const runHeadlessCell = async (
         ? await executeCellQueriesParallel({
             queries,
             classified: readOnlyStatements,
-            variables: prep.variables,
+            variables,
+            definedVariables,
             quest,
             session,
             signal,
@@ -567,7 +638,8 @@ export const runHeadlessCell = async (
         : await executeCellQueries({
             queries,
             queryText,
-            variables: prep.variables,
+            variables,
+            definedVariables,
             quest,
             session,
             signal,
@@ -577,63 +649,55 @@ export const runHeadlessCell = async (
     // The notebook was opened while this run was in flight: by the agent's
     // own tab tool (activate_tab, activate_notebook, or archive_tab or
     // delete_tab of the active tab), or by the user.
-    const opened = (): RunCommitOutcome => ({
-      committed: false,
-      reason:
-        mountOpenerSince(bufferId, prep.mountEpochAtPrep) === "agent"
-          ? "agent_opened"
-          : "mounted",
-    })
+    const opened = (): NotRecordedReason =>
+      mountOpenerSince(bufferId, prep.mountEpochAtPrep) === "agent"
+        ? "agent_opened"
+        : "mounted"
+    // Why the result does not belong in the notebook as it is stored now.
+    const reasonAgainst = (
+      cells: NotebookCell[],
+    ): NotRecordedReason | undefined => {
+      const currentCell = cells.find((c) => c.id === cellId)
+      if (!currentCell) return "cell_gone"
+      // The notebook was opened (and possibly already closed) while this
+      // run was executing — whatever the live session recorded wins.
+      if (getMountEpoch(bufferId) !== prep.mountEpochAtPrep) return opened()
+      if (!claim.isCurrent()) return runCancellationOf(claim.signal)
+      // The user visited the notebook and edited or ran something while
+      // this run was executing — their newer state wins over a stale result.
+      if (deps.getBufferSeq() !== prep.seqAtPrep) return "user_changed"
+      // A concurrent agent edit rewrote the cell's SQL — before prep (the
+      // dispatch gate classified `sql` from an earlier read) or mid-run.
+      // Recording would attribute this result to SQL that never produced it.
+      if (currentCell.value !== queryText) return "cell_changed"
+    }
     const outcome = await enqueueBufferTask(
       bufferId,
       async (): Promise<RunCommitOutcome> => {
-        if (deps.isBufferClaimed()) return opened()
-        let view: NotebookViewState
-        try {
-          view = await readNotebookView(bufferId)
-        } catch (error) {
-          if (error instanceof NotebookToolError && error.code === "archived") {
-            return { committed: false, reason: "notebook_archived" }
-          }
-          return { committed: false, reason: "notebook_gone" }
-        }
-        const currentCell = view.cells.find((c) => c.id === cellId)
-        if (!currentCell) {
-          return { committed: false, reason: "cell_gone" }
-        }
-        // The notebook was opened (and possibly already closed) while this
-        // run was executing — whatever the live session recorded wins.
-        if (getMountEpoch(bufferId) !== prep.mountEpochAtPrep) return opened()
-        if (!claim.isCurrent()) {
-          return { committed: false, reason: runCancellationOf(claim.signal) }
-        }
-        // The user visited the notebook and edited or ran something while
-        // this run was executing — their newer state wins over a stale result.
-        if (deps.getBufferSeq() !== prep.seqAtPrep) {
-          return { committed: false, reason: "user_changed" }
-        }
-        // A concurrent agent edit rewrote the cell's SQL — before prep (the
-        // dispatch gate classified `sql` from an earlier read) or mid-run.
-        // Recording would attribute this result to SQL that never produced it.
-        if (currentCell.value !== queryText) {
-          return { committed: false, reason: "cell_changed" }
-        }
-        const parts = partsOf(view)
-        let commit: CommitOutcome
-        try {
-          commit = await commitView(bufferId, {
-            ...parts,
-            cells: patchCellRunResult(parts.cells, cellId, ranResult),
-          })
-        } catch {
-          return { committed: false, reason: "storage_full" }
-        }
-        if (commit === "archived") {
-          return { committed: false, reason: "notebook_archived" }
-        }
-        if (commit === "deleted") {
-          return { committed: false, reason: "notebook_gone" }
-        }
+        if (deps.isBufferClaimed())
+          return { committed: false, reason: opened() }
+        let reason: NotRecordedReason | undefined
+        const { kind } = await storeChange(async () => {
+          const meta = await readNotebookBufferMeta(bufferId)
+          if (meta.kind !== "ok")
+            return refuse({
+              kind: meta.kind === "archived" ? "archived" : "deleted",
+            })
+          const parts = partsOf(meta.view)
+          reason = reasonAgainst(parts.cells)
+          if (reason) return
+          requireCommitted(
+            await commitView(bufferId, {
+              ...parts,
+              cells: patchCellRunResult(parts.cells, cellId, ranResult),
+            }),
+          )
+        })
+        if (kind === "archived") reason = "notebook_archived"
+        else if (kind === "deleted") reason = "notebook_gone"
+        else if (kind !== "stored") reason = "storage_full"
+        if (reason) return { committed: false, reason }
+        onCommitted?.()
         const snapshotSaved = await persistCellSnapshot({
           bufferId,
           cellId,

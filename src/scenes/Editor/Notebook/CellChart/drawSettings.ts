@@ -9,7 +9,7 @@ import isEqual from "lodash.isequal"
 import type {
   CellInteractions,
   NotebookCell,
-  NotebookVariable,
+  DeclareEntry,
 } from "../../../../store/notebook"
 import type { ColumnFormats } from "../../../../utils/formats/columnFormat"
 import {
@@ -50,8 +50,8 @@ export type DrawSettings = {
 /** The drawer's working copy: every kind's settings, until save. */
 export type DrawDraft = {
   kind: DrawKind
-  // The preset chart, without `visual` or `custom`: what the cell resolves
-  // to, with inferred defaults filled in.
+  // The preset chart, without `visual` or `custom`. Query defaults are
+  // filled in for editing; a null X keeps the shared axis automatic.
   chart: ChartConfig
   // Whether the user changed the preset chart. A component or custom cell
   // whose preset was not touched keeps its saved preset (often none), so
@@ -76,7 +76,7 @@ export type DrawDraft = {
   formats?: ColumnFormats
   interactions?: CellInteractions
   // Variables the Interactions section creates, by the slot using them.
-  created: Partial<Record<VariableSlot, NotebookVariable>>
+  created: Partial<Record<VariableSlot, DeclareEntry>>
 }
 
 const customExample = (columns: ColumnDefinition[]) => {
@@ -153,6 +153,8 @@ export const draftOf = (
 ): DrawDraft => {
   const custom = saved.chartConfig.custom
   const chart = presetOnly(effective)
+  // The displayed axis is not a choice until the user selects a column.
+  chart.xColumn = saved.chartConfig.xColumn ?? null
   return {
     kind: kindOf(saved.chartConfig),
     chart,

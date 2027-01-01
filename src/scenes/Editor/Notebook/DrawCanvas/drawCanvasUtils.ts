@@ -15,10 +15,12 @@ import {
   ROLE_COLUMNS,
   ROLE_FIELD,
   isRoleChartType,
-  type ColumnRole,
   type ChartConfig,
+  type ChartType,
   type QueryChart,
 } from "../CellChart/chartTypes"
+import { categoryKey } from "../CellChart/categories"
+import { PARTITION_TYPES } from "../CellChart/categoryColors"
 import {
   drawsAlone,
   type ChartGlobals,
@@ -32,6 +34,8 @@ import {
   guessRoleColumns,
   eventColumnsOf,
   inferChartConfig,
+  inferredChartAtX,
+  MAX_PARTITION_SERIES,
 } from "../CellChart/inferChartConfig"
 
 // Preserve SQL positions across filtering, including repeated identical statements.
@@ -126,6 +130,14 @@ export const toChartResult = (
   }
 }
 
+// Share the mounted chart's clock with notebook reads. This includes polls
+// that verified the rows without replacing them, and custom charts whose
+// plotted statement is known only after ECharts applied the option.
+export const chartFetchTimes = new WeakMap<
+  CellResult,
+  { config: ChartConfig | undefined; fetchedAt: number | undefined }
+>()
+
 // A fresh series must not make an older series on the same chart look fresh.
 export const oldestPlottedFetchTime = (
   frame: CellResult,
@@ -206,7 +218,8 @@ export type QueryTab = {
   label: string
   query: string
   columns: ColumnDefinition[]
-  xColumn: string | null
+  xColumn: string | null // the column it is drawn at
+  inferredX: string | null
   compatible: boolean
   inferredChart: QueryChart
 }
@@ -214,6 +227,7 @@ export type QueryTab = {
 export type DrawResolution = {
   chart: ChartGlobals
   renderQueries: ResolvedQuery[] // enabled & x-compatible, anchor first — for echarts
+  axisWarnings: RenderProblem[] // shared by the drawing and its report
   effectiveConfig: ChartConfig // dense, statement-aligned — for the settings drawer
   tabs: QueryTab[] // one per successful query — for the drawer tab strip
 }
@@ -223,8 +237,90 @@ export const xRoleOf = (columns: ColumnDefinition[], name: string | null) => {
   return col ? chartAxisRole(col) : "other"
 }
 
-export const sharesXAxis = (anchor: ColumnRole, role: ColumnRole): boolean =>
-  (anchor === "temporal" || anchor === "categorical") && role === anchor
+type Statement = { columns: ColumnDefinition[]; inferredX: string | null }
+// What a statement draws: its settings, saved or inferred, and its rows.
+type Drawn = { chart: QueryChart; rows: readonly (readonly unknown[])[] }
+
+const PERCENT_STACK_TYPES: readonly ChartType[] = [
+  "area",
+  "stepArea",
+  "stackedBar",
+]
+
+/**
+ * Whether a statement drawn at a category next to others shows every row. A
+ * shared category axis keeps one row per category and series, the last one. A
+ * 100% stack adds its rows up instead, and sized or colored points all draw.
+ * Series past the partition limit are not drawn at all.
+ */
+const showsEveryRow = (
+  columns: ColumnDefinition[],
+  { chart, rows }: Drawn,
+  category: string | null,
+): boolean => {
+  const at = (name: string | null | undefined) => columnIndexOf(columns, name)
+  const drawsRepeats =
+    (chart.percentStack === true && PERCENT_STACK_TYPES.includes(chart.type)) ||
+    (chart.type === "scatter" &&
+      (at(chart.scatter?.size) >= 0 || at(chart.scatter?.color) >= 0))
+  const x = at(category)
+  const partition =
+    PARTITION_TYPES.includes(chart.type) && chart.partitionByColumn !== category
+      ? at(chart.partitionByColumn)
+      : -1
+  const series = new Set<string>()
+  const marks = new Set<string>()
+  for (const row of rows) {
+    const name = partition < 0 ? "" : categoryKey(row[partition])
+    series.add(name)
+    if (series.size > MAX_PARTITION_SERIES) return false
+    if (drawsRepeats) continue
+    const mark = JSON.stringify([categoryKey(row[x]), name])
+    if (marks.has(mark)) return false
+    marks.add(mark)
+  }
+  return true
+}
+
+/**
+ * The x column of a statement drawn next to the anchor, and whether the two
+ * share an axis. Timestamps and categories pair up whatever their columns are
+ * called. Automatic numeric axes may also pair by kind, but a named numeric
+ * axis requires that column, even when it is what inference would pick.
+ * A statement moves to a chosen category only when every row shows there.
+ * Otherwise it stays at a category of its own that shows every row, or cannot
+ * share the axis.
+ */
+const siblingXAxis = (
+  anchor: Statement,
+  selectedX: string | null,
+  { columns, inferredX }: Statement,
+  drawn: Drawn,
+): { xColumn: string | null; compatible: boolean } => {
+  const anchorX = selectedX ?? anchor.inferredX
+  const role = xRoleOf(anchor.columns, anchorX)
+  if (role === "other") return { xColumn: inferredX, compatible: false }
+  const chosen = selectedX !== null
+  const own = {
+    xColumn: inferredX,
+    compatible:
+      xRoleOf(columns, inferredX) === role && !(chosen && role === "numeric"),
+  }
+  const takesAnchorX =
+    (chosen || (role === "numeric" && own.compatible)) &&
+    xRoleOf(columns, anchorX) === role
+  if (!takesAnchorX) return own
+  if (
+    role !== "categorical" ||
+    anchorX === inferredX ||
+    showsEveryRow(columns, drawn, anchorX)
+  )
+    return { xColumn: anchorX, compatible: true }
+  return {
+    ...own,
+    compatible: own.compatible && showsEveryRow(columns, drawn, inferredX),
+  }
+}
 
 export const resolveOhlc = (
   qc: QueryChart,
@@ -264,16 +360,16 @@ export const resolveRoles = (
     | undefined
 }
 
-// Drop references to columns the query no longer returns (e.g. a column removed
-// from the SELECT), so series/partition don't carry stale entries.
+// Drop stale columns and keep an overlay's shared dimension out of its series.
 const pruneQuery = (
   qc: QueryChart,
   columns: ColumnDefinition[],
+  sharedX: string | null,
 ): QueryChart => {
   const next: QueryChart = {
     ...qc,
     yColumns: (Array.isArray(qc.yColumns) ? qc.yColumns : []).filter(
-      (n) => columnIndexOf(columns, n) >= 0,
+      (n) => n !== sharedX && columnIndexOf(columns, n) >= 0,
     ),
   }
   if (
@@ -281,6 +377,7 @@ const pruneQuery = (
     columnIndexOf(columns, next.partitionByColumn) < 0
   )
     delete next.partitionByColumn
+  if (next.volume && columnIndexOf(columns, next.volume) < 0) delete next.volume
   return next
 }
 
@@ -293,6 +390,28 @@ const dropPartitionOnX = (
   if (qc.partitionByColumn !== xColumn) return qc
   const { partitionByColumn: _dropped, ...rest } = qc
   return rest
+}
+
+// The same placement supplies both the chart and the drawer as X, the settings
+// or the rows change. Always start with the original inference, not the
+// previous projection.
+export const placeQuery = (
+  anchor: Statement | undefined,
+  selectedX: string | null,
+  query: Statement & { inferredChart: QueryChart },
+  drawn: Drawn,
+) => {
+  const axis = !anchor
+    ? { xColumn: query.inferredX, compatible: false }
+    : query === anchor
+      ? { xColumn: selectedX ?? anchor.inferredX, compatible: true }
+      : siblingXAxis(anchor, selectedX, query, drawn)
+  const chart = inferredChartAtX(
+    query.inferredChart,
+    query.columns,
+    axis.xColumn,
+  )
+  return { ...axis, inferredChart: dropPartitionOnX(chart, axis.xColumn) }
 }
 
 // A mapped statement contributes only guides until the user configures its
@@ -340,7 +459,9 @@ export const resolveDraw = (
     return {
       idx,
       r,
-      inferred,
+      columns: r.columns,
+      inferredX: inferred.xColumn,
+      inferredChart: inferred.chart,
       qc: saved ?? inferred.chart,
       hasSavedConfig: !!saved,
     }
@@ -364,42 +485,71 @@ export const resolveDraw = (
     single === undefined
       ? seriesItems.find((it) => !guideOnly(it.idx))
       : seriesItems.find((it) => it.idx === single)
-  const savedX = config?.xColumn
-  const anchorX = savedX ?? anchor?.inferred.xColumn ?? null
-  const anchorRole = anchor ? xRoleOf(anchor.r.columns, anchorX) : "other"
-
+  const savedX = config?.xColumn ?? null
+  const anchorX = savedX ?? anchor?.inferredX ?? null
   const placedItems = seriesItems.map((it) => {
-    const ownX = it === anchor ? anchorX : it.inferred.xColumn
-    return { ...it, ownX, qc: dropPartitionOnX(it.qc, ownX) }
+    const {
+      xColumn: ownX,
+      compatible,
+      inferredChart,
+    } = placeQuery(anchor, savedX, it, { chart: it.qc, rows: it.r.dataset })
+    // The drawer needs the full saved list even when one of its measures is
+    // temporarily the shared dimension.
+    const qc = it.hasSavedConfig ? dropPartitionOnX(it.qc, ownX) : inferredChart
+    return { ...it, ownX, compatible, qc }
   })
 
   const tabs: QueryTab[] = []
   const renderQueries: ResolvedQuery[] = []
+  const axisWarnings: RenderProblem[] = []
   placedItems.forEach((it) => {
     const isAnchor = it.idx === anchor?.idx
-    const { ownX } = it
-    const role = xRoleOf(it.r.columns, ownX)
-    const compatible = isAnchor || sharesXAxis(anchorRole, role)
+    const { ownX, compatible } = it
     const enabled = !guideOnly(it.idx) && (isAnchor || it.qc.enabled !== false)
+    const label = queryLabel(it.idx)
     if (it.idx >= 0) {
       tabs.push({
         index: it.idx,
-        label: queryLabel(it.idx),
+        label,
         query: it.r.query,
         columns: it.r.columns,
         xColumn: ownX,
+        inferredX: it.inferredX,
         compatible,
-        inferredChart: it.inferred.chart,
+        inferredChart: it.inferredChart,
       })
     }
-    if ((single !== undefined && single !== it.idx) || !compatible || !enabled)
+    if ((single !== undefined && single !== it.idx) || !enabled) return
+    if (!compatible) {
+      axisWarnings.push({
+        message: `${label} was left out: its x-axis (${ownX ?? "none"}) does not match the first query's.`,
+        severity: "warning",
+        structural: `${label} was left out: its x-axis does not match the first query's.`,
+      })
       return
+    }
     // Prune the render copy only. A transient SQL result must not erase the
     // saved mappings when the user changes an unrelated setting.
     const render =
       single === it.idx && it.hasSavedConfig
         ? it.qc
-        : pruneQuery(it.qc, it.r.columns)
+        : pruneQuery(it.qc, it.r.columns, isAnchor ? null : ownX)
+    const yColumns = render.yColumns ?? []
+    // A compatible tab stays editable even when it has nothing to plot.
+    // Bands, other role charts and candles have marks independent of Y.
+    if (
+      !isAnchor &&
+      yColumns.length === 0 &&
+      !isRoleChartType(render.type) &&
+      render.type !== "candlestick"
+    ) {
+      axisWarnings.push({
+        message: `${label} was left out: no series to draw against the x-axis ${JSON.stringify(ownX)}.`,
+        severity: "warning",
+        structural: `${label} was left out: no series to draw against the x-axis.`,
+      })
+      return
+    }
     renderQueries.push({
       index: it.idx,
       columns: it.r.columns,
@@ -407,8 +557,13 @@ export const resolveDraw = (
       ...(it.r.count > it.r.dataset.length ? { partial: true } : {}),
       xColumn: ownX,
       type: it.qc.type,
-      yColumns: render.yColumns ?? [],
+      yColumns,
       ohlc: resolveOhlc(it.qc, it.r.columns),
+      ...(it.qc.type === "candlestick" &&
+        render.volume &&
+        columnIndexOf(it.r.columns, render.volume) >= 0 && {
+          volume: render.volume,
+        }),
       roles: resolveRoles(it.qc, it.r.columns, ownX),
       ...(it.qc.colorScale && { colorScale: it.qc.colorScale }),
       ...(it.qc.seriesColors && { seriesColors: it.qc.seriesColors }),
@@ -419,7 +574,8 @@ export const resolveDraw = (
       scatter: it.qc.scatter,
       partitionByColumn: render.partitionByColumn,
       axis: it.qc.axis ?? "left",
-      name: it.qc.name,
+      // A line, a bar or the like has the name of its column.
+      name: PARTITION_TYPES.includes(it.qc.type) ? undefined : it.qc.name,
     })
   })
 
@@ -430,9 +586,10 @@ export const resolveDraw = (
       label: queryLabel(it.idx),
       query: it.r.query,
       columns: it.r.columns,
-      xColumn: it.inferred.xColumn,
+      xColumn: it.inferredX,
+      inferredX: it.inferredX,
       compatible: true,
-      inferredChart: it.inferred.chart,
+      inferredChart: it.inferredChart,
     })
   }
   tabs.sort((a, b) => a.index - b.index)
@@ -470,8 +627,9 @@ export const resolveDraw = (
   ) {
     // Keep an explicit source editable when its SQL has been removed.
     return {
-      chart: { xColumn: savedX ?? null },
+      chart: { xColumn: savedX },
       renderQueries: [],
+      axisWarnings,
       effectiveConfig: { ...config },
       tabs,
     }
@@ -506,6 +664,7 @@ export const resolveDraw = (
       ...(single === undefined && events.length > 0 ? { events } : {}),
     },
     renderQueries,
+    axisWarnings,
     effectiveConfig: {
       ...(single !== undefined ? { singleQuery: single } : {}),
       xColumn: anchorX,
@@ -584,22 +743,7 @@ export const drawProblems = (
   resolution: DrawResolution,
   config: ChartConfig | undefined,
 ): RenderProblem[] => {
-  const problems: RenderProblem[] = resolution.tabs
-    .filter(
-      (t) =>
-        config?.singleQuery === undefined &&
-        !t.compatible &&
-        !isGuideOnly(
-          config,
-          t.index,
-          resolution.effectiveConfig.queries.length,
-        ),
-    )
-    .map((t) => ({
-      message: `${queryLabel(t.index)} was left out: its x-axis (${t.xColumn ?? "none"}) does not match the first query's.`,
-      severity: "warning" as const,
-      structural: `${queryLabel(t.index)} was left out: its x-axis does not match the first query's.`,
-    }))
+  const problems = [...resolution.axisWarnings]
   ;(config?.queries ?? []).forEach((q, index) => {
     const tab = resolution.tabs.find((t) => t.index === index)
     if (
@@ -617,7 +761,13 @@ export const drawProblems = (
       ...(selected && axis != null ? [[axis, "X-axis"]] : []),
       [q.partitionByColumn, "partition"],
       ...(q.type === "candlestick"
-        ? Object.entries(q.ohlc ?? {}).map(([role, column]) => [column, role])
+        ? [
+            ...Object.entries(q.ohlc ?? {}).map(([role, column]) => [
+              column,
+              role,
+            ]),
+            [q.volume, "volume"],
+          ]
         : []),
     ]
     for (const [name, role] of roles)

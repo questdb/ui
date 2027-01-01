@@ -3,16 +3,18 @@ import "../../../src/test/stubBrowserGlobals"
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest"
 
 import { runCellsAutomatically } from "../../../src/providers/EditorProvider/notebookOpeners"
-import { createValidateWithGlobals } from "../../../src/scenes/Editor/Notebook/declareUtils"
+import { createListVariable } from "../../../src/scenes/Editor/Notebook/variables/variableDrafts"
+import { createImportValidateFor } from "../../../src/utils/notebooks/importRunValidation"
 import { db } from "../../../src/store/db"
 import { BufferType, type Buffer } from "../../../src/store/buffers"
-import type { NotebookCell } from "../../../src/store/notebook"
+import type { ListVariable, NotebookCell } from "../../../src/store/notebook"
 import {
   MAX_PERSISTED_PASSIVE_NOTEBOOKS,
   pinNotebookSnapshots,
   pruneToRecentNotebooks,
 } from "../../../src/store/notebookResults"
 import { IMPORT_CHECK_TIMEOUT_MS } from "../../../src/utils/notebooks/importRunPlan"
+import type { Client } from "../../../src/utils/questdb/client"
 import {
   requestImportedNotebookRuns,
   runImportRunRequest,
@@ -23,7 +25,10 @@ import {
   onAgentEdit,
   type AgentEdit,
 } from "../../../src/utils/notebooks/agentActivity"
-import { __resetNotebookAIBridgeForTests } from "../../../src/utils/notebooks/notebookAIBridge"
+import {
+  __resetNotebookAIBridgeForTests,
+  getAgentQuest,
+} from "../../../src/utils/notebooks/notebookAIBridge"
 import {
   __resetNotebookControllerForTests,
   __resetNotebookDexieControllerForTests,
@@ -33,7 +38,9 @@ import { clearStatementClassCache } from "../../../src/utils/tools/permissions"
 import {
   answerQueries,
   dqlValidation,
+  holdQueries,
   mountNotebook,
+  sqlCell,
   USER_AUTO_RUN,
 } from "./support/autoRunHarness"
 
@@ -57,7 +64,11 @@ const validateSql = (sql: string) =>
 // server reports it; any other is checked as by validateSql.
 const validateWithVariables = (sql: string, variables?: string) => {
   const declared = new Set(
-    Array.from(variables?.matchAll(/@(\w+)\s*:=/g) ?? [], ([, name]) => name),
+    // A variable's own check declares it in the statement.
+    Array.from(
+      `${variables ?? ""} ${sql}`.matchAll(/@(\w+)\s*:=/g),
+      ([, name]) => name,
+    ),
   )
   const undeclared = Array.from(sql.matchAll(/@(\w+)/g)).find(
     ([, name]) => !declared.has(name),
@@ -155,8 +166,7 @@ const importTabs = (
   }
   const requesting = requestImportedNotebookRuns(addedTabs, {
     candidatesOf,
-    validateFor: (variables) =>
-      createValidateWithGlobals(server.quest, () => variables),
+    validateFor: createImportValidateFor(server.quest),
     run,
   })
   return {
@@ -686,6 +696,60 @@ describe("an imported notebook's first open", () => {
 })
 
 describe("an imported notebook with variables", () => {
+  it.each(["SELECT 731 AS independent_grid", "SELECT @x AS independent_grid"])(
+    "checks and runs %s on first open when another cell's list times out",
+    async (grid) => {
+      // Given an uncached list shared by two cells but not the grid
+      vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] })
+      const check = vi.fn(validateSql)
+      const pending = holdQueries(check)
+      const id = importedId(0)
+      const query = "SELECT DISTINCT symbol FROM trades"
+      const symbols = createListVariable("symbols")
+      symbols.source = { type: "query", query }
+      const cells = [
+        sqlCell("a", "SELECT @symbols AS a", 0),
+        sqlCell("b", "SELECT @symbols AS b", 1),
+        sqlCell("grid", grid, 2),
+      ]
+      const tab = importedTab(id, {
+        notebookViewState: {
+          cells,
+          settings: {
+            variables: [
+              symbols,
+              { name: "x", kind: "expression", value: "731" },
+            ],
+          },
+        },
+      })
+
+      // When the list fetch outlasts the import's check
+      const tabs = await addImportedTabs([tab])
+      const planning = requestImportedNotebookRuns(tabs, {
+        candidatesOf: () => cells.map(({ id }) => id),
+        validateFor: createImportValidateFor(getAgentQuest()!),
+        run: runCellsAutomatically,
+      })
+      await vi.waitFor(() => {
+        expect(pending.map(({ sql }) => sql)).toEqual([query])
+        expect(check).toHaveBeenCalledWith(grid)
+      })
+      await vi.advanceTimersByTimeAsync(IMPORT_CHECK_TIMEOUT_MS)
+      pending[0].resolve(dqlRows(query))
+      await planning
+      vi.useRealTimers()
+
+      // Then only the checked grid is queued and run
+      expect(storedRequests()).toEqual({ [id]: ["grid"] })
+      const notebook = await openNotebook(id)
+      await finishRuns(notebook)
+      expect(notebook.executeSingle.mock.calls.map(([sql]) => sql)).toEqual([
+        grid,
+      ])
+    },
+  )
+
   it("checks its cells with the notebook's variables, so it runs the SELECT reading them and holds the INSERT … SELECT", async () => {
     // Given a notebook with the variable @x whose SELECT and INSERT … SELECT
     // of @x were showing results in the export
@@ -697,7 +761,9 @@ describe("an imported notebook with variables", () => {
           { id: `read${id}`, position: 0, value: "SELECT @x AS imported" },
           { id: `write${id}`, position: 1, value: "INSERT INTO t SELECT @x" },
         ],
-        settings: { variables: [{ name: "x", value: "1" }] },
+        settings: {
+          variables: [{ name: "x", kind: "expression", value: "1" }],
+        },
       },
     })
 
@@ -707,7 +773,6 @@ describe("an imported notebook with variables", () => {
 
     // Then each check sent the notebook's variables, the SELECT waits for
     // the first open, the INSERT … SELECT is held, and nothing ran
-    expect(server.validateQuery).toHaveBeenCalledTimes(2)
     for (const sql of ["SELECT @x AS imported", "INSERT INTO t SELECT @x"]) {
       expect(server.validateQuery).toHaveBeenCalledWith(
         sql,
@@ -727,6 +792,191 @@ describe("an imported notebook with variables", () => {
     expect(notebook.executeSingle.mock.calls.map(([sql]) => sql)).toEqual([
       "SELECT @x AS imported",
     ])
+  })
+
+  it("keeps a staggered peer alive on first timeout, aborts once all waiters time out, and lets queued cells retry", async () => {
+    // Given an imported notebook filling the check queue with two query-backed lists:
+    // @venues shared by initial cells (v0, v1) and queued cells (v2, v3),
+    // and @symbols shared by an initial cell (a) and a staggered peer (b)
+    vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] })
+    const id = importedId(0)
+    const venuesQuery = "SELECT DISTINCT venue FROM trades"
+    const symbolsQuery = "SELECT DISTINCT symbol FROM trades"
+    const venues = createListVariable("venues")
+    venues.source = { type: "query", query: venuesQuery }
+    const symbols = createListVariable("symbols")
+    symbols.source = { type: "query", query: symbolsQuery }
+
+    const pendingQueries: Array<{
+      queryId: string
+      sql: string
+      resolve: (result: unknown) => void
+      reject: (error: unknown) => void
+    }> = []
+    const abortedQueryIds: string[] = []
+    const validatedWith = new Map<string, string | undefined>()
+    let releaseQuickCell: (() => void) | undefined
+    const quest = {
+      queryRaw: (sql: string) => {
+        const queryId = `q-${pendingQueries.length + 1}`
+        let resolve!: (result: unknown) => void
+        let reject!: (error: unknown) => void
+        const promise = new Promise((res, rej) => {
+          resolve = res
+          reject = rej
+        })
+        pendingQueries.push({ queryId, sql, resolve, reject })
+        return { promise, queryId }
+      },
+      validateQuery: (
+        sql: string,
+        signal?: AbortSignal,
+        variables?: string,
+      ) => {
+        if (sql === "SELECT 1") {
+          return new Promise((resolve, reject) => {
+            releaseQuickCell = () => resolve(validateSql(sql))
+            signal?.addEventListener(
+              "abort",
+              () => reject(new DOMException("Aborted", "AbortError")),
+              { once: true },
+            )
+          })
+        }
+        validatedWith.set(sql, variables)
+        return Promise.resolve(validateWithVariables(sql, variables))
+      },
+      abort: (queryId: string) => {
+        abortedQueryIds.push(queryId)
+        pendingQueries
+          .find((item) => item.queryId === queryId)
+          ?.reject(new DOMException("Aborted", "AbortError"))
+      },
+    } as unknown as Client
+
+    const cells = [
+      sqlCell("v0", "SELECT @venues AS v0", 0),
+      sqlCell("v1", "SELECT @venues AS v1", 1),
+      sqlCell("u0", "SELECT 1", 2),
+      sqlCell("a", "SELECT @symbols AS a", 3),
+      sqlCell("b", "SELECT @symbols AS b", 4),
+      sqlCell("v2", "SELECT @venues AS v2", 5),
+      sqlCell("v3", "SELECT @venues AS v3", 6),
+    ]
+    const tab = importedTab(id, {
+      notebookViewState: {
+        cells,
+        settings: { variables: [venues, symbols] },
+      },
+    })
+
+    // When the first batch starts, u0 finishes at 5s so b joins a's @symbols fetch,
+    // then the first batch times out at 10s while the backend recovers for subsequent answers
+    const tabs = await addImportedTabs([tab])
+    const validateFor = createImportValidateFor(quest)
+    const planning = requestImportedNotebookRuns(tabs, {
+      candidatesOf: () => cells.map(({ id }) => id),
+      validateFor,
+      run: runCellsAutomatically,
+    })
+
+    await vi.waitFor(() => {
+      expect(pendingQueries).toHaveLength(2)
+      expect(releaseQuickCell).toBeDefined()
+    })
+    const firstVenues = pendingQueries.find((item) => item.sql === venuesQuery)!
+    const firstSymbols = pendingQueries.find(
+      (item) => item.sql === symbolsQuery,
+    )!
+    expect(firstVenues).toBeDefined()
+    expect(firstSymbols).toBeDefined()
+
+    await vi.advanceTimersByTimeAsync(IMPORT_CHECK_TIMEOUT_MS / 2)
+    releaseQuickCell!()
+    await vi.advanceTimersByTimeAsync(0)
+    expect(pendingQueries).toHaveLength(2)
+
+    await vi.advanceTimersByTimeAsync(IMPORT_CHECK_TIMEOUT_MS / 2)
+
+    // Then @venues#1 is aborted once both v0 and v1 time out, @symbols#1 stays alive
+    // for staggered peer b, and queued v2 and v3 share one fresh @venues retry
+    expect(abortedQueryIds).toEqual([firstVenues.queryId])
+    const retryVenues = pendingQueries[2]
+    expect(pendingQueries).toHaveLength(3)
+    expect(retryVenues.sql).toBe(venuesQuery)
+
+    // And when @symbols#1 and the @venues retry answer within b, v2, v3's deadlines,
+    // all three receive their declarations and wait for first open
+    firstSymbols.resolve({
+      ...dqlRows(symbolsQuery),
+      columns: [{ name: "symbol", type: "SYMBOL" }],
+      dataset: [["BTC-USD"]],
+    })
+    retryVenues.resolve({
+      ...dqlRows(venuesQuery),
+      columns: [{ name: "venue", type: "SYMBOL" }],
+      dataset: [["NYSE"]],
+    })
+    await planning
+    expect(storedRequests()).toEqual({ [id]: ["u0", "b", "v2", "v3"] })
+    expect(validatedWith.get("SELECT @symbols AS b")).toBe(
+      "@symbols := 'BTC-USD'",
+    )
+    expect(validatedWith.get("SELECT @venues AS v2")).toBe("@venues := 'NYSE'")
+    expect(validatedWith.get("SELECT @venues AS v3")).toBe("@venues := 'NYSE'")
+
+    // And an already-aborted signal rejects immediately without issuing any query
+    const aborted = new AbortController()
+    aborted.abort(new Error("already cancelled"))
+    const check = validateFor({
+      bufferId: id,
+      view: tab.notebookViewState!,
+      candidateIds: [],
+    })
+    await expect(
+      check(cells[0])(cells[0].value, aborted.signal),
+    ).rejects.toThrow("already cancelled")
+    expect(pendingQueries).toHaveLength(3)
+  })
+
+  it("explains validation errors naming an unselected list variable", async () => {
+    // Given an imported notebook with an unselected custom list variable @symbol
+    const id = importedId(7)
+    const sql = "SELECT * FROM trades WHERE symbol = @symbol"
+    const cell = sqlCell("c0", sql, 0)
+    const unselected: ListVariable = {
+      name: "symbol",
+      kind: "list",
+      source: { type: "custom", entries: "'BTC', 'ETH'" },
+      sort: "none",
+      multi: false,
+      includeAll: false,
+      all: { mode: "list" },
+      selected: [],
+    }
+    const quest = {
+      validateQuery: vi.fn().mockResolvedValue({
+        query: sql,
+        error: "Invalid column: @symbol",
+        position: 36,
+      }),
+      queryRaw: vi.fn(),
+      abort: vi.fn(),
+    } as unknown as Client
+
+    // When import validation checks the cell
+    const check = createImportValidateFor(quest)({
+      bufferId: id,
+      view: { cells: [cell], settings: { variables: [unselected] } },
+      candidateIds: ["c0"],
+    })
+    const result = await check(cell)(sql)
+
+    // Then the error directs the user to pick a value in the variables bar
+    expect(result).toMatchObject({
+      error:
+        "Invalid column: @symbol. Pick a value for @symbol in the variables bar.",
+    })
   })
 })
 

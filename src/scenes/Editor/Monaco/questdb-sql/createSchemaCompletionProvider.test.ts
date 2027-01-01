@@ -2,6 +2,7 @@ import { describe, it, expect, afterEach } from "vitest"
 import "./monacoPolyfill"
 import * as monaco from "monaco-editor/esm/vs/editor/editor.api"
 import { createSchemaCompletionProvider } from "./createSchemaCompletionProvider"
+import { registerVariableModel } from "./variableCompletion"
 import type { Table, InformationSchemaColumn } from "../../../../utils"
 import type { languages, IRange, CancellationToken } from "monaco-editor"
 import { CompletionItemKind } from "./types"
@@ -1172,5 +1173,38 @@ describe("createSchemaCompletionProvider", () => {
       expect(validItem).toBeDefined()
       expect(validItem!.insertText).toBe("_valid$name ")
     })
+  })
+
+  describe("variable reference suppression without variables", () => {
+    it.each([
+      "SELECT * FROM @|",
+      "SELECT * FROM @tr|",
+      "SELECT * FROM trades JOIN @|",
+      "INSERT INTO @|",
+      "UPDATE @|",
+      "DECLARE @sub := (SELECT 1) SELECT * FROM @|",
+    ])(
+      "returns no schema suggestions after @ when no variables exist: %s",
+      (input) => {
+        // Given an unregistered main SQL editor model and a zero-variable notebook model
+        const mainEditor = cursorInput(input)
+        const emptyNotebook = cursorInput(input)
+        registerVariableModel(emptyNotebook.model, () => [])
+
+        // When completions are requested at the @ reference
+        const mainResult = provider.provideCompletionItems(
+          mainEditor.model,
+          mainEditor.position,
+        ) as CompletionResult
+        const emptyNotebookResult = provider.provideCompletionItems(
+          emptyNotebook.model,
+          emptyNotebook.position,
+        ) as CompletionResult
+
+        // Then neither model falls through to schema table suggestions
+        expect(getSuggestions(mainResult)).toEqual([])
+        expect(getSuggestions(emptyNotebookResult)).toEqual([])
+      },
+    )
   })
 })

@@ -4,6 +4,8 @@ import styled from "styled-components"
 import { Checkbox, Input, Text } from "../../../../components"
 import type {
   CellInteractions,
+  DeclareEntry,
+  NotebookSettings,
   NotebookVariable,
 } from "../../../../store/notebook"
 import {
@@ -15,6 +17,8 @@ import {
 } from "../CellChart/chartSettingsStyles"
 import { isVariableName } from "../../../../store/notebookFormat"
 import { sameVariableName } from "../variableName"
+import { isReservedClick } from "./interactionsToSave"
+import { referencedDeclareEntries } from "../variables/references"
 import {
   findVariable,
   renderDeclareValidationQuery,
@@ -41,7 +45,7 @@ const Hint = styled(Text)`
 export type InteractionsDraft = {
   interactions?: CellInteractions
   // Variables created in this drawer, by the slot that uses them.
-  created: Partial<Record<VariableSlot, NotebookVariable>>
+  created: Partial<Record<VariableSlot, DeclareEntry>>
 }
 
 const VALUE_SHAPE_ERROR =
@@ -51,6 +55,8 @@ const VALUE_SHAPE_ERROR =
 export const interactionErrors = (
   draft: InteractionsDraft,
   variables: NotebookVariable[],
+  saved?: CellInteractions,
+  settings?: NotebookSettings,
 ): Partial<Record<VariableSlot, string>> | null => {
   const click = draft.interactions?.click
   if (!click) return null
@@ -63,6 +69,8 @@ export const interactionErrors = (
     return {
       click: "Letters, digits and _, starting with a letter or _ (at most 64).",
     }
+  if (isReservedClick(click, created ? undefined : saved, settings))
+    return { click: `@${name} is declared by the time range.` }
   if (!created) return null
   if (variables.some((v) => sameVariableName(v.name, name)))
     return { click: `@${name} already exists: pick it from the list.` }
@@ -74,24 +82,10 @@ export const interactionErrors = (
 }
 
 /** The variable a save adds when the click still uses it. */
-export const newVariablesInUse = (
-  draft: InteractionsDraft,
-): NotebookVariable[] => {
+export const newVariablesInUse = (draft: InteractionsDraft): DeclareEntry[] => {
   const name = draft.interactions?.click?.variable
   const created = draft.created.click
   return name && created ? [{ name, value: created.value.trim() }] : []
-}
-
-/** The notebook's variables with the new ones added; existing ones kept. */
-export const withNewVariables = (
-  variables: NotebookVariable[],
-  created: NotebookVariable[],
-): NotebookVariable[] => {
-  const out = [...variables]
-  for (const c of created)
-    if (!out.some((v) => sameVariableName(v.name, c.name)))
-      out.push({ ...c, valueAuthored: true })
-  return out
 }
 
 const failureText = (e: unknown): string => {
@@ -111,19 +105,23 @@ type ValidateQuery = (
 ) => Promise<{ error: string } | Record<string, unknown>>
 
 /**
- * Asks the server whether the new variables declare cleanly after the
- * notebook's: every SELECT of the notebook carries them. Errors by slot.
+ * Asks the server whether the new variable declares cleanly after the ones it
+ * reads, out of those the cell is sent with. The others do not concern it: one
+ * can be broken, or too long for the request. Errors by slot.
  */
 export const serverInteractionErrors = async (
   draft: InteractionsDraft,
-  variables: NotebookVariable[],
+  entries: DeclareEntry[],
   validateQuery: ValidateQuery,
 ): Promise<Partial<Record<VariableSlot, string>> | null> => {
   const [created] = newVariablesInUse(draft)
   if (!created) return null
   try {
     const result = await validateQuery(
-      renderDeclareValidationQuery([...variables, created]),
+      renderDeclareValidationQuery([
+        ...referencedDeclareEntries(created.value, entries),
+        created,
+      ]),
     )
     return "error" in result && typeof result.error === "string"
       ? { click: result.error }
@@ -133,12 +131,19 @@ export const serverInteractionErrors = async (
   }
 }
 
+const describeHeldValues = (variable: NotebookVariable): string =>
+  variable.kind !== "list"
+    ? variable.value
+    : variable.selected === "all"
+      ? "All"
+      : variable.selected.map((option) => option.label).join(", ")
+
 type VariableFieldProps = {
   draft: InteractionsDraft
   variables: NotebookVariable[]
   error?: string
   onPick: (name: string) => void
-  onCreate: (created: NotebookVariable) => void
+  onCreate: (created: DeclareEntry) => void
 }
 
 const VariableField: React.FC<VariableFieldProps> = ({
@@ -148,9 +153,14 @@ const VariableField: React.FC<VariableFieldProps> = ({
   onPick,
   onCreate,
 }) => {
+  // A variable of the notebook comes before a shared one of its name, which
+  // cells do not read.
+  const offered = variables.filter(
+    (variable) => variable === findVariable(variables, variable.name),
+  )
   const created = draft.created.click
   const name = draft.interactions?.click?.variable ?? ""
-  const declared = findVariable(variables, name)
+  const declared = findVariable(offered, name)
   const undeclared = !created && name !== "" && !declared
   return (
     <SettingsFields>
@@ -166,10 +176,10 @@ const VariableField: React.FC<VariableFieldProps> = ({
             else onPick(next)
           }}
           options={[
-            ...variables.map((v) => ({
+            ...offered.map((v) => ({
               label: `@${v.name}`,
               value: v.name,
-              description: v.value,
+              description: describeHeldValues(v),
             })),
             ...(undeclared
               ? [

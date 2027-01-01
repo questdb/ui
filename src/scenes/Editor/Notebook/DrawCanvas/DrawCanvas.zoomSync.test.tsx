@@ -21,10 +21,13 @@ vi.mock("../NotebookProvider", () => ({
   useNotebookSettings: () => ({
     chartSync: { crosshair: "off", zoom: true },
   }),
+  useNotebookVariablesState: () => undefined,
   useNotebookActions: () => ({
     setVariableValues: () => undefined,
     updateSettings: () => undefined,
     getVariables: () => [],
+    declareVariables: () => undefined,
+    getCellDeclareEntries: () => [],
   }),
 }))
 vi.mock("../../../../modules/ConsoleEventTracker", () => ({
@@ -95,7 +98,17 @@ const fb = { bufferId: 909, cellId: "fb" }
 const percent = (instance: EChartsType) =>
   primaryXControls(instance)[0]?.getPercentRange()?.map(Math.round)
 
-const mount = async () => {
+const zoomTo = (instance: EChartsType, start: number, end: number) =>
+  act(() => {
+    instance.dispatchAction({
+      type: "dataZoom",
+      dataZoomIndex: primaryXControls(instance)[0].componentIndex,
+      start,
+      end,
+    })
+  })
+
+const draw = async (time: Pick<NotebookCell, "timeRange" | "timeShift">) => {
   setChartSize()
   setChartSync(909, { crosshair: "off", zoom: true })
   const { container } = renderComponent(
@@ -111,7 +124,7 @@ const mount = async () => {
       </div>
       <div style={{ height: 400 }}>
         <DrawCanvas
-          cell={cell("fb", "b_metric")}
+          cell={{ ...cell("fb", "b_metric"), ...time }}
           isFocused={false}
           refreshIntervalMs={undefined}
           onSettingsChange={noop}
@@ -129,16 +142,14 @@ const mount = async () => {
     for (const i of instances()) expect(primaryXControls(i)).not.toHaveLength(0)
   })
   const [a, b] = instances()
+  return { a, b }
+}
+
+const mount = async () => {
+  const { a, b } = await draw({})
   // The user zooms chart A (a non-silent dataZoom on its primary x control,
   // as the slider/wheel produce); chart sync carries the window to chart B.
-  act(() => {
-    a.dispatchAction({
-      type: "dataZoom",
-      dataZoomIndex: primaryXControls(a)[0].componentIndex,
-      start: 20,
-      end: 60,
-    })
-  })
+  zoomTo(a, 20, 60)
   await waitFor(() => {
     expect(percent(a)).toEqual([20, 60])
     expect(percent(b)).toEqual([20, 60])
@@ -170,6 +181,27 @@ it("resets linked peers when the user resets zoom", async () => {
     expect(percent(a)).toEqual([0, 100])
     expect(percent(b)).toEqual([0, 100])
     expect(chartZoomed(fb)).toBe(false)
+  } finally {
+    clearNotebookChartZooms(909)
+  }
+})
+
+it.each([
+  { timeShift: "-1d" },
+  { timeRange: { from: "now-2d", to: "now-1d" } },
+])("zooms a cell with a time of its own alone: %j", async (time) => {
+  try {
+    const { a, b } = await draw(time)
+    zoomTo(a, 20, 60)
+    expect(percent(b)).toEqual([0, 100])
+
+    zoomTo(b, 10, 30)
+    expect(percent(a)).toEqual([20, 60])
+    expect(percent(b)).toEqual([10, 30])
+
+    act(() => resetChartZoom(fb))
+    expect(percent(a)).toEqual([20, 60])
+    expect(percent(b)).toEqual([0, 100])
   } finally {
     clearNotebookChartZooms(909)
   }

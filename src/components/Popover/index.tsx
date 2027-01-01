@@ -48,6 +48,7 @@ type Props = {
   title?: string
   open?: PopoverProps["open"]
   onOpenChange?: (isOpen: boolean) => void
+  onEscapeKeyDown?: RadixPopover.PopoverContentProps["onEscapeKeyDown"]
   align?: Align
 }
 
@@ -59,6 +60,7 @@ export const Popover = ({
   title,
   open,
   onOpenChange,
+  onEscapeKeyDown,
   align,
 }: Props) => (
   <RadixPopover.Root onOpenChange={onOpenChange} open={open}>
@@ -69,6 +71,7 @@ export const Popover = ({
         align={align}
         sideOffset={8}
         collisionPadding={8}
+        onEscapeKeyDown={onEscapeKeyDown}
       >
         {(title || withCloseButton) && (
           <Header>

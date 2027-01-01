@@ -1,8 +1,9 @@
-import React, { type Ref, useMemo, useState } from "react"
+import React, { type Ref, useMemo, useRef, useState } from "react"
 import { flushSync } from "react-dom"
 import styled, { css } from "styled-components"
 import { ChevronUp, ChevronDown, Reset } from "../../../../components/icons"
 import {
+  ClockIcon,
   DotsThreeVerticalIcon,
   CornersOutIcon,
   CornersInIcon,
@@ -54,6 +55,8 @@ import {
 import { CELL_SHORTCUT_LABELS } from "../cellEditing/cellShortcut"
 import { useCopiedCells } from "../cellEditing/copiedCellsStore"
 import { useCellEditActions } from "../cellEditing/useCellEditActions"
+import { describeCellTime, hasCellTime } from "../variables/cellTime"
+import { TIME_PRESETS } from "../../TimeRangePicker/presets"
 
 const ToolbarWrapper = styled.div<{
   $inline?: boolean
@@ -112,6 +115,12 @@ const ChartRefreshDetails = styled.div`
   }
 `
 
+// Two dates wrap instead of widening the menu.
+const CellTimeSummary = styled.span`
+  display: block;
+  max-width: 24rem;
+`
+
 type Props = {
   cellId: string
   cell: NotebookCell
@@ -125,6 +134,7 @@ type Props = {
   toolbarTier?: CellToolbarTier
   paneLayout?: CellPaneLayout
   chartZoomed?: boolean
+  onOpenTimeRange?: () => void
   chartFreshnessRef?: Ref<HTMLDivElement>
 }
 
@@ -141,6 +151,7 @@ export const CellToolbar: React.FC<Props> = ({
   toolbarTier,
   paneLayout,
   chartZoomed = false,
+  onOpenTimeRange,
   chartFreshnessRef,
 }) => {
   const { moveCellUp, moveCellDown, setMaximizedCellId, setCellRefresh } =
@@ -163,11 +174,15 @@ export const CellToolbar: React.FC<Props> = ({
   const hasResultGrid = useMemo(() => hasActiveResultGrid(cell), [cell])
   const resultOnly = paneLayout === "result"
   const autoRefresh = resolveAutoRefresh(cell.autoRefresh, autoRefreshDefault)
+  const timeSummary = describeCellTime(cell, TIME_PRESETS)
   // A write cell never ticks, so the menu must not offer an interval the
   // engine would ignore — same gate the inline selector applies.
   const autoRefreshBlocked = useCellFetchSelector(cellId, selectWriteBlocked)
   const copiedCells = useCopiedCells()
   const [menuOpen, setMenuOpen] = useState(false)
+  // The menu refocuses its trigger as it closes; a popover opened before that
+  // reads the focus move as an outside interaction. Open it from the close hook.
+  const openTimeRangeOnCloseRef = useRef(false)
   const [refreshMenuOpen, setRefreshMenuOpen] = useState(false)
   const moreActionsTooltip = useTriggerTooltip()
   const {
@@ -308,6 +323,21 @@ export const CellToolbar: React.FC<Props> = ({
           </CellIconButton>
         </Tooltip>
       )}
+      {isMaximized &&
+        !preview &&
+        !isMarkdown &&
+        onOpenTimeRange &&
+        !hasCellTime(cell) && (
+          <CellIconButton
+            label="Cell time range"
+            tooltip="Cell time range"
+            variant="ghost"
+            dataHook="cell-time-range-button"
+            onClick={onOpenTimeRange}
+          >
+            <ClockIcon size={20} />
+          </CellIconButton>
+        )}
       {!preview && showInlineCopy && <CopyCellButton cellId={cellId} />}
       <Tooltip content={isMaximized ? "Restore" : "Maximize"}>
         <CellIconButton
@@ -335,7 +365,15 @@ export const CellToolbar: React.FC<Props> = ({
             <DropdownMenu.Content
               align="end"
               sideOffset={4}
-              onCloseAutoFocus={keepFocusInAnotherCell(cellId)}
+              onCloseAutoFocus={(event) => {
+                if (!openTimeRangeOnCloseRef.current) {
+                  keepFocusInAnotherCell(cellId)(event)
+                  return
+                }
+                openTimeRangeOnCloseRef.current = false
+                event.preventDefault()
+                onOpenTimeRange?.()
+              }}
             >
               {showViewTable &&
                 (isNoneView ? (
@@ -445,6 +483,22 @@ export const CellToolbar: React.FC<Props> = ({
                   icon={<GearIcon size={16} />}
                 >
                   Grid settings
+                </DropdownMenu.Item>
+              )}
+              {!isMarkdown && onOpenTimeRange && (
+                <DropdownMenu.Item
+                  onSelect={() => {
+                    openTimeRangeOnCloseRef.current = true
+                  }}
+                  icon={<ClockIcon size={16} />}
+                  subtitle={
+                    timeSummary && (
+                      <CellTimeSummary>{timeSummary}</CellTimeSummary>
+                    )
+                  }
+                  data-hook="cell-time-range-item"
+                >
+                  Cell time range
                 </DropdownMenu.Item>
               )}
 

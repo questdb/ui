@@ -1,91 +1,46 @@
-import { parse, tokenize } from "@questdb/sql-parser"
-import type { CstNode, IToken } from "@chevrotain/types"
-import type { NotebookVariable } from "../../../store/notebook"
+import { tokenize } from "@questdb/sql-parser"
+import type { DeclareEntry, NotebookVariable } from "../../../store/notebook"
 import type { Client } from "../../../utils/questdb/client"
-import { maskParserBlockComments } from "../../../utils/parserSql"
+import {
+  getParserQuoteAtCursor,
+  maskParserBlockComments,
+} from "../../../utils/parserSql"
 
+import { extractLeadingDeclare } from "./declareClause"
 import { isValidVariableName, sameVariableName } from "./variableName"
+import {
+  createUrlFit,
+  mentionedNames,
+  shadowDeclaration,
+  type Declaration,
+} from "./variables/declareEntries"
+import {
+  findVariableReferences,
+  resolveStatementBindings,
+} from "./variables/references"
+import { isTimeVariableName, TIME_RANGE_REQUIRED } from "./variables/timeRange"
 
 export { isValidVariableName }
+export { affectedVariables } from "./variables/variableChanges"
 
-const isVariableLike = (value: unknown): value is NotebookVariable => {
-  if (!value || typeof value !== "object") return false
-  const candidate = value as { name?: unknown; value?: unknown }
-  return (
-    typeof candidate.name === "string" && typeof candidate.value === "string"
-  )
-}
-
-export const normalizeVariables = (raw: unknown): NotebookVariable[] => {
-  if (Array.isArray(raw)) {
-    return raw.flatMap((v) =>
-      isVariableLike(v)
-        ? [
-            {
-              name: v.name,
-              value: v.value,
-              ...(v.valueAuthored === true && { valueAuthored: true as const }),
-            },
-          ]
-        : [],
-    )
-  }
-  if (raw && typeof raw === "object") {
-    return Object.entries(raw).flatMap(([name, value]) =>
-      typeof value === "string" ? [{ name, value }] : [],
-    )
-  }
-  return []
-}
-
-export const findVariable = (
-  variables: NotebookVariable[] | undefined,
+export const findVariable = <T extends { name: string }>(
+  variables: readonly T[] | undefined,
   name: string | undefined,
-): NotebookVariable | undefined => {
-  if (name === undefined) return undefined
-  const entries = Array.isArray(variables)
-    ? variables
-    : normalizeVariables(variables)
-  return entries.find((v) => sameVariableName(v.name, name))
-}
+): T | undefined =>
+  name === undefined
+    ? undefined
+    : variables?.find((v) => sameVariableName(v.name, name))
 
 export const stripLeadingAt = (raw: string): string =>
   raw.startsWith("@") ? raw.slice(1) : raw
-
-const sqlVariableNames = (sql: string): string[] =>
-  tokenize(maskParserBlockComments(sql)).tokens.flatMap((token) =>
-    token.tokenType.name === "VariableReference"
-      ? [stripLeadingAt(token.image).toLowerCase()]
-      : [],
-  )
 
 /** Matches complete SQL variable tokens, not prefixes, comments or literals. */
 export const usesVariables = (
   sql: string,
   names: ReadonlySet<string>,
-): boolean => sqlVariableNames(sql).some((name) => names.has(name))
+): boolean => [...findVariableReferences(sql)].some((name) => names.has(name))
 
-/** Includes values derived (transitively) from the changed variables. */
-export const affectedVariables = (
-  changed: readonly string[],
-  variables: readonly NotebookVariable[] | undefined,
-): ReadonlySet<string> => {
-  const dependents = new Map<string, string[]>()
-  for (const variable of variables ?? []) {
-    for (const dependency of sqlVariableNames(variable.value)) {
-      const names = dependents.get(dependency) ?? []
-      names.push(variable.name.toLowerCase())
-      dependents.set(dependency, names)
-    }
-  }
-  const affected = new Set(changed.map((name) => name.toLowerCase()))
-  // Set iteration visits names added along the way and terminates on cycles.
-  for (const name of affected)
-    for (const dependent of dependents.get(name) ?? []) affected.add(dependent)
-  return affected
-}
-
-export const renderDeclareBlock = (variables: NotebookVariable[]): string => {
+export const renderDeclareBlock = (variables: DeclareEntry[]): string => {
   const valid = variables.filter(({ name }) => isValidVariableName(name))
   if (valid.length === 0) return ""
   const lines = valid.map(({ name, value }) => `  @${name} := ${value}`)
@@ -93,103 +48,16 @@ export const renderDeclareBlock = (variables: NotebookVariable[]): string => {
 }
 
 export const renderDeclareValidationQuery = (
-  variables: NotebookVariable[],
+  variables: DeclareEntry[],
 ): string => {
   const block = renderDeclareBlock(variables)
   return block ? `${block}\nSELECT 1` : "SELECT 1"
 }
 
-const isToken = (n: CstNode | IToken): n is IToken =>
-  (n as IToken).image !== undefined
-
-const findFirstNode = (root: CstNode, name: string): CstNode | null => {
-  if (root.name === name) return root
-  const children = root.children
-  for (const key of Object.keys(children)) {
-    for (const child of children[key]) {
-      if (isToken(child)) continue
-      const found = findFirstNode(child, name)
-      if (found) return found
-    }
-  }
-  return null
-}
-
-const subtreeRange = (node: CstNode): { start: number; end: number } | null => {
-  let start = Infinity
-  let end = -1
-  const visit = (n: CstNode): void => {
-    for (const key of Object.keys(n.children)) {
-      for (const child of n.children[key]) {
-        if (isToken(child)) {
-          if (child.startOffset < start) start = child.startOffset
-          const ce = child.endOffset ?? child.startOffset
-          if (ce > end) end = ce
-        } else {
-          visit(child)
-        }
-      }
-    }
-  }
-  visit(node)
-  return end < 0 ? null : { start, end }
-}
-
-type UserDeclareAssignment = {
-  name: string
-  originalText: string
-  nameOffset: number
-}
-
-type LeadingDeclareInfo = {
-  assignments: UserDeclareAssignment[]
-  hasInvalidAssignment: boolean
-}
-
-const extractLeadingDeclare = (text: string): LeadingDeclareInfo | null => {
-  const { cst } = parse(maskParserBlockComments(text))
-  if (!cst) return null
-
-  const decl = findFirstNode(cst, "declareClause")
-  if (!decl) return null
-
-  if (!subtreeRange(decl)) return null
-
-  const assignments: UserDeclareAssignment[] = []
-  let hasInvalidAssignment = false
-  const rawAssignments = decl.children.declareAssignment ?? []
-  for (const a of rawAssignments) {
-    if (isToken(a)) continue
-    const aRange = subtreeRange(a)
-    if (!aRange) {
-      hasInvalidAssignment = true
-      continue
-    }
-    const nameTok = a.children.VariableReference?.[0] as IToken | undefined
-    const exprNode = a.children.expression?.[0] as CstNode | undefined
-    const hasColonEquals = Boolean(a.children.ColonEquals)
-    if (!nameTok || !exprNode || !hasColonEquals) {
-      hasInvalidAssignment = true
-      continue
-    }
-    const name = nameTok.image.slice(1)
-    if (!isValidVariableName(name)) {
-      hasInvalidAssignment = true
-      continue
-    }
-    assignments.push({
-      name,
-      nameOffset: nameTok.startOffset,
-      originalText: text.slice(aRange.start, aRange.end + 1),
-    })
-  }
-  return { assignments, hasInvalidAssignment }
-}
-
-export const parseDeclareBlock = (text: string): NotebookVariable[] => {
+export const parseDeclareBlock = (text: string): DeclareEntry[] => {
   const info = extractLeadingDeclare(text)
   if (!info) return []
-  const out: NotebookVariable[] = []
+  const out: DeclareEntry[] = []
   for (const a of info.assignments) {
     // Strip leading OVERRIDABLE for the map-style consumer (popover etc.).
     const eqIdx = a.originalText.indexOf(":=")
@@ -199,51 +67,15 @@ export const parseDeclareBlock = (text: string): NotebookVariable[] => {
   return out
 }
 
-// A top-level declaration replaces the global of that name from its assignment
-// onward. A global used in an earlier declaration still contributes to the key.
-const statementVariableNames = (sql: string): string[] => {
-  const { tokens } = tokenize(maskParserBlockComments(sql))
-  let start = 0
-  if (tokens[0]?.tokenType.name === "Explain") {
-    // EXPLAIN optionally puts (FORMAT TEXT|JSON) before the statement.
-    start =
-      tokens[1]?.tokenType.name === "LParen"
-        ? tokens.findIndex((token) => token.tokenType.name === "RParen") + 1
-        : 1
-  }
-  const localOffsets = new Map<string, number>()
-  if (tokens[start]?.tokenType.name === "Declare") {
-    for (const { name, nameOffset } of extractLeadingDeclare(sql)
-      ?.assignments ?? []) {
-      const key = name.toLowerCase()
-      if (!localOffsets.has(key)) localOffsets.set(key, nameOffset)
-    }
-  }
-  return tokens.flatMap((token) => {
-    if (token.tokenType.name !== "VariableReference") return []
-    const name = stripLeadingAt(token.image).toLowerCase()
-    return token.startOffset < (localOffsets.get(name) ?? Infinity)
-      ? [name]
-      : []
-  })
-}
-
 const bindingFromVariables = (
   sql: string,
-  variables: readonly NotebookVariable[],
+  variables: readonly DeclareEntry[],
 ): string => {
-  const needed = new Set(statementVariableNames(sql))
-  const reads: Array<[string, string | null]> = []
-  // Each assignment reads earlier globals, even when a later declaration
-  // replaces one of its dependencies.
-  for (let i = variables.length - 1; needed.size && i >= 0; i--) {
-    const { name, value } = variables[i]
-    const key = name.toLowerCase()
-    if (!needed.delete(key)) continue
-    reads.push([key, value.trim()])
-    for (const dependency of sqlVariableNames(value)) needed.add(dependency)
-  }
-  for (const missing of needed) reads.push([missing, null])
+  const { entries, missing } = resolveStatementBindings(sql, variables)
+  const reads: Array<[string, string | null]> = entries.map(
+    ({ name, value }) => [name.toLowerCase(), value.trim()],
+  )
+  for (const name of missing) reads.push([name, null])
   return JSON.stringify(reads.sort(([a], [b]) => a.localeCompare(b)))
 }
 
@@ -251,7 +83,7 @@ const bindingFromVariables = (
 // assignment boundaries without parsing their expressions: the server accepts
 // expressions outside the editor grammar. Token offsets preserve quoted text
 // and comments, including text that looks like another assignment.
-const variablesFromParameter = (parameter: string): NotebookVariable[] => {
+const variablesFromParameter = (parameter: string): DeclareEntry[] => {
   const { tokens } = tokenize(maskParserBlockComments(parameter))
   const starts: Array<{ name: string; start: number; valueStart: number }> = []
   let depth = 0
@@ -283,61 +115,72 @@ const variablesFromParameter = (parameter: string): NotebookVariable[] => {
   })
 }
 
-export const bindingKey = (sql: string, effectiveSql: string): string => {
-  if (effectiveSql === sql) return bindingFromVariables(sql, [])
+// Inverse of effectiveQueryOf. An empty parameter means the statement ran
+// without bindings. Older snapshots can instead have one merged DECLARE.
+export const savedVariablesParameter = (
+  sql: string,
+  effectiveSql?: string,
+): string | undefined => {
+  if (effectiveSql === sql) return ""
   const suffix = "\n" + sql
-  // The server-parameter representation preserves the entire original SQL.
-  // Older snapshots instead have one merged DECLARE inside the statement.
+  return effectiveSql?.startsWith("DECLARE ") && effectiveSql.endsWith(suffix)
+    ? effectiveSql.slice("DECLARE ".length, -suffix.length)
+    : undefined
+}
+
+export const bindingKey = (sql: string, effectiveSql: string): string => {
+  const parameter = savedVariablesParameter(sql, effectiveSql)
   const variables =
-    effectiveSql.startsWith("DECLARE ") && effectiveSql.endsWith(suffix)
-      ? variablesFromParameter(
-          effectiveSql.slice("DECLARE ".length, -suffix.length),
-        )
-      : parseDeclareBlock(effectiveSql)
+    parameter === undefined
+      ? parseDeclareBlock(effectiveSql)
+      : parameter
+        ? variablesFromParameter(parameter)
+        : []
   return bindingFromVariables(sql, variables)
 }
 
 const BINDING_CACHE_MAX = 2000
 
 /**
- * Cached binding keys: the values a statement reads with the given
- * variables, and the values a result was read with.
+ * Cached binding keys: the values a statement reads with the given entries,
+ * and the values a result was read with.
  */
 export const createBindingKeys = () => {
-  const read = new Map<string, string>()
-  const current = new Map<string, string>()
-  let currentFor: readonly NotebookVariable[] | undefined
-  let validVariables: NotebookVariable[] = []
-  const of = (sql: string, effectiveSql: string): string => {
-    const cacheKey = `${sql}\u0000${effectiveSql}`
-    let key = read.get(cacheKey)
+  const cache = new Map<string, string>()
+  const cached = (
+    kind: "current" | "read",
+    sql: string,
+    values: string,
+    compute: () => string,
+  ): string => {
+    const cacheKey = `${kind}\u0000${sql}\u0000${values}`
+    let key = cache.get(cacheKey)
     if (key === undefined) {
-      if (read.size >= BINDING_CACHE_MAX) read.clear()
-      key = bindingKey(sql, effectiveSql)
-      read.set(cacheKey, key)
+      if (cache.size >= BINDING_CACHE_MAX) cache.clear()
+      key = compute()
+      cache.set(cacheKey, key)
     }
     return key
   }
   return {
-    of,
+    of: (sql: string, effectiveSql: string): string =>
+      cached("read", sql, effectiveSql, () => bindingKey(sql, effectiveSql)),
+    // A cell's entries are rebuilt on every read, so the cache is keyed by
+    // their text and not by the list.
     current: (
       sql: string,
-      variables: readonly NotebookVariable[] | undefined,
-    ): string => {
-      if (variables !== currentFor) {
-        current.clear()
-        currentFor = variables
-        validVariables = normalizeVariables(variables).filter(({ name }) =>
-          isValidVariableName(name),
-        )
-      }
-      let key = current.get(sql)
-      if (key === undefined) {
-        key = bindingFromVariables(sql, validVariables)
-        current.set(sql, key)
-      }
-      return key
-    },
+      entries: readonly DeclareEntry[] | undefined,
+    ): string =>
+      cached(
+        "current",
+        sql,
+        renderVariablesParameter(entries)?.text ?? "",
+        () =>
+          bindingFromVariables(
+            sql,
+            (entries ?? []).filter(({ name }) => isValidVariableName(name)),
+          ),
+      ),
   }
 }
 
@@ -348,7 +191,7 @@ export type VariableShapeError =
   | { kind: "value"; expected: string; actual: string }
 
 export const validateVariableShape = (
-  variable: NotebookVariable,
+  variable: DeclareEntry,
 ): VariableShapeError | null => {
   if (!isValidVariableName(variable.name)) return { kind: "parse" }
   const block = renderDeclareBlock([variable])
@@ -385,11 +228,11 @@ export type VariablesParameter = {
 const ASSIGNMENT_SEPARATOR = "\n, "
 
 export const renderVariablesParameter = (
-  globals: unknown,
+  entries: readonly DeclareEntry[] | undefined,
 ): VariablesParameter | undefined => {
   let text = ""
   const assignments: VariablesParameter["assignments"] = []
-  for (const { name, value } of normalizeVariables(globals)) {
+  for (const { name, value } of entries ?? []) {
     if (!isValidVariableName(name)) continue
     if (assignments.length > 0) text += ASSIGNMENT_SEPARATOR
     const start = text.length
@@ -398,6 +241,105 @@ export const renderVariablesParameter = (
   }
   return assignments.length > 0 ? { text, assignments } : undefined
 }
+
+// Whether a value ends where its assignment does. An open quote, bracket or
+// comment, or a comma outside brackets, reaches into the next assignment. Any
+// other error in a value is the server's to find: it accepts expressions that
+// the editor's parser does not.
+const isClosedValue = (value: string): boolean => {
+  if (getParserQuoteAtCursor(value, value.length)) return false
+  const { tokens } = tokenize(maskParserBlockComments(`${value}\n;`))
+  let depth = 0
+  const end = tokens.findIndex(({ image }) => {
+    if (image === "(" || image === "[") depth++
+    if (image === ")" || image === "]") depth--
+    return depth < 0 || (depth === 0 && [",", ";", ":="].includes(image))
+  })
+  return end > 0 && end === tokens.length - 1
+}
+
+// The entries a request carries, in declaration order: the one rule for a run,
+// a check, a download and the query of a list. Those the statement reads,
+// itself or through another variable, always go. The others go too, while the
+// URL has room for them: a variable replaces the default of an OVERRIDABLE
+// parameter of a view, and the statement does not tell what its views read.
+//
+// One that the statement does not read must not make it fail. The server
+// refuses a variable that reads an undeclared one, so it goes with all its
+// inputs or not at all. The time range and a name that the statement declares
+// itself never go this way.
+export const requestEntries = (
+  sql: string,
+  entries: readonly Declaration[],
+): DeclareEntry[] => {
+  const {
+    entries: read,
+    roots,
+    available,
+  } = resolveStatementBindings(sql, entries)
+  if (read.length === available.length) return read
+
+  const mentioned = mentionedNames(sql)
+  const fitsUrl = createUrlFit(sql)
+  const fits = (kept: Declaration[]) =>
+    fitsUrl(renderVariablesParameter(kept)?.text ?? "")
+  const canAdd = (entry: Declaration): boolean => {
+    const name = entry.name.toLowerCase()
+    return (
+      !entry.isRefused &&
+      isValidVariableName(entry.name) &&
+      !isTimeVariableName(name) &&
+      (roots.has(name) || !mentioned.has(name)) &&
+      fits([entry]) &&
+      isClosedValue(entry.value)
+    )
+  }
+
+  let sent = new Set(read)
+  // The latest binding of each name. An assignment sees only earlier ones.
+  const bound = new Map<string, Declaration>()
+  // What each entry adds to the request: itself and its inputs, without those
+  // the statement reads. One that cannot go has none.
+  const additions = new Map<Declaration, Declaration[]>()
+  for (const entry of available) {
+    if (sent.has(entry)) additions.set(entry, [])
+    else if (canAdd(entry)) {
+      const inputs = [...findVariableReferences(entry.value)].map((name) => {
+        const input = bound.get(name)
+        return input && additions.get(input)
+      })
+      if (!inputs.includes(undefined))
+        additions.set(entry, [
+          ...new Set([...inputs.flatMap((input) => input ?? []), entry]),
+        ])
+    }
+    bound.set(entry.name.toLowerCase(), entry)
+  }
+
+  for (const entry of bound.values()) {
+    if (entry.privateInput) continue
+    const next = new Set([...sent, ...(additions.get(entry) ?? [])])
+    if (
+      next.size > sent.size &&
+      fits(available.filter((candidate) => next.has(candidate)))
+    )
+      sent = next
+  }
+  const kept = available.filter((entry) => sent.has(entry))
+  const reserved = [...mentioned, ...available.map(({ name }) => name)]
+  for (const [key, latest] of bound) {
+    if (sent.has(latest)) continue
+    while (kept.some(({ name }) => name.toLowerCase() === key))
+      shadowDeclaration(kept, key, reserved)
+  }
+  return kept
+}
+
+export const variablesParameterFor = (
+  sql: string,
+  entries: DeclareEntry[] | undefined,
+): VariablesParameter | undefined =>
+  renderVariablesParameter(entries && requestEntries(sql, entries))
 
 // The text a statement runs as, which tells apart the results of one
 // statement run with other variable values.
@@ -432,13 +374,80 @@ export const mapVariablesError = <T extends ServerError>(
   } as T
 }
 
+const VARIABLE_CHAR_RE = /[a-zA-Z0-9\u0080-\uFFFF_]/
+
+const errorMentionsVariable = (error: string, name: string): boolean => {
+  const haystack = error.toLowerCase()
+  const needle = `@${name.toLowerCase()}`
+  let start = 0
+  while ((start = haystack.indexOf(needle, start)) >= 0) {
+    const after = haystack[start + needle.length]
+    if (!after || !VARIABLE_CHAR_RE.test(after)) return true
+    start += needle.length
+  }
+  return false
+}
+
+const awaitingValueHint = (variable: NotebookVariable): string | undefined => {
+  if (
+    variable.kind === "list" &&
+    variable.selected !== "all" &&
+    variable.selected.length === 0
+  ) {
+    return `Pick a value for @${variable.name} in the variables bar.`
+  }
+  if (variable.kind === "text" && variable.value.trim() === "") {
+    return `Enter a value for @${variable.name} in the variables bar.`
+  }
+  return undefined
+}
+
+const missingVariableHint = (
+  missing: ReadonlySet<string>,
+  error: string,
+  definedVariables?: readonly NotebookVariable[],
+): string | undefined => {
+  let timeRangeHint: string | undefined
+  for (const name of missing) {
+    if (!errorMentionsVariable(error, name)) continue
+    const defined = definedVariables?.findLast((variable) =>
+      sameVariableName(variable.name, name),
+    )
+    const hint = defined ? awaitingValueHint(defined) : undefined
+    if (hint) return hint
+    if (isTimeVariableName(name)) timeRangeHint ??= TIME_RANGE_REQUIRED
+  }
+  return timeRangeHint
+}
+
+// Without a time range or a picked value, the server only says that a
+// variable's name is no column.
+export const explainError = <T extends ServerError>(
+  sql: string,
+  entries: readonly DeclareEntry[] | undefined,
+  variables: VariablesParameter | undefined,
+  result: T,
+  definedVariables?: readonly NotebookVariable[],
+): T => {
+  const mapped = mapVariablesError(variables, result)
+  const { missing } = resolveStatementBindings(sql, entries ?? [])
+  const hint = missingVariableHint(missing, mapped.error, definedVariables)
+  if (!hint) return mapped
+  const separator = mapped.error.endsWith(".") ? " " : ". "
+  return { ...mapped, error: `${mapped.error}${separator}${hint}` }
+}
+
 export const createValidateWithGlobals =
   (
     quest: Pick<Client, "validateQuery">,
-    getVariables: () => NotebookVariable[] | undefined,
+    getEntries: () => DeclareEntry[] | undefined,
+    getDefinedVariables?: () => readonly NotebookVariable[] | undefined,
   ) =>
   async (sql: string, signal?: AbortSignal) => {
-    const variables = renderVariablesParameter(getVariables())
+    const entries = getEntries()
+    const variables = variablesParameterFor(sql, entries)
     const result = await quest.validateQuery(sql, signal, variables?.text)
-    return "error" in result ? mapVariablesError(variables, result) : result
+    return "error" in result
+      ? explainError(sql, entries, variables, result, getDefinedVariables?.())
+      : result
   }

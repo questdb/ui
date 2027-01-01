@@ -59,6 +59,23 @@ import { chartSeriesPalette } from "./questdbTheme"
 import { notebookSeriesId, seriesHue } from "./seriesColors"
 import { PARTITION_TYPES, queryCategoryKey } from "./categoryColors"
 import {
+  CANDLE_DOWN,
+  CANDLE_FLAT,
+  CANDLE_UP,
+  VOLUME_BAR_MIN_HEIGHT,
+  VOLUME_BAR_STYLE,
+  VOLUME_SLOT,
+  hasVolumePane,
+  liftPanes,
+  volumeAxisBounds,
+  volumeAxisOf,
+  volumeAxisProblem,
+  volumeColorMap,
+  volumePaneGrids,
+  volumePaneXAxes,
+  withLinkedPanes,
+} from "./volumePane"
+import {
   addReading,
   displayReading,
   exactReading,
@@ -71,7 +88,10 @@ import {
   readingExtent,
   readingOf,
 } from "./preciseReadings"
-import type { Decimal } from "../../../../components/ResultGrid/highlight/comparable"
+import {
+  canonicalInstant,
+  type Decimal,
+} from "../../../../components/ResultGrid/highlight/comparable"
 
 type Dataset = (boolean | string | number | null)[][]
 
@@ -84,6 +104,7 @@ export type ResolvedQuery = {
   type: ChartType
   yColumns: string[]
   ohlc?: { open: string; high: string; low: string; close: string }
+  volume?: string
   // The columns of a heatmap, band, range bar or boxplot, resolved.
   roles?: Record<string, string>
   colorScale?: QueryChart["colorScale"]
@@ -146,6 +167,7 @@ type SeriesContext = {
   xMode: XMode
   clickEnabled?: boolean
   notebook?: boolean
+  single?: boolean // the chart draws one statement
   categoryUnion: string[] | null // set only when overlaying series onto a shared category axis; null for a single positional query
 }
 
@@ -157,10 +179,11 @@ const GRID_BOTTOM_WITH_ZOOM = 86
 const CHART_FONT_SIZE = 12
 const BAR_OVERLAY_OPACITY = 0.45
 const X_AXIS_NAME_GAP = 26
+const PLOT_TOP = 40
 
 const toNumberOrNull = (v: unknown): number | null => {
   if (v === null || v === undefined) return null
-  if (typeof v === "number") return v
+  if (typeof v === "number") return Number.isFinite(v) ? v : null
   if (typeof v === "boolean") return v ? 1 : 0
   const n = Number(v)
   return Number.isFinite(n) ? n : null
@@ -191,8 +214,9 @@ const categoryAxisLabels = (keys: string[], axisLabel: object) =>
 const extractColumnValues = (dataset: Dataset, idx: number): unknown[] =>
   dataset.map((row) => row[idx])
 
+const isStep = (type: ChartType) => type === "stepLine" || type === "stepArea"
+
 const resolveSeriesRenderSpec = (type: ChartType, clickEnabled: boolean) => {
-  const isStep = type === "stepLine" || type === "stepArea"
   const isArea = type === "area" || type === "stepArea"
   const isLineFamily =
     type === "line" ||
@@ -208,7 +232,7 @@ const resolveSeriesRenderSpec = (type: ChartType, clickEnabled: boolean) => {
       : "bar"
   const lineExtras: Record<string, unknown> = {}
   if (isArea) lineExtras.areaStyle = {}
-  if (isStep) lineExtras.step = "end"
+  if (isStep(type)) lineExtras.step = "end"
   // A clickable area needs a shape for ECharts' temporary hover target.
   const restingSymbol = isArea && !clickEnabled ? "none" : LINE_SYMBOL
   // Scatter/bar use `large` for big point/bar sets; lines downsample with LTTB.
@@ -222,6 +246,118 @@ const resolveSeriesRenderSpec = (type: ChartType, clickEnabled: boolean) => {
       ? { large: true, animation: false }
       : { large: true }
   return { seriesType, lineExtras, restingSymbol, perfExtras, isStacked }
+}
+
+const LINE_TYPES: ReadonlySet<ChartType> = new Set([
+  "line",
+  "area",
+  "stepLine",
+  "stepArea",
+])
+
+// Lines over a numeric x span the data edge to edge, as a time axis does. A
+// step area asks for it in its settings: its fill ends at the last value.
+// Scatter and bar keep the rounded padding so edge marks are not clipped, and
+// a single x value keeps it because a zero-width axis draws nothing.
+const fitsValueAxisToData = (queries: ResolvedQuery[]): boolean => {
+  if (!queries.every((q) => LINE_TYPES.has(q.type) && q.type !== "stepArea"))
+    return false
+  const xs = new Set<number>()
+  for (const q of queries) {
+    const xIdx = q.columns.findIndex((c) => c.name === q.xColumn)
+    if (xIdx < 0) continue
+    for (const row of q.dataset) {
+      const x = toNumberOrNull(row[xIdx])
+      if (x !== null) xs.add(x)
+      if (xs.size > 1) return true
+    }
+  }
+  return false
+}
+
+const compareNumbers = (a: number, b: number) => (a < b ? -1 : a > b ? 1 : 0)
+
+// Whether the known x values go down from the first to the last, never up.
+const fallsInX = (values: unknown[]): boolean => {
+  const xs = values.filter((x): x is number => typeof x === "number")
+  return (
+    xs[0] > xs[xs.length - 1] && xs.every((x, i) => i === 0 || xs[i - 1] >= x)
+  )
+}
+
+// Lines and band edges connect points left to right on numeric X, but a line
+// or an area drawn alone joins its rows in their own order: they can be a path.
+// Order the row indexes, not the dataset: clicks must still identify the source
+// rows.
+// A step holds a row's value until the next row, so its direction is part of
+// the data: it runs right to left when its rows fall in x, as bids from the
+// best price down do. Rows without a value in `yIdx` can belong to another
+// series, so the rows with one can also decide it.
+const seriesRows = (
+  q: ResolvedQuery,
+  ctx: SeriesContext,
+  xIdx: number,
+  yIdx?: number,
+  rows = q.dataset.map((_, i) => i),
+) => {
+  if (ctx.xMode !== "value" || (!LINE_TYPES.has(q.type) && q.type !== "band"))
+    return rows
+  if (ctx.single && (q.type === "line" || q.type === "area")) return rows
+  const xOf = (row: number) => toNumberOrNull(q.dataset[row][xIdx])
+  const falling =
+    isStep(q.type) &&
+    yIdx !== undefined &&
+    (fallsInX(rows.map(xOf)) ||
+      fallsInX(
+        rows
+          .filter((row) => toNumberOrNull(q.dataset[row][yIdx]) !== null)
+          .map(xOf),
+      ))
+  // Rows without an x go last in both directions.
+  const placeOf = (row: number) => {
+    const x = xOf(row)
+    return x === null ? Infinity : falling ? -x : x
+  }
+  const sorted = rows.every(
+    (row, i) => i === 0 || placeOf(rows[i - 1]) <= placeOf(row),
+  )
+  return sorted
+    ? rows
+    : rows.sort((a, b) => compareNumbers(placeOf(a), placeOf(b)))
+}
+
+// A point the chart adds to hold a step's last level: it is not a row, so it
+// has no reading to show. ECharts copies the option, so the point says it.
+const isHeldPoint = (point: unknown): boolean =>
+  typeof point === "object" && point !== null && "held" in point
+
+// A step line holds each value until the next point's x, so the last point of
+// every non-null run has zero width. Give it one more interval to hold, in the
+// direction the points run.
+const holdStepRunEnds = (points: unknown[]): unknown[] => {
+  const coordinates = points.map((point) => pointValue(point) as unknown[])
+  const xs = coordinates
+    .map(([x]) => x)
+    .filter((x): x is number => typeof x === "number")
+  let interval = Infinity
+  for (let i = 1; i < xs.length; i++) {
+    const gap = Math.abs(xs[i] - xs[i - 1])
+    if (gap > 0 && gap < interval) interval = gap
+  }
+  if (!Number.isFinite(interval)) return points
+  const hold = fallsInX(xs) ? -interval : interval
+  return points.flatMap((point, i) => {
+    const [x, y] = coordinates[i]
+    const endsRun =
+      typeof x === "number" && y != null && coordinates[i + 1]?.[1] == null
+    if (!endsRun) return [point]
+    const value = [x + hold, y]
+    const held = pickedPoint(value, pickOfItem(point), readingOf(point))
+    return [
+      point,
+      { ...(Array.isArray(held) ? { value } : (held as object)), held: true },
+    ]
+  })
 }
 
 // A clickable point: its value and the rows it was drawn from.
@@ -263,6 +399,7 @@ const drawsPresetMark = (
   queryType: ChartType,
   mode?: XMode,
 ): boolean => {
+  if (isHeldPoint(item)) return false
   const value = pointValue(item)
   switch (seriesType) {
     case "pie":
@@ -410,6 +547,30 @@ type AxisTooltipDatum = {
   marker?: string
   axisValueLabel?: string
 }
+
+// A time tuple still has its original timestamp. A numeric tuple may have
+// rounded its X coordinate, so prefer the reading carried by the mark.
+const sampleX = (
+  { data, value, axisValueLabel }: AxisTooltipDatum,
+  mode: XMode,
+) => {
+  if (mode === "category" || !Array.isArray(value)) return axisValueLabel ?? ""
+  const x: unknown = displayReading(data, value[0], "x")
+  if (mode === "time" && typeof x === "number") {
+    const time = new Date(x)
+    if (Number.isFinite(time.getTime())) return time.toISOString()
+  }
+  return String(x)
+}
+
+// A value without a format, as ECharts' own tooltip writes it: every digit,
+// with thousands separators.
+const plainReading = (value: unknown): string =>
+  typeof value === "number"
+    ? String(value).replace(/^-?\d+/, (whole) =>
+        whole.replace(/\B(?=(?:\d{3})+$)/g, ","),
+      )
+    : formatValue(value, undefined)
 
 // A point's tooltip: each of its values in its own column's format.
 const pointTooltip =
@@ -682,8 +843,14 @@ const alignContinuousStacks = (series: Series[]) => {
     }
     return points
   })
+  // The shared slots run right to left when a step does and none runs the
+  // other way.
+  const xs = series.map(({ data }) => (data as unknown[]).map(xOf))
+  const falling =
+    xs.some(fallsInX) && !xs.some((values) => fallsInX([...values].reverse()))
   const axis = [...counts.keys()].sort((a, b) => {
-    if (typeof a === "number" && typeof b === "number") return a - b
+    if (typeof a === "number" && typeof b === "number")
+      return falling ? b - a : a - b
     const left = String(a)
     const right = String(b)
     return left < right ? -1 : left > right ? 1 : 0
@@ -780,7 +947,11 @@ const buildCartesianSeries = (
   return out
 }
 
-const cartesianSeriesOf = (q: ResolvedQuery, ctx: SeriesContext): Series[] => {
+const cartesianSeriesOf = (
+  q: ResolvedQuery,
+  ctx: SeriesContext,
+  sharedRows?: number[],
+): Series[] => {
   const { seriesType, lineExtras, restingSymbol, perfExtras, isStacked } =
     resolveSeriesRenderSpec(q.type, ctx.clickEnabled === true)
   const scatter = scatterEncoding(q, ctx.notebook)
@@ -815,6 +986,7 @@ const cartesianSeriesOf = (q: ResolvedQuery, ctx: SeriesContext): Series[] => {
       if (start !== 0 || end !== rows.length) rows = rows.slice(start, end)
     }
     const keepReading = ctx.notebook
+    const holds = ctx.xMode === "value" && q.type === "stepLine"
     const toPoint = (i: number) => {
       const row = q.dataset[i]
       const y = toNumberOrNull(row[yIdx])
@@ -879,7 +1051,9 @@ const cartesianSeriesOf = (q: ResolvedQuery, ctx: SeriesContext): Series[] => {
           toPoint,
           isPercentStack(q) ? combineShare : undefined,
         )
-      : rows.map(toPoint)
+      : holds
+        ? holdStepRunEnds(rows.map(toPoint))
+        : rows.map(toPoint)
   }
   const stack = isStacked ? `stack-${q.index}` : undefined
   const out: Series[] = []
@@ -890,8 +1064,8 @@ const cartesianSeriesOf = (q: ResolvedQuery, ctx: SeriesContext): Series[] => {
   if (partIdx !== undefined) {
     // Long → wide pivot: each distinct partition value → its own series.
     const groups = new Map<string, Map<string, number[]>>()
-    q.dataset.forEach((row, rowIndex) => {
-      const partVal = plotCategory(row[partIdx], ctx)
+    for (const rowIndex of sharedRows ?? q.dataset.keys()) {
+      const partVal = plotCategory(q.dataset[rowIndex][partIdx], ctx)
       let metricMap = groups.get(partVal)
       if (!metricMap) {
         metricMap = new Map()
@@ -907,7 +1081,7 @@ const cartesianSeriesOf = (q: ResolvedQuery, ctx: SeriesContext): Series[] => {
         }
         rows.push(rowIndex)
       }
-    })
+    }
     const sortedKeys = [...groups.keys()]
       .sort(ctx.notebook ? compareCategoryKeys : undefined)
       .slice(0, MAX_PARTITION_SERIES)
@@ -918,7 +1092,10 @@ const cartesianSeriesOf = (q: ResolvedQuery, ctx: SeriesContext): Series[] => {
       for (const [yName, rows] of metricMap) {
         const yIdx = idx.get(yName)
         if (yIdx === undefined) continue
-        const data = pointsFor(rows, yIdx)
+        // Band partitions already follow the fill. Otherwise order just the
+        // visible partitions, after the series cap.
+        const order = sharedRows ? rows : seriesRows(q, ctx, xIdx, yIdx, rows)
+        const data = pointsFor(order, yIdx)
         out.push({
           name: metrics.length > 1 ? `${label} · ${yName}` : label,
           ...(ctx.notebook && {
@@ -955,10 +1132,8 @@ const cartesianSeriesOf = (q: ResolvedQuery, ctx: SeriesContext): Series[] => {
   for (const name of metrics) {
     const yIdx = idx.get(name)
     if (yIdx === undefined) continue
-    const data = pointsFor(
-      q.dataset.map((_, i) => i),
-      yIdx,
-    )
+    const order = sharedRows ?? seriesRows(q, ctx, xIdx, yIdx)
+    const data = pointsFor(order, yIdx)
     out.push({
       name,
       ...(ctx.notebook && { id: notebookSeriesId(q.index, { column: name }) }),
@@ -988,6 +1163,7 @@ const alignedRows = (
   xIdx: number,
   valueIdxs: number[],
   ctx: SeriesContext,
+  rows = seriesRows(q, ctx, xIdx),
 ): unknown[] => {
   const toPoint = (i: number) => {
     const row = q.dataset[i]
@@ -1011,7 +1187,6 @@ const alignedRows = (
         : undefined,
     )
   }
-  const rows = q.dataset.map((_, i) => i)
   if (ctx.xMode === "category" && ctx.categoryUnion)
     return alignPointsToCategoryUnion(
       q,
@@ -1057,6 +1232,7 @@ const buildBandSeries = (q: ResolvedQuery, ctx: SeriesContext): Series[] => {
   const xIdx = q.xColumn != null ? idx.get(q.xColumn) : undefined
   const edges = roleIndexes(q, ["lower", "upper"])
   if (xIdx === undefined || !edges) return []
+  const rows = seriesRows(q, ctx, xIdx)
   const yAxisIndex = q.axis === "right" ? 1 : 0
   const band: Series = {
     name: q.name ?? `${q.roles?.lower} – ${q.roles?.upper}`,
@@ -1065,7 +1241,7 @@ const buildBandSeries = (q: ResolvedQuery, ctx: SeriesContext): Series[] => {
     renderItem: "areaRange",
     clip: true,
     yAxisIndex,
-    data: alignedRows(q, xIdx, edges, ctx),
+    data: alignedRows(q, xIdx, edges, ctx, rows),
     dimensions: [q.xColumn ?? "x", q.roles?.lower ?? "", q.roles?.upper ?? ""],
     encode: { x: 0, y: [1, 2], tooltip: [1, 2] },
     itemPayload: {
@@ -1076,7 +1252,7 @@ const buildBandSeries = (q: ResolvedQuery, ctx: SeriesContext): Series[] => {
     [READING_COLUMNS]: [undefined, q.roles?.lower, q.roles?.upper],
     animation: false,
   }
-  const lines = buildCartesianSeries({ ...q, type: "line" }, ctx)
+  const lines = cartesianSeriesOf({ ...q, type: "line" }, ctx, rows)
   return [band, ...lines]
 }
 
@@ -1187,6 +1363,89 @@ const heatmapAxis = (q: ResolvedQuery, index: number, notebook?: boolean) => {
     legacyLabels,
     labels,
     tick: (key: string) => ticks[Number(key)] ?? "",
+  }
+}
+
+const volumesOf = (q: ResolvedQuery): number[] => {
+  const at = q.columns.findIndex((c) => c.name === q.volume)
+  return at < 0
+    ? []
+    : q.dataset
+        .map((row) => toNumberOrNull(row[at]))
+        .filter((v): v is number => v !== null)
+}
+
+const isFiniteNumber = (value: unknown): value is number =>
+  typeof value === "number" && Number.isFinite(value)
+
+// Use the plotted prices in statement order for both panes. On a tie the
+// previous close decides, even when zoom removes that row from the view.
+const candleDirection = (
+  open: unknown,
+  close: unknown,
+  previousClose?: number,
+) => {
+  if (!isFiniteNumber(open) || !isFiniteNumber(close)) return CANDLE_FLAT
+  const reference =
+    open === close && isFiniteNumber(previousClose) ? previousClose : open
+  return reference <= close ? CANDLE_UP : CANDLE_DOWN
+}
+
+const pairVolumeSeries = (
+  q: ResolvedQuery,
+  context: ChartContext,
+  candle: Series,
+  yAxisIndex: number,
+  floor: number,
+): Series | null => {
+  const vIdx = q.columns.findIndex((c) => c.name === q.volume)
+  const candles = candle.data
+  if (vIdx < 0 || !Array.isArray(candles)) return null
+  const { colors, notebook } = context
+  let previousClose: number | undefined
+  return {
+    name: q.volume,
+    id: notebook
+      ? notebookSeriesId(q.index, { role: "volume" })
+      : `volume-${q.index}`,
+    type: "bar",
+    xAxisIndex: 1,
+    yAxisIndex,
+    barMinHeight: VOLUME_BAR_MIN_HEIGHT,
+    itemStyle: VOLUME_BAR_STYLE,
+    data: q.dataset.map((row, i) => {
+      const mark: unknown = candles[i]
+      const [x, open, close] = pointValue(mark) as unknown[]
+      const direction = candleDirection(open, close, previousClose)
+      if (isFiniteNumber(close)) previousClose = close
+      if (colors && open === close && direction !== CANDLE_FLAT) {
+        // ECharts otherwise recomputes a tie from the filtered window. Its
+        // large renderer ignores per-candle styles.
+        const color =
+          direction === CANDLE_UP ? colors.chartUp : colors.chartDown
+        candle.large = false
+        candles[i] = {
+          ...(Array.isArray(mark) ? { value: mark } : (mark as object)),
+          itemStyle: { borderColorDoji: color, color0: color },
+        }
+      }
+      // Keep the true reading even when the pane draws a stub at its floor.
+      const volume = toNumberOrNull(row[vIdx])
+      const drawn = volume !== null && volume < floor ? floor : volume
+      return pickedPoint(
+        [x, drawn, direction, volume],
+        pickOfItem(mark),
+        notebook
+          ? [
+              undefined,
+              undefined,
+              undefined,
+              exactReading(row[vIdx], q.columns[vIdx]?.type),
+            ]
+          : undefined,
+        readingOf(mark, "x"),
+      )
+    }),
   }
 }
 
@@ -1820,12 +2079,20 @@ const valueFormatterFor =
 // any color or separating repeated labels for ECharts' legend.
 const notebookPalette = (colors: ColorShape) => {
   const palette = chartSeriesPalette(colors)
-  const used = new Map<unknown, string>()
+  const used = new Map<string, string>()
+  const owners = new Map<unknown, number | undefined>()
   let next = 0
-  return (name: unknown) => {
-    const color = used.get(name) ?? palette[next++ % palette.length]
+  // Over a numeric x, statements that select the same column (bids.size,
+  // asks.size) draw different series: only the first to use a name takes its
+  // color. Elsewhere a repeated name keeps one color.
+  return (name: unknown, statement?: number) => {
+    if (!owners.has(name)) owners.set(name, statement)
+    const key = JSON.stringify(
+      owners.get(name) === statement ? [name] : [name, statement],
+    )
+    const color = used.get(key) ?? palette[next++ % palette.length]
     // ECharts doesn't memoize empty names.
-    if (name) used.set(name, color)
+    if (name) used.set(key, color)
     return color
   }
 }
@@ -1849,6 +2116,7 @@ const applyNotebookSeriesColors = (
   q: ResolvedQuery,
   defaultColor: ReturnType<typeof notebookPalette>,
   colors: ColorShape,
+  xMode: XMode,
 ) => {
   const hues = new Map(
     q.seriesColors?.map(({ column, color }) => [column, color]),
@@ -1886,7 +2154,11 @@ const applyNotebookSeriesColors = (
                 : undefined
     s.itemStyle = {
       ...(s.itemStyle as object),
-      color: seriesHue(colors, hue, defaultColor(s.name)),
+      color: seriesHue(
+        colors,
+        hue,
+        defaultColor(s.name, xMode === "value" ? q.index : undefined),
+      ),
     }
   }
 }
@@ -1997,6 +2269,7 @@ const buildPresetOption = (
 
   const ctx: SeriesContext = {
     xMode,
+    single: contributors.filter(hasValueSeries).length === 1,
     categoryUnion,
     clickEnabled: context.clickEnabled,
     notebook: context.notebook,
@@ -2006,12 +2279,9 @@ const buildPresetOption = (
     (q) => q.type === "bar" || q.type === "stackedBar" || q.type === "rangeBar",
   )
 
-  const series: Series[] = []
-  const plottedQueries: ResolvedQuery[] = []
-  const slots: number[] = []
   const colors = context.notebook ? context.colors : undefined
   const defaultColor = colors && notebookPalette(colors)
-  for (const q of contributors) {
+  const plots = contributors.flatMap((q) => {
     const drawn =
       q.type === "candlestick"
         ? buildCandlestickSeries(q, ctx)
@@ -2020,16 +2290,45 @@ const buildPresetOption = (
           : q.type === "rangeBar"
             ? buildRangeSeries(q, ctx)
             : buildCartesianSeries(q, ctx)
+    if (!drawn.length) return []
     if (defaultColor && colors)
-      applyNotebookSeriesColors(drawn, q, defaultColor, colors)
-    if (drawn.length > 0) {
-      plottedQueries.push(q)
-      recordMarks?.(drawn, q, xMode)
-    }
+      applyNotebookSeriesColors(drawn, q, defaultColor, colors, xMode)
+    const volumes =
+      q.type === "candlestick" && !volumeAxisProblem(anchorRole)
+        ? volumesOf(q)
+        : []
+    return [{ query: q, drawn, volumes }]
+  })
+  const plottedQueries = plots.map(({ query }) => query)
+  const volumeBounds = volumeAxisBounds(plots.flatMap(({ volumes }) => volumes))
+  const volumeAxisIndex = plottedQueries.some((q) => q.axis === "right") ? 2 : 1
+  const series: Series[] = []
+  const seriesQueries: ResolvedQuery[] = []
+  const volumeSeries: { query: ResolvedQuery; drawn: Series }[] = []
+  // Bars share one scale across queries. Once it is known, account for both
+  // panes together so each plotted statement contributes to freshness once.
+  for (const { query, drawn, volumes } of plots) {
     series.push(...drawn)
-    if (context.notebook) for (const _series of drawn) slots.push(q.index)
+    for (const _series of drawn) seriesQueries.push(query)
+    const volume = volumes.length
+      ? pairVolumeSeries(
+          query,
+          context,
+          drawn[0],
+          volumeAxisIndex,
+          volumeBounds?.min ?? 0,
+        )
+      : null
+    if (volume) volumeSeries.push({ query, drawn: volume })
+    recordMarks?.(volume ? [...drawn, volume] : drawn, query, xMode)
   }
-  if (context.notebook) separateLegendLabels(series, slots)
+  const paned = volumeSeries.length > 0
+  const allSeries = [...series, ...volumeSeries.map(({ drawn }) => drawn)]
+  if (context.notebook)
+    separateLegendLabels(allSeries, [
+      ...seriesQueries.map((query) => query.index),
+      ...volumeSeries.map(({ query }) => query.index),
+    ])
 
   const overlaidByBars =
     series.some((s) => s.type === "bar") && series.some((s) => s.type !== "bar")
@@ -2058,13 +2357,19 @@ const buildPresetOption = (
 
   const rightPadding = 46
 
-  const grid: EChartsOption["grid"] = {
-    left: 24,
-    right: rightPadding,
-    top: 40,
-    bottom: GRID_BOTTOM_NO_ZOOM,
-    containLabel: true,
-  }
+  const colorScales = colorScalesOf(series, chart.scatterColorScales, context)
+  const plotTop = PLOT_TOP + Math.max(0, colorScales.length - 1) * 24
+  // Zoom controls are added by withZoomDensity, which lifts the panes when
+  // the slider shows.
+  const grid: EChartsOption["grid"] = paned
+    ? volumePaneGrids(plotTop, GRID_BOTTOM_NO_ZOOM)
+    : {
+        left: 24,
+        right: rightPadding,
+        top: plotTop,
+        bottom: GRID_BOTTOM_NO_ZOOM,
+        containLabel: true,
+      }
 
   // Bars measure from zero, so an axis of bars alone starts there; anything
   // else fits the axis to its values.
@@ -2080,7 +2385,9 @@ const buildPresetOption = (
     show: hasLeft,
     scale: !barsOnly("left"),
     axisLabel,
-    nameTextStyle: axisName,
+    // Centred on the axis line, a long name runs off the panel: anchor it to
+    // the axis and let it grow over the plot.
+    nameTextStyle: { ...axisName, align: "left" as const },
     ...(hasLeft &&
       chart.leftAxis && {
         name: chart.leftAxis.name,
@@ -2127,6 +2434,7 @@ const buildPresetOption = (
   // Item tooltips do not activate a time-axis pointer automatically.
   const onlyPoints =
     series.length > 0 && series.every((s) => s.type === "scatter")
+  const fitsX = xMode === "value" && fitsValueAxisToData(plottedQueries)
   const xAxis: EChartsOption["xAxis"] =
     xMode === "time"
       ? {
@@ -2162,9 +2470,13 @@ const buildPresetOption = (
             ...(chart.fitXAxisToData && anchor.type === "stepArea"
               ? { min: "dataMin", max: "dataMax" }
               : {}),
-            axisLabel: xFormat
-              ? { ...axisLabel, formatter: axisTickFormatter(xFormat) }
-              : axisLabel,
+            ...(fitsX ? { min: "dataMin", max: "dataMax" } : {}),
+            axisLabel: {
+              ...axisLabel,
+              // The data's own ends are not round numbers.
+              ...(fitsX ? { showMinLabel: false, showMaxLabel: false } : {}),
+              ...(xFormat ? { formatter: axisTickFormatter(xFormat) } : {}),
+            },
           }
         : withCategoryNames(
             {
@@ -2190,6 +2502,7 @@ const buildPresetOption = (
 
   const axisReadings: ((datum: AxisTooltipDatum) => string)[] = []
   let exactAxisTooltip = false
+  let hasHeldPoints = false
   // Series named after a column take that column's format in the tooltip;
   // an axis whose series all share one format labels with it.
   const axisFormats: (ColumnFormat | undefined)[][] = [[], []]
@@ -2244,6 +2557,7 @@ const buildPresetOption = (
       else if (format) s.tooltip = { valueFormatter: valueFormatterFor(format) }
     }
     if (tooltip.trigger === "axis") {
+      hasHeldPoints ||= data.some(isHeldPoint)
       exactAxisTooltip ||=
         context.notebook === true &&
         data.some(
@@ -2271,27 +2585,79 @@ const buildPresetOption = (
           return `${label}<br/>${lines.join("<br/>")}`
         }
         const v: unknown = Array.isArray(value) ? value[1] : value
-        return `${label} <b>${escapeHtml(valueFormatter?.(v, datum.dataIndex) ?? formatValue(v, format))}</b>`
+        return `${label} <b>${escapeHtml(valueFormatter?.(v, datum.dataIndex) ?? plainReading(v))}</b>`
       })
     }
   }
-  // ECharts' multi-dimension tooltip blocks do not supply a raw index to
-  // valueFormatter. Only exact multi-role series need the axis formatter.
-  if (exactAxisTooltip)
+  // Each pane keeps one slot per statement row, including nulls. ECharts'
+  // dataIndex is that original slot, even after a zoom has filtered the series.
+  const volumeOf = new Map(
+    volumeSeries.map(({ query }, i) => [
+      series.length + i,
+      {
+        candle: seriesQueries.indexOf(query),
+        reading: (datum: AxisTooltipDatum) =>
+          `${escapeHtml(query.volume ?? "")} <b>${escapeHtml(
+            formatReading(
+              datum.data,
+              Array.isArray(datum.value) ? datum.value[VOLUME_SLOT] : undefined,
+              formatOf(query.volume),
+              VOLUME_SLOT,
+            ),
+          )}</b>`,
+      },
+    ]),
+  )
+  const paneTooltip = (entries: AxisTooltipDatum[]) => {
+    type Row = { mark?: AxisTooltipDatum; volume?: string; marker?: string }
+    const rows = new Map<string, Row>()
+    for (const entry of entries) {
+      const volume = volumeOf.get(entry.seriesIndex)
+      const key = `${volume?.candle ?? entry.seriesIndex}:${entry.dataIndex}`
+      const row = rows.get(key) ?? {}
+      if (volume) {
+        row.volume = volume.reading(entry)
+        row.marker = entry.marker
+      } else row.mark = entry
+      rows.set(key, row)
+    }
+    return Array.from(rows.values(), ({ mark, volume, marker }) => {
+      if (!mark) return `${marker ?? ""}${volume}`
+      const titled =
+        volume && mark.seriesName === DEFAULT_CANDLESTICK_SERIES_NAME
+          ? { ...mark, seriesName: `${mark.seriesName}V` }
+          : mark
+      const reading = axisReadings[mark.seriesIndex]?.(titled) ?? ""
+      return volume ? `${reading}<br/>${volume}` : reading
+    })
+  }
+  // Linked axes snap independently, and different source values can share a
+  // plotted coordinate. Only readings at the same exact X share a heading. The
+  // text of an instant has more or fewer digits, by the type of its column.
+  if (exactAxisTooltip || paned || hasHeldPoints)
     tooltip.formatter = (params: unknown) => {
-      const entries = params as AxisTooltipDatum[]
-      return [
-        escapeHtml(
-          displayReading(
-            entries[0]?.data,
-            entries[0]?.axisValueLabel ?? "",
-            "x",
-          ),
-        ),
-        ...entries.map(
-          (entry) => axisReadings[entry.seriesIndex]?.(entry) ?? "",
-        ),
-      ].join("<br/>")
+      const entries = (
+        Array.isArray(params) ? params : [params]
+      ) as AxisTooltipDatum[]
+      const samples = new Map<string, AxisTooltipDatum[]>()
+      for (const entry of entries) {
+        if (isHeldPoint(entry.data)) continue
+        const x = sampleX(entry, xMode)
+        const key = (xMode === "time" && canonicalInstant(x)) || x
+        const sample = samples.get(key) ?? []
+        sample.push(entry)
+        samples.set(key, sample)
+      }
+      return [...samples.values()]
+        .flatMap((sample) => {
+          const first = sample[0]
+          const heading =
+            samples.size > 1
+              ? sampleX(first, xMode)
+              : displayReading(first.data, first.axisValueLabel ?? "", "x")
+          return [escapeHtml(heading), ...paneTooltip(sample).filter(Boolean)]
+        })
+        .join("<br/>")
     }
   const sharedFormat = (list: (ColumnFormat | undefined)[]) =>
     list.length > 0 &&
@@ -2361,7 +2727,16 @@ const buildPresetOption = (
     series.length > 0 &&
     queries.every((q) => HORIZONTAL_TYPES.has(q.type))
 
-  const colorScales = colorScalesOf(series, chart.scatterColorScales, context)
+  const volumeAxis = paned && volumeAxisOf(volumeBounds, axisLabel)
+  const volumeColors =
+    paned && context.colors
+      ? [
+          volumeColorMap(
+            volumeSeries.map((_, i) => series.length + i),
+            context.colors,
+          ),
+        ]
+      : []
 
   const option: EChartsOption = {
     // The server sends UTC and every result grid prints it verbatim, so the
@@ -2369,14 +2744,17 @@ const buildPresetOption = (
     useUTC: true,
     tooltip,
     legend: baseLegend,
-    grid:
-      colorScales.length > 1
-        ? { ...grid, top: 40 + (colorScales.length - 1) * 24 }
-        : grid,
-    xAxis,
-    yAxis: formattedYAxis as EChartsOption["yAxis"],
-    visualMap: colorScales.length === 1 ? colorScales[0] : colorScales,
-    series: series as EChartsOption["series"],
+    grid,
+    xAxis: paned ? volumePaneXAxes(xAxis) : xAxis,
+    yAxis: (volumeAxis
+      ? [formattedYAxis, volumeAxis].flat()
+      : formattedYAxis) as EChartsOption["yAxis"],
+    ...(paned && { axisPointer: { link: [{ xAxisIndex: "all" as const }] } }),
+    visualMap:
+      colorScales.length === 1 && volumeColors.length === 0
+        ? colorScales[0]
+        : [...colorScales, ...volumeColors],
+    series: allSeries as EChartsOption["series"],
   }
   return horizontal ? layDown(option) : option
 }
@@ -2541,13 +2919,18 @@ export const buildPresetChart = (
     drawing.contributors,
     context.notebook === true,
   )
+  // A series can appear in the legend even when its fetched prefix has no
+  // marks. Include it in result warnings, but not in the chart's clock.
+  const included: ResolvedQuery[] = []
+  const plotted: number[] = []
   const marks: PresetMarks = { series: 0, points: 0, hasSeries: false }
   const recordMarks: RecordMarks = (series, query, mode) => {
+    if (!series.some(Boolean)) return
+    included.push(query)
+    marks.hasSeries = true
     let points = 0
     for (const item of series) {
-      if (!item) continue
-      marks.hasSeries = true
-      if (!Array.isArray(item.data)) continue
+      if (!Array.isArray(item?.data)) continue
       let count = 0
       for (const value of item.data) {
         if (drawsPresetMark(value, item.type, query.type, mode)) count++
@@ -2558,15 +2941,23 @@ export const buildPresetChart = (
       }
     }
     marks.points += points
-    if (points > 0) context.onPlottedQuery?.(query.index)
+    if (points > 0) {
+      plotted.push(query.index)
+      context.onPlottedQuery?.(query.index)
+    }
   }
   const option = refusal
     ? { tooltip: { textStyle: { fontSize: CHART_FONT_SIZE } } }
     : buildPresetOption(chart, queries, drawing, context, recordMarks)
+  const guided = withPresetGuides(chart, option, context)
   return {
-    option: withPresetGuides(chart, option, context),
+    option: hasVolumePane(guided)
+      ? withLinkedPanes(guided, (guided.yAxis as unknown[]).length - 1)
+      : guided,
     refusal,
     marks,
+    included,
+    plotted,
   }
 }
 
@@ -2699,12 +3090,21 @@ export const withZoomDensity = (
   const x = typeOf(option.xAxis)
   const decodesX =
     x?.type === "category" && x.axisLabel?.formatter === categoryLabelOfKey
+  // Linked panes (candles over volume) zoom together.
+  const panes = Array.isArray(option.xAxis)
+    ? { xAxisIndex: option.xAxis.map((_, index) => index) }
+    : {}
   return {
     ...option,
-    grid: {
-      ...(option.grid as object),
-      bottom: density.slider ? GRID_BOTTOM_WITH_ZOOM : GRID_BOTTOM_NO_ZOOM,
-    },
+    grid: hasVolumePane(option)
+      ? liftPanes(
+          option.grid,
+          density.slider ? GRID_BOTTOM_WITH_ZOOM - GRID_BOTTOM_NO_ZOOM : 0,
+        )
+      : {
+          ...(option.grid as object),
+          bottom: density.slider ? GRID_BOTTOM_WITH_ZOOM : GRID_BOTTOM_NO_ZOOM,
+        },
     toolbox: {
       show: true,
       itemSize: 0,
@@ -2715,12 +3115,14 @@ export const withZoomDensity = (
       {
         ...wheelGestures,
         ...(zoomGestures && { moveOnMouseMove: false }),
+        ...panes,
         ...(own as object | undefined),
         type: "inside",
         disabled: !density.wheel,
       },
       {
         type: "slider",
+        ...panes,
         show: density.slider,
         height: SLIDER_HEIGHT,
         bottom: SLIDER_BOTTOM,
